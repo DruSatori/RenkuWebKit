@@ -33,7 +33,7 @@
 #include <mach/thread_switch.h>
 #endif
 
-#if PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(FREEBSD)
+#if PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(FREEBSD) || PAS_OS(HAIKU)
 
 #if PAS_OS(LINUX)
 #include <linux/futex.h>
@@ -43,6 +43,8 @@
 #include <synchapi.h>
 #elif PAS_OS(FREEBSD)
 #include <sys/umtx.h>
+#elif PAS_OS(HAIKU)
+#include <sched.h>
 #endif
 
 #if PAS_OS(LINUX)
@@ -85,6 +87,19 @@ static inline long pas_lock_futex_wake(unsigned* addr)
 {
     return _umtx_op(addr, UMTX_OP_WAKE_PRIVATE, 1, NULL, NULL);
 }
+#elif PAS_OS(HAIKU)
+/* shortcut: Haiku has no public futex, so waiters yield and re-check instead of sleeping on the address;
+   switch to a real wait queue if libpas lock contention shows up in profiles. */
+static inline void pas_lock_futex_wait(unsigned* addr, unsigned val)
+{
+    if (__atomic_load_n(addr, __ATOMIC_RELAXED) == val)
+        sched_yield();
+}
+
+static inline void pas_lock_futex_wake(unsigned* addr)
+{
+    PAS_UNUSED_PARAM(addr);
+}
 #endif
 
 void pas_lock_lock_slow(pas_lock* lock, unsigned expected)
@@ -115,6 +130,6 @@ void pas_lock_unlock_slow(pas_lock* lock)
     pas_lock_futex_wake(&lock->futex);
 }
 
-#endif /* PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(FREEBSD) */
+#endif /* PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(FREEBSD) || PAS_OS(HAIKU) */
 
 #endif /* LIBPAS_ENABLED */
