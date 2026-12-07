@@ -48,6 +48,7 @@
 #include <WebCore/TimingAllowOrigin.h>
 #include <pal/text/TextEncoding.h>
 #include <wtf/FileSystem.h>
+#include <wtf/NeverDestroyed.h>
 
 namespace WebKit {
 
@@ -494,14 +495,36 @@ void NetworkDataTaskCurl::tryProxyAuthentication(WebCore::AuthenticationChalleng
     });
 }
 
+// Hosts whose certificate the user accepted for a main-frame navigation.
+static HashMap<String, CertificateInfo>& userAcceptedCertificates()
+{
+    static NeverDestroyed<HashMap<String, CertificateInfo>> certificates;
+    return certificates;
+}
+
 void NetworkDataTaskCurl::tryServerTrustEvaluation(AuthenticationChallenge&& challenge)
 {
+    // Only a main-frame navigation (or a download) may ask the user; subresources and
+    // subframes just fail, unless the user already accepted this host's certificate.
+    if (!isTopLevelNavigation() && !isDownload()) {
+        Ref protectedThis { *this };
+        auto accepted = userAcceptedCertificates().find(challenge.protectionSpace().host());
+        if (accepted != userAcceptedCertificates().end() && accepted->value == challenge.protectionSpace().certificateInfo()) {
+            restartWithCredential(challenge.protectionSpace(), m_curlRequest ? Credential(m_curlRequest->user(), m_curlRequest->password(), CredentialPersistence::None) : Credential());
+            return;
+        }
+        cancel();
+        m_client->didCompleteWithError(challenge.error());
+        return;
+    }
+
     m_client->didReceiveChallenge(AuthenticationChallenge(challenge), NegotiatedLegacyTLS::No, [this, protectedThis = Ref { *this }, challenge](AuthenticationChallengeDisposition disposition, const Credential& credential) {
         if (m_state == State::Canceling || m_state == State::Completed)
             return;
 
         if (disposition == AuthenticationChallengeDisposition::UseCredential && !credential.isEmpty()) {
             auto requestCredential = m_curlRequest ? Credential(m_curlRequest->user(), m_curlRequest->password(), CredentialPersistence::None) : Credential();
+            userAcceptedCertificates().set(challenge.protectionSpace().host(), challenge.protectionSpace().certificateInfo());
             restartWithCredential(challenge.protectionSpace(), requestCredential);
             return;
         }
