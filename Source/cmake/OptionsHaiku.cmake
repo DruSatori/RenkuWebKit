@@ -229,6 +229,11 @@ if (ENABLE_INDEXED_DATABASE)
     add_definitions(-DUSE_LEVELDB=1)
 endif ()
 
+# As on PlayStation: WTF and bmalloc live once, inside the shared JavaScriptCore,
+# and everything else uses them from there. A second copy (the old whole-archive
+# WTF in libWebKit and the executables) means a second libpas, which traps.
+set(bmalloc_LIBRARY_TYPE OBJECT)
+set(WTF_LIBRARY_TYPE OBJECT)
 set(JavaScriptCore_LIBRARY_TYPE SHARED)
 set(SHOULD_INSTALL_JS_SHELL ON)
 

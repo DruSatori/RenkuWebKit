@@ -180,7 +180,6 @@ list(APPEND WebKit_LIBRARIES
     ${PNG_LIBRARIES}
     ${SQLITE_LIBRARIES}
     tracker # BFilePanel (file chooser); came in through libWebKitLegacy before
-    -Wl,--whole-archive WTF -Wl,--no-whole-archive
 )
 
 set(WebKitCommonIncludeDirectories ${WebKit_PRIVATE_INCLUDE_DIRECTORIES})
