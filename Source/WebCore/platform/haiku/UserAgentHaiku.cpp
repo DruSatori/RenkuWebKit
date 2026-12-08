@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2021 Haiku Inc.
+ * Copyright (c) 2026 Dru Satori @ Druware Software Designs
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -26,6 +27,7 @@
 #include "config.h"
 #include "UserAgent.h"
 
+#include <sys/utsname.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/MakeString.h>
 
@@ -48,6 +50,19 @@ static String getSystemSoftwareVersion()
     return "R1"_s;
 }
 
+// CPU token in the platform part. x86 keeps "Intel", as Safari does on every Mac and
+// WebPositive has always sent; other CPUs use Haiku's own architecture name (e.g. "arm64").
+static String cpuForUAString()
+{
+#if CPU(X86) || CPU(X86_64)
+    return "Intel"_s;
+#else
+    struct utsname name;
+    uname(&name);
+    return String::fromLatin1(name.machine);
+#endif
+}
+
 static constexpr ASCIILiteral versionForUAString()
 {
     // https://bugs.webkit.org/show_bug.cgi?id=180365
@@ -58,7 +73,7 @@ static String standardUserAgentStatic()
 {
     // Version/X is mandatory *before* Safari/X to be a valid Safari UA. See
     // https://bugs.webkit.org/show_bug.cgi?id=133403 for details.
-    static NeverDestroyed<String> uaStatic(makeString("Mozilla/5.0 (Macintosh; Intel "_s, getSystemSoftwareName(), '/', getSystemSoftwareVersion(), ") AppleWebKit/"_s, versionForUAString(), " (KHTML, like Gecko) "_s, "Version/17.0 Safari/"_s, versionForUAString()));
+    static NeverDestroyed<String> uaStatic(makeString("Mozilla/5.0 (Macintosh; "_s, cpuForUAString(), ' ', getSystemSoftwareName(), '/', getSystemSoftwareVersion(), ") AppleWebKit/"_s, versionForUAString(), " (KHTML, like Gecko) "_s, "Version/17.0 Safari/"_s, versionForUAString()));
     return uaStatic;
 }
 
