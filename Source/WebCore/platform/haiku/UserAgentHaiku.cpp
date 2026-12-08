@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2021 Haiku Inc.
+ * Copyright (c) 2026 Dru Satori @ Druware Software Designs
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -25,6 +26,8 @@
 
 #include "config.h"
 #include "UserAgent.h"
+
+#include "RegistrableDomain.h"
 
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/MakeString.h>
@@ -78,8 +81,15 @@ String standardUserAgent(const String& applicationName, const String& applicatio
     return makeString(standardUserAgentStatic(), ' ', applicationName, '/', applicationVersion.isEmpty() ? versionForUAString() : applicationVersion);
 }
 
-String standardUserAgentForURL(const URL&)
+String standardUserAgentForURL(const URL& url)
 {
+    // YouTube's desktop player needs Media Source Extensions, which the Haiku port does not have,
+    // and says "Your browser can't play this video". Its mobile site still serves a progressive
+    // MP4 (itag 18, H.264 + AAC) that MediaPlayerPrivateHaiku plays, and it picks that path for
+    // iPhones without MSE. Only used when site-specific quirks are on (WebPage::platformUserAgent).
+    // shortcut: 360p and the mobile layout; drop this once the port implements MSE.
+    if (RegistrableDomain(url).string() == "youtube.com"_s)
+        return "Mozilla/5.0 (iPhone; CPU iPhone OS 16_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"_s;
     return standardUserAgentStatic();
 }
 
