@@ -53,8 +53,10 @@ earliest deadline, then posts a single 'tmrf' to the handler (a local port
 write; nothing goes through the registrar). The 'tmrf' carries no timer pointer:
 the handler fires whatever is due in the map at that point, so a stopped,
 restarted or destroyed timer can never be reached through a stale message.
-Only one 'tmrf' is in flight at a time. The map and the thread's bookkeeping
-are guarded by m_timerLock; TimerBase's own flags are RunLoop-thread only.
+Only one 'tmrf' is in flight at a time. The map, the thread's bookkeeping and
+TimerBase's scheduling fields are guarded by m_timerLock. As on the other
+ports, start() may be called from any thread; stop() and destruction of an
+active timer must happen on the RunLoop thread.
 */
 
 namespace WTF {
@@ -107,11 +109,15 @@ class LoopHandler: public BHandler
             wakeTimerThreadIfNeeded();
         }
 
-        void schedule(RunLoop::TimerBase& timer, bigtime_t fireTime)
+        // May be called from any thread (e.g. JSC's GC thread scheduling heap timers).
+        void schedule(RunLoop::TimerBase& timer, bigtime_t interval, bool repeat)
         {
             Locker locker { m_timerLock };
             if (timer.m_isActive)
                 m_timers.erase({ timer.m_fireTime, timer.m_sequence });
+            bigtime_t fireTime = addClamped(system_time(), interval);
+            timer.m_interval = interval;
+            timer.m_isRepeating = repeat;
             timer.m_fireTime = fireTime;
             timer.m_sequence = m_nextSequence++;
             timer.m_isActive = true;
@@ -328,17 +334,13 @@ RunLoop::TimerBase::TimerBase(WTF::Ref<RunLoop>&& runLoop, WTF::ASCIILiteral des
 
 RunLoop::TimerBase::~TimerBase()
 {
-    assertIsCurrent(m_runLoop.get());
     stop();
 }
 
 void RunLoop::TimerBase::start(Seconds nextFireInterval, bool repeat)
 {
-    assertIsCurrent(m_runLoop.get());
     bigtime_t interval = std::max<bigtime_t>(nextFireInterval.microsecondsAs<bigtime_t>(), 0);
-    m_interval = interval;
-    m_isRepeating = repeat;
-    static_cast<LoopHandler*>(m_runLoop->m_handler)->schedule(*this, addClamped(system_time(), interval));
+    static_cast<LoopHandler*>(m_runLoop->m_handler)->schedule(*this, interval, repeat);
 }
 
 bool RunLoop::TimerBase::isActive() const
@@ -348,9 +350,10 @@ bool RunLoop::TimerBase::isActive() const
 
 void RunLoop::TimerBase::stop()
 {
+    if (!m_isActive)
+        return;
     assertIsCurrent(m_runLoop.get());
-    if (m_isActive)
-        static_cast<LoopHandler*>(m_runLoop->m_handler)->unschedule(*this);
+    static_cast<LoopHandler*>(m_runLoop->m_handler)->unschedule(*this);
 }
 
 RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
