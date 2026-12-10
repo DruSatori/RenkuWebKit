@@ -94,7 +94,8 @@ ImageBufferData::ImageBufferData(const IntSize& size)
     m_view = m_image->ChildAt(0);
     m_view->PushState(); // popped when the bitmap goes back to the pool, so a reused view starts clean
 
-    // Fill with completely transparent color.
+    // Fill with completely transparent color, once a pooled bitmap's last reader is done with it.
+    syncAsyncReader(*m_image);
     memset(m_image->Bits(), 0, m_image->BitsLength());
 
     // Since ImageBuffer is used mainly for Canvas, explicitly initialize
@@ -212,8 +213,10 @@ void ImageBufferHaikuSurfaceBackend::getPixelBuffer(
 
 void ImageBufferHaikuSurfaceBackend::putPixelBuffer(const PixelBufferSourceView& imageData, const IntRect& sourceRect, const IntPoint& destPoint, AlphaPremultiplication)
 {
-    // Pending drawing must land before we overwrite the bits, or it would paint over them later.
+    // Pending drawing must land before we overwrite the bits, or it would paint over them later,
+    // and so must the draws of the bitmap into other contexts.
     flushContext();
+    syncAsyncReader(*m_data.m_image);
     // The bitmap stores straight alpha whatever the caller prefers.
     ImageBufferBackend::putPixelBuffer(imageData, sourceRect, destPoint, AlphaPremultiplication::Unpremultiplied,
         std::span<unsigned char>(reinterpret_cast<unsigned char*>(m_data.m_image->Bits()), m_data.m_image->BitsLength()));

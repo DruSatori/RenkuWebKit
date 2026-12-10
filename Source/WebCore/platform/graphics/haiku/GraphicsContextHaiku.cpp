@@ -312,8 +312,6 @@ GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap
     }
     didUpdateState(m_state);
 
-    m_fillBitmap = nullptr; // created on the first translucent fill: a BBitmap costs app_server round trips
-
     m_view->SetDrawingMode(B_OP_ALPHA);
     m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
 }
@@ -321,13 +319,67 @@ GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap
 GraphicsContextHaiku::~GraphicsContextHaiku()
 {
     HGTRACE(("============= GraphicsContextHaiku destroy %p =============\n", m_view));
-    delete m_fillBitmap;
+    syncAsyncReads(); // the bitmaps read may change or go away once nothing tracks them
+    if (m_asyncReader)
+        m_asyncReader->context = nullptr;
+}
+
+void syncAsyncReader(BitmapRef& bitmap)
+{
+    if (!isMainThread())
+        return; // async reads are only made on the main thread (readAsync)
+    if (bitmap.asyncReader && bitmap.asyncReader->context)
+        bitmap.asyncReader->context->syncAsyncReads();
+}
+
+// app_server reads a bitmap's pixels only when it gets to the draw: BView::DrawBitmap is
+// DrawBitmapAsync followed by Sync, a round trip that also waits for everything queued before it.
+// To draw without it the bitmap must not change nor go away until app_server has read it, so it
+// records this context as its asyncReader and whatever changes or deletes it syncs this context
+// first: willDraw (its own context), ImageBuffer putPixelBuffer and pool reuse, ~BitmapRef.
+// Only on the main thread, into a bitmap this context keeps alive (so its view is there to sync),
+// and not for bitmaps on shared memory (onDestroy), which another process may write.
+bool GraphicsContextHaiku::readAsync(BitmapRef& image)
+{
+    if (!isMainThread() || !m_bitmap || image.onDestroy)
+        return false;
+    if (!m_asyncReader) {
+        m_asyncReader = adoptRef(new AsyncBitmapReader);
+        m_asyncReader->context = this;
+    }
+    if (image.asyncReader != m_asyncReader) {
+        syncAsyncReader(image); // one reader at a time
+        image.asyncReader = m_asyncReader;
+    }
+    m_hasAsyncReads = true;
+    return true;
+}
+
+void GraphicsContextHaiku::syncAsyncReads()
+{
+    if (!std::exchange(m_hasAsyncReads, false))
+        return;
+    // The draws went to the current view or, before an open layer began, to a view below it
+    // (popLayer syncs the layers that ended).
+    for (auto& layer : m_layers) {
+        if (layer.bitmap)
+            layer.parentView->Sync();
+    }
+    m_view->Sync();
+}
+
+// Called before every drawing call.
+void GraphicsContextHaiku::willDraw() const
+{
+    m_hasPendingDrawing = true;
+    if (m_bitmap)
+        syncAsyncReader(*m_bitmap); // another context may still have to read the old pixels
 }
 
 // Draws a filled rectangle with a stroked border.
 void GraphicsContextHaiku::drawRect(const FloatRect& rect, float borderThickness)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("drawRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     if (m_state.fillBrush().pattern())
         notImplemented();
@@ -359,9 +411,9 @@ void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const Float
     drawBitmap(bitmap.get(), destRect, srcRect, options);
 }
 
-void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& options)
+void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& options)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("drawBitmap:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("            dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
 
@@ -382,9 +434,12 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
     if (imageInterpolationQualityForOptions(options) != InterpolationQuality::DoNotInterpolate)
         flags |= B_FILTER_BITMAP_BILINEAR;
 
-    // FIXME: Async doesn't draw shadows (rarely they do appear,
-    // so there is a data race somewhere)
-    m_view->DrawBitmap(image, BRect(srcRect), BRect(destRect), flags);
+    // DrawBitmapAsync alone lost shadows: ShadowBlur redrew its scratch buffer for the next shadow
+    // before app_server had drawn it for the previous one. readAsync makes such writes wait.
+    if (image && readAsync(*image))
+        m_view->DrawBitmapAsync(image, BRect(srcRect), BRect(destRect), flags);
+    else
+        m_view->DrawBitmap(image, BRect(srcRect), BRect(destRect), flags);
     setCompositeMode(savedCompositeMode);
 }
 
@@ -393,7 +448,7 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
 // the edges, but opposite corners of the rectangle containing the line.
 void GraphicsContextHaiku::drawLine(const FloatPoint& point1, const FloatPoint& point2)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("drawline: [%f:%f] [%f:%f])\n", point1.x(), point1.y(), point2.x(), point2.y()));
     if (strokeStyle() == WebCore::StrokeStyle::NoStroke || !strokeColor().isVisible())
         return;
@@ -417,7 +472,7 @@ void GraphicsContextHaiku::drawLine(const FloatPoint& point1, const FloatPoint& 
 // This method is only used to draw the little circles used in lists.
 void GraphicsContextHaiku::drawEllipse(const FloatRect& rect)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("drawEllipse: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     if (m_state.fillBrush().pattern() || m_state.fillBrush().gradient() || fillColor().isVisible()) {
 //        TODO: What's this shadow business?
@@ -437,7 +492,7 @@ void GraphicsContextHaiku::drawEllipse(const FloatRect& rect)
 
 void GraphicsContextHaiku::strokeRect(const FloatRect& rect, float width)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("strokeRect: [%f:%f] [%f:%f] width:%f\n", rect.x(), rect.y(), rect.width(), rect.height(), width));
     if (strokeStyle() == WebCore::StrokeStyle::NoStroke || width <= 0.0f || !strokeColor().isVisible())
         return;
@@ -451,7 +506,7 @@ void GraphicsContextHaiku::strokeRect(const FloatRect& rect, float width)
 
 void GraphicsContextHaiku::strokePath(const Path& path)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("strokePath: (--todo print values)\n"));
     FloatRect strokeBounds = path.fastBoundingRect();
     strokeBounds.inflate(strokeThickness());
@@ -473,7 +528,7 @@ void GraphicsContextHaiku::strokePath(const Path& path)
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("fillRect(color): [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
 
@@ -491,7 +546,7 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 // Fills with exactly the given color, whatever the view's high and low colors are.
 void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color& color)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     // An opaque color drawn source-over just replaces the pixels: a plain FillRect does that and does
     // not wait for app_server. Only on whole device pixels though: app_server antialiases other edges
     // (with subpixel color fringes when that is on), which the bitmap path below does not.
@@ -509,21 +564,40 @@ void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color&
 
     // Other colors and operators keep the tiled bitmap, the path this port has always blended with
     // (it was written because FillRect did not follow the blending mode).
-    if (!m_fillBitmap)
-        m_fillBitmap = new BBitmap(BRect(0, 0, 5, 5), B_RGBA32);
     const auto [r, g, b, a] = color.toColorTypeLossy<SRGBA<uint8_t>>().resolved();
     const uint32_t c = ((a << 24) | (r << 16) | (g << 8) | b);
-    uint32_t *bits = reinterpret_cast<uint32_t *>(m_fillBitmap->Bits());
-    if(bits[0] != c) {
-        std::fill(bits, bits + m_fillBitmap->BitsLength() / 4, c);
+    BitmapRef& bitmap = fillBitmap(c);
+    if (readAsync(bitmap))
+        m_view->DrawTiledBitmapAsync(&bitmap, BRect(rect));
+    else
+        m_view->DrawTiledBitmap(&bitmap, BRect(rect));
+}
+
+BitmapRef& GraphicsContextHaiku::fillBitmap(uint32_t color)
+{
+    static constexpr size_t fillBitmapCount = 8;
+    for (auto& entry : m_fillBitmaps) {
+        if (entry.color == color)
+            return *entry.bitmap;
     }
-    // cannot be async because bitmap might change before the draw is executed
-    m_view->DrawTiledBitmap(m_fillBitmap, BRect(rect));
+    FillBitmap* entry;
+    if (m_fillBitmaps.size() < fillBitmapCount) {
+        // Created on first use: a BBitmap costs an app_server round trip.
+        m_fillBitmaps.append({ adoptRef(new BitmapRef(BRect(0, 0, 5, 5), B_RGBA32, false)), color });
+        entry = &m_fillBitmaps.last();
+    } else {
+        entry = &m_fillBitmaps[m_nextFillBitmap++ % fillBitmapCount];
+        syncAsyncReader(*entry->bitmap); // app_server may not have drawn the old color yet
+        entry->color = color;
+    }
+    uint32_t* bits = reinterpret_cast<uint32_t*>(entry->bitmap->Bits());
+    std::fill(bits, bits + entry->bitmap->BitsLength() / 4, color);
+    return *entry->bitmap;
 }
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect requiresClipToRect)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("fillRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
     if (RefPtr fillGradient = this->fillGradient()) {
@@ -543,7 +617,7 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
 
 void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, r);
     // No ClipToRect: FillRect already stays inside r, and an unbalanced ClipToRect here
@@ -555,7 +629,7 @@ void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::
 
 void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect, const Color& color)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("fillRoundedRectImpl: [%f:%f] [%f:%f]\n", roundRect.rect().x(), roundRect.rect().y(), roundRect.rect().width(), roundRect.rect().height()));
     if (!color.isVisible())
         return;
@@ -655,7 +729,7 @@ void GraphicsContextHaiku::fillRectWithRoundedHole(const FloatRect& rect, const 
 
 void GraphicsContextHaiku::fillPath(const Path& path)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
 #if 0
     TextStream ts;
     ts << "fillPath " << path;
@@ -772,7 +846,7 @@ void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, con
 	m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
     setHighColor(make_color(0, 0, 0, 0));
     m_view->FillRect(destRect);
-    m_view->DrawBitmap(bmp, destRect);
+    m_view->DrawBitmapAsync(bmp, destRect); // EndPicture waits for app_server to have recorded it
     m_view->EndPicture();
     m_view->ClipToPicture(&picture);
 }
@@ -792,11 +866,11 @@ void GraphicsContextHaiku::drawPattern(const NativeImage& image, const FloatRect
     drawBitmap(image.platformImage().get(), image.size(), destRect, tileRect, transform, phase, spacing, options);
 }
 
-void GraphicsContextHaiku::drawBitmap(BBitmap* image, const WebCore::FloatSize& size, const FloatRect& destRect,
+void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const WebCore::FloatSize& size, const FloatRect& destRect,
     const FloatRect& tileRect, const AffineTransform&,
     const FloatPoint& phase, const FloatSize& spacing, const RasterDrawingOptions& options)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("drawBitmap: (--todo print values)\n"));
     if (!image->IsValid()) // If the image hasn't fully loaded.
         return;
@@ -810,12 +884,10 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const WebCore::FloatSize& 
     // x mod w, y mod h
     phaseOffsetX -= std::trunc(phaseOffsetX / tileRect.width()) * tileRect.width();
     phaseOffsetY -= std::trunc(phaseOffsetY / tileRect.height()) * tileRect.height();
-    // A bitmap that accepts views is an ImageBuffer's, which can be drawn into or reused for another
-    // buffer as soon as this returns, before app_server would read it.
-    if (image->Flags() & B_BITMAP_ACCEPTS_VIEWS)
-        m_view->DrawTiledBitmap(image, destRect, BPoint(phaseOffsetX, phaseOffsetY));
-    else
+    if (readAsync(*image))
         m_view->DrawTiledBitmapAsync(image, destRect, BPoint(phaseOffsetX, phaseOffsetY));
+    else
+        m_view->DrawTiledBitmap(image, destRect, BPoint(phaseOffsetX, phaseOffsetY));
     m_view->PopState();
 }
 
@@ -837,7 +909,7 @@ void GraphicsContextHaiku::clipOut(const FloatRect& rect)
 
 void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float zoomFactor)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("drawFocusRing(path): (--todo print values)\n"));
     if (width <= 0 || !color.isVisible())
         return;
@@ -853,7 +925,7 @@ void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Co
 
 void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float width, const Color& color, float zoomFactor)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("drawFocusRing(rects): (--todo print values)\n"));
     if (width <= 0 || !color.isVisible())
         return;
@@ -879,7 +951,7 @@ void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
     float thickness, const std::span<const FloatSegment> widths, bool printing,
     bool doubleUnderlines, WebCore::StrokeStyle style)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("drawLinesForText: (--todo print values)\n"));
     if (widths.empty() || style == WebCore::StrokeStyle::NoStroke)
         return;
@@ -916,7 +988,7 @@ void GraphicsContextHaiku::drawDotsForDocumentMarker(WebCore::FloatRect const&,
 /* Used by canvas.clearRect. Must clear the given rectangle with transparent black. */
 void GraphicsContextHaiku::clearRect(const FloatRect& rect)
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     HGTRACE(("clearRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     // B_OP_COPY writes alpha 255 once a transform is set (app_server then takes the AGG path),
     // which left cleared areas opaque black, e.g. the source buffer of every CSS filter.
@@ -1320,7 +1392,7 @@ void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendM
 
 void GraphicsContextHaiku::popLayer()
 {
-    m_hasPendingDrawing = true;
+    willDraw();
     Layer layer = m_layers.takeLast();
     if (!layer.bitmap)
         return;

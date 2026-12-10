@@ -45,6 +45,7 @@
 
 namespace WebCore {
 
+struct AsyncBitmapReader;
 class BitmapRef;
 
 class GraphicsContextHaiku: public GraphicsContext {
@@ -69,7 +70,7 @@ public:
 
     bool hasPlatformContext() const { return m_view != nullptr; }
     // Callers may draw into the view directly.
-    PlatformGraphicsContext* platformContext() const { m_hasPendingDrawing = true; return m_view; }
+    PlatformGraphicsContext* platformContext() const { willDraw(); return m_view; }
 
     // Whether drawing may have been sent to app_server since the last call, which then has to land
     // (BView::Sync) before the target bitmap's pixels are read or written.
@@ -119,8 +120,8 @@ public:
     void save(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) override;
     bool restore(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) override;
 
-    void drawBitmap(BBitmap*, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& = { });
-    void drawBitmap(BBitmap*, const FloatSize& imageSize, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, const RasterDrawingOptions& = { });
+    void drawBitmap(BitmapRef*, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& = { });
+    void drawBitmap(BitmapRef*, const FloatSize& imageSize, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, const RasterDrawingOptions& = { });
     RefPtr<BitmapRef> m_bitmap;
         // Holds a reference to our backing bitmap. This could be a nullptr
         // and is not meant to be used directly. Use m_view instead.
@@ -155,6 +156,10 @@ public:
     void setLineMode(const CachedState::LineMode&);
     CachedState::LineMode lineMode() const;
     void fillRectWithColor(const FloatRect&, const Color&);
+    BitmapRef& fillBitmap(uint32_t color);
+    bool readAsync(BitmapRef&);
+    void syncAsyncReads();
+    void willDraw() const;
     CachedState m_cached;
     Vector<CachedState> m_cachedStack; // one per save()
     BPoint m_deviceOrigin; // where the current view's pixel (0, 0) is in the context's device space (layers)
@@ -179,8 +184,17 @@ public:
     Vector<Layer> m_layers;
 
     mutable bool m_hasPendingDrawing { true };
+    RefPtr<AsyncBitmapReader> m_asyncReader; // what the bitmaps this context draws asynchronously point to
+    bool m_hasAsyncReads { false }; // a bitmap was drawn with DrawBitmapAsync since the last syncAsyncReads
     BBitmap* m_targetBitmap; // the bitmap m_view draws into, when known (needed to read pixels back)
-    BBitmap* m_fillBitmap;
+    // 6x6 bitmaps fillRectWithColor tiles, one per color so that drawing them asynchronously needs no
+    // wait for app_server until a color is replaced.
+    struct FillBitmap {
+        RefPtr<BitmapRef> bitmap;
+        uint32_t color;
+    };
+    Vector<FillBitmap> m_fillBitmaps;
+    size_t m_nextFillBitmap { 0 };
     pattern m_strokeStyle;
 };
 
