@@ -72,6 +72,9 @@ private:
 
     void decidePolicyForNavigationAction(WebKit::WebPageProxy&, Ref<API::NavigationAction>&&, Ref<WebKit::WebFramePolicyListenerProxy>&&) override;
     void decidePolicyForNavigationResponse(WebKit::WebPageProxy&, Ref<API::NavigationResponse>&&, Ref<WebKit::WebFramePolicyListenerProxy>&&) override;
+#if ENABLE(CONTENT_EXTENSIONS)
+    void contentRuleListNotification(WebKit::WebPageProxy&, WTF::URL&&, WebCore::ContentRuleListResults&&) override;
+#endif
 
     void navigationActionDidBecomeDownload(WebKit::WebPageProxy&, API::NavigationAction&, WebKit::DownloadProxy&) override;
     void navigationResponseDidBecomeDownload(WebKit::WebPageProxy&, API::NavigationResponse&, WebKit::DownloadProxy&) override;

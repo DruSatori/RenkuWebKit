@@ -26,10 +26,8 @@
 #include "config.h"
 #include "WebView.h"
 
-#include "APIContentWorld.h"
 #include "APINavigation.h"
 #include "APIPageConfiguration.h"
-#include "APIUserStyleSheet.h"
 #include "DrawingAreaProxy.h"
 #include "FindClientHaiku.h"
 #include "IconLoadingClientHaiku.h"
@@ -53,8 +51,6 @@
 #include <WebCore/IntRect.h>
 #include <WebCore/Region.h>
 #include <WebCore/ResourceRequest.h>
-#include <WebCore/UserStyleSheet.h>
-#include <WebCore/UserStyleSheetTypes.h>
 #include <wtf/FileSystem.h>
 #include <wtf/MainThread.h>
 #include <wtf/RefPtr.h>
@@ -112,17 +108,9 @@ BWebView::BWebView(const char* name, BPrivate::Network::BUrlContext*)
     config->setProcessPool(&BWebPage::sharedProcessPool());
     config->setWebsiteDataStore(&BWebPage::sharedDataStore());
 
-    // Force a visible focus ring on keyboard-focused elements even when the
-    // page's CSS uses `outline: none` on :focus.
-    WebCore::UserStyleSheet focusSheet {
-        ":focus-visible { outline: 2px solid Highlight !important; outline-offset: 1px !important; }"_s,
-        URL { }, { }, { },
-        WebCore::UserContentInjectedFrames::InjectInAllFrames,
-        WebCore::UserContentMatchParentFrame::Never,
-        WebCore::UserStyleLevel::User
-    };
-    config->userContentController().addUserStyleSheet(
-        API::UserStyleSheet::create(WTF::move(focusSheet), API::ContentWorld::pageContentWorldSingleton()).get());
+    // Shared, so that BWebPage's user scripts and content rule lists reach
+    // every view.
+    config->setUserContentController(RefPtr { &BWebPage::sharedUserContentController() });
 
     _Init(config.get());
     _InstallClients();
