@@ -40,6 +40,7 @@
 #include <numbers>
 #include <wtf/CheckedPtr.h>
 #include <wtf/Lock.h>
+#include <wtf/MainThread.h>
 #include <wtf/MathExtras.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Noncopyable.h>
@@ -55,7 +56,7 @@ enum {
     RightLobe = 1
 };
 
-#if USE(CG)
+#if USE(CG) || USE(HAIKU)
 NODELETE static inline int roundUpToMultipleOf32(int d)
 {
     return (1 + (d >> 5)) << 5;
@@ -186,6 +187,19 @@ ScratchBuffer& ScratchBuffer::singleton()
     return scratchBuffer;
 }
 
+static bool canUseScratchBuffer()
+{
+#if USE(HAIKU)
+    // Redrawing the buffer waits for app_server to have drawn its previous use (syncAsyncReader),
+    // which is only tracked on the main thread.
+    return isMainThread();
+#else
+    return true;
+#endif
+}
+#endif
+
+#if USE(CG)
 NODELETE static float radiusToLegacyRadius(float radius)
 {
     return radius > 8 ? 8 + 4 * sqrt((radius - 8) / 2) : radius;
@@ -719,8 +733,8 @@ void ShadowBlur::drawRectShadowWithTiling(const AffineTransform& transform, cons
 {
     FloatRect templateShadow = FloatRect(edgeSize.width(), edgeSize.height(), templateSize.width() - 2 * edgeSize.width(), templateSize.height() - 2 * edgeSize.height());
 
-#if USE(CG)
-    if (ScratchBuffer::lock().tryLock()) {
+#if USE(CG) || USE(HAIKU)
+    if (canUseScratchBuffer() && ScratchBuffer::lock().tryLock()) {
         Locker locker { AdoptLock, ScratchBuffer::lock() };
         auto layerImageBuffer = ScratchBuffer::singleton().getScratchBuffer(templateSize);
         if (!layerImageBuffer)
@@ -775,8 +789,8 @@ void ShadowBlur::drawInsetShadowWithTiling(const AffineTransform& transform, con
     FloatRect templateBounds(0, 0, templateSize.width(), templateSize.height());
     FloatRect templateHole = FloatRect(edgeSize.width(), edgeSize.height(), templateSize.width() - 2 * edgeSize.width(), templateSize.height() - 2 * edgeSize.height());
 
-#if USE(CG)
-    if (ScratchBuffer::lock().tryLock()) {
+#if USE(CG) || USE(HAIKU)
+    if (canUseScratchBuffer() && ScratchBuffer::lock().tryLock()) {
         Locker locker { AdoptLock, ScratchBuffer::lock() };
         auto layerImageBuffer = ScratchBuffer::singleton().getScratchBuffer(templateSize);
         if (!layerImageBuffer)
