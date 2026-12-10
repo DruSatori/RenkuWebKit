@@ -801,7 +801,7 @@ void ShadowBlur::drawInsetShadowWithTiling(const AffineTransform& transform, con
     if (canUseScratchBuffer() && ScratchBuffer::lock().tryLock()) {
         Locker locker { AdoptLock, ScratchBuffer::lock() };
         bool redrawNeeded;
-        auto layerImageBuffer = ScratchBuffer::singleton().getScratchBuffer(templateSize, { true, m_blurRadius, m_color, templateBounds, templateHole, holeRect.radii() }, redrawNeeded);
+        auto layerImageBuffer = ScratchBuffer::singleton().getScratchBuffer(templateSize, { true, m_blurRadius, m_color, templateBounds, templateHole, holeRect.radii(), { } }, redrawNeeded);
         if (!layerImageBuffer)
             return;
         drawInsetShadowWithTilingWithLayerImageBuffer(*layerImageBuffer, transform, fullRect, holeRect, templateSize, edgeSize, drawImage, fillRectWithHole, templateBounds, templateHole, redrawNeeded);

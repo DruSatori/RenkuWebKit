@@ -304,9 +304,9 @@ GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap
     })
     , m_bitmap(bitmap)
     , m_view(view)
-    , m_strokeStyle(B_SOLID_HIGH)
     , m_painter(nullptr)
     , m_targetBitmap(bitmap.get())
+    , m_strokeStyle(B_SOLID_HIGH)
 {
     HGTRACE(("============= GraphicsContextHaiku new %p =============\n", view));
     if (freshView) {
@@ -908,9 +908,9 @@ void GraphicsContextHaiku::drawPattern(const NativeImage& image, const FloatRect
     drawBitmap(image.platformImage().get(), image.size(), destRect, tileRect, transform, phase, spacing, options);
 }
 
-void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const WebCore::FloatSize& size, const FloatRect& destRect,
+void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const WebCore::FloatSize&, const FloatRect& destRect,
     const FloatRect& tileRect, const AffineTransform&,
-    const FloatPoint& phase, const FloatSize& spacing, const RasterDrawingOptions& options)
+    const FloatPoint& phase, const FloatSize&, const RasterDrawingOptions& options)
 {
     willDraw();
     HGTRACE(("drawBitmap: (--todo print values)\n"));
@@ -949,7 +949,7 @@ void GraphicsContextHaiku::clipOut(const FloatRect& rect)
     m_view->ClipToInverseRect(rect);
 }
 
-void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float zoomFactor)
+void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float)
 {
     willDraw();
     HGTRACE(("drawFocusRing(path): (--todo print values)\n"));
@@ -965,7 +965,7 @@ void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Co
     m_view->StrokeShape(path.platformPath(), B_SOLID_HIGH);
 }
 
-void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float width, const Color& color, float zoomFactor)
+void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float width, const Color& color, float)
 {
     willDraw();
     HGTRACE(("drawFocusRing(rects): (--todo print values)\n"));
@@ -991,7 +991,7 @@ void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float w
 
 void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
     float thickness, const std::span<const FloatSegment> widths, bool printing,
-    bool doubleUnderlines, WebCore::StrokeStyle style)
+    bool, WebCore::StrokeStyle style)
 {
     willDraw();
     HGTRACE(("drawLinesForText: (--todo print values)\n"));
