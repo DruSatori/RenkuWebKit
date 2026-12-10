@@ -134,12 +134,26 @@ public:
         AffineTransform local; // the current BView state's own transform
         mutable std::optional<BRect> clip; // frame of the view's clipping region (GetClippingRegion), read once when unknown
         std::optional<rgb_color> highColor; // last set through setHighColor, unknown until then
+        std::optional<rgb_color> lowColor; // likewise through setLowColor
+        std::optional<float> penSize; // likewise through setPenSize
+        struct LineMode {
+            cap_mode cap;
+            join_mode join;
+            float miterLimit;
+        };
+        std::optional<LineMode> lineMode; // likewise through setLineMode, known for a fresh view
     };
     AffineTransform viewTransform() const { return m_cached.base * m_cached.local; }
     void setLocalTransform(const AffineTransform&);
     BRect clipFrame() const;
     void setHighColor(rgb_color);
     rgb_color highColor() const;
+    void setLowColor(rgb_color);
+    rgb_color lowColor() const;
+    void setPenSize(float);
+    float penSize() const;
+    void setLineMode(const CachedState::LineMode&);
+    CachedState::LineMode lineMode() const;
     void fillRectWithColor(const FloatRect&, const Color&);
     CachedState m_cached;
     Vector<CachedState> m_cachedStack; // one per save()
