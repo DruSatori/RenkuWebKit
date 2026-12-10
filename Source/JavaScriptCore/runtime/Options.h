@@ -175,11 +175,12 @@ private:
     static unsigned defaultThreadPoolCapacity();
     static unsigned computeNumberOfWorkerThreads(int maxNumberOfWorkerThreads, int minimum = 1);
     static constexpr bool jitEnabledByDefault() { return isAddress64Bit(); }
-    // Haiku: libroot malloc doesn't scale across threads, so concurrent DFG compiles
-    // slow everything down ~2x (RenkuOS-Swift notes/14). Re-enable once malloc scales.
+    // Haiku: libroot malloc doesn't scale across threads, so with the system malloc concurrent DFG
+    // compiles slow everything down ~2x (RenkuOS-Swift notes/14). With libpas the DFG is a gain
+    // (x86_64 Speedometer 3.1: 9.25-9.5 on, 8.9 off; notes/18).
     static constexpr bool dfgEnabledByDefault()
     {
-#if OS(HAIKU)
+#if OS(HAIKU) && USE(SYSTEM_MALLOC)
         return false;
 #else
         return jitEnabledByDefault();
