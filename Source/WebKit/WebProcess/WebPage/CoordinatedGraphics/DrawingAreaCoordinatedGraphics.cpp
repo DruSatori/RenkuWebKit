@@ -370,6 +370,9 @@ void DrawingAreaCoordinatedGraphics::updateGeometry(const IntSize& size, Complet
         m_dirtyRegion = IntRect(IntPoint(), size);
         UpdateInfo updateInfo;
         if (m_isPaintingSuspended) {
+#if PLATFORM(HAIKU)
+            sendPendingUpdate(); // a deferred frame must not reach the UI process after this one
+#endif
             updateInfo.viewSize = webPage->size();
             updateInfo.deviceScaleFactor = webPage->corePage()->deviceScaleFactor();
         } else
@@ -543,6 +546,9 @@ void DrawingAreaCoordinatedGraphics::exitAcceleratedCompositingMode()
 
     UpdateInfo updateInfo;
     if (m_isPaintingSuspended) {
+#if PLATFORM(HAIKU)
+        sendPendingUpdate(); // as in updateGeometry; display() does it otherwise
+#endif
         updateInfo.viewSize = webPage->size();
         updateInfo.deviceScaleFactor = webPage->corePage()->deviceScaleFactor();
     } else
