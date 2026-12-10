@@ -75,6 +75,9 @@ public:
     // Whether drawing may have been sent to app_server since the last call, which then has to land
     // (BView::Sync) before the target bitmap's pixels are read or written.
     bool takePendingDrawing() { return std::exchange(m_hasPendingDrawing, false); }
+    // Waits until app_server has drawn everything sent so far (BView::Sync). Unlike a Sync on
+    // platformContext(), it lets this context know its asynchronous reads are done.
+    void syncDrawing();
 
     void didUpdateState(GraphicsContextState&) override;
     void drawRect(const FloatRect&, float borderThickness = 1) override;
@@ -168,7 +171,7 @@ public:
     // BPicture, which cannot apply blend modes, drops SetBlendingMode, and leaks popped clips (see
     // pushLayer). Each layer is an offscreen BBitmap whose BView temporarily replaces m_view.
     struct Layer {
-        std::unique_ptr<BBitmap> bitmap; // pooled, can be larger than deviceRect; null when clipped out
+        RefPtr<BitmapRef> bitmap; // pooled, can be larger than deviceRect; null when clipped out
         BView* parentView;
         BBitmap* parentBitmap;
         BRect deviceRect; // the layer's area in the parent view's pixels; bitmap pixel (0, 0) is its top left
@@ -188,13 +191,15 @@ public:
     bool m_hasAsyncReads { false }; // a bitmap was drawn with DrawBitmapAsync since the last syncAsyncReads
     BBitmap* m_targetBitmap; // the bitmap m_view draws into, when known (needed to read pixels back)
     // 6x6 bitmaps fillRectWithColor tiles, one per color so that drawing them asynchronously needs no
-    // wait for app_server until a color is replaced.
+    // wait for app_server; the least recently used color is replaced.
     struct FillBitmap {
         RefPtr<BitmapRef> bitmap;
         uint32_t color;
+        uint64_t lastUse;
     };
     Vector<FillBitmap> m_fillBitmaps;
-    size_t m_nextFillBitmap { 0 };
+    uint64_t m_fillBitmapClock { 0 };
+    Vector<RefPtr<BitmapRef>> m_retiredFillBitmaps; // replaced while app_server may still draw them
     pattern m_strokeStyle;
 };
 

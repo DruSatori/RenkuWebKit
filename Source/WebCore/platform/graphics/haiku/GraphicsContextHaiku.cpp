@@ -107,24 +107,36 @@ static std::optional<SoftwareBlend::Mode> softwareBlendMode(BlendMode mode)
 // paint rate of a page with 60 opacity layers, so layer bitmaps are pooled (main thread only: the
 // pooled bitmaps stay locked by the thread that created them).
 static constexpr size_t layerPoolSize = 4;
-static Vector<std::unique_ptr<BBitmap>>& layerPool()
+static Vector<RefPtr<BitmapRef>>& layerPool()
 {
-    static NeverDestroyed<Vector<std::unique_ptr<BBitmap>>> pool;
+    static NeverDestroyed<Vector<RefPtr<BitmapRef>>> pool;
     return pool;
 }
 
-static std::unique_ptr<BBitmap> takeLayerBitmap(int32 width, int32 height)
+static RefPtr<BitmapRef> takeLayerBitmap(int32 width, int32 height)
 {
     bool pooled = isMainThread();
     if (pooled) {
+        // popLayer draws the bitmap asynchronously: prefer one app_server is done with. Waiting for
+        // another is worth it only once the pool is full; until then a new bitmap grows the pool.
         auto& pool = layerPool();
+        std::optional<size_t> found;
         for (size_t i = 0; i < pool.size(); ++i) {
             BRect bounds = pool[i]->Bounds();
-            if (bounds.IntegerWidth() + 1 >= width && bounds.IntegerHeight() + 1 >= height) {
-                auto bitmap = std::move(pool[i]);
-                pool.removeAt(i);
-                return bitmap;
+            if (bounds.IntegerWidth() + 1 < width || bounds.IntegerHeight() + 1 < height)
+                continue;
+            if (!asyncReadPending(*pool[i])) {
+                found = i;
+                break;
             }
+            if (!found && pool.size() == layerPoolSize)
+                found = i;
+        }
+        if (found) {
+            auto bitmap = WTF::move(pool[*found]);
+            pool.removeAt(*found);
+            syncAsyncReader(*bitmap); // pushLayer clears the pixels
+            return bitmap;
         }
     }
     // Rounded up so a pooled bitmap fits more layers.
@@ -132,7 +144,7 @@ static std::unique_ptr<BBitmap> takeLayerBitmap(int32 width, int32 height)
         width = roundUpToMultipleOf(64, width);
         height = roundUpToMultipleOf(64, height);
     }
-    auto bitmap = std::make_unique<BBitmap>(BRect(0, 0, width - 1, height - 1), B_RGBA32, true);
+    auto bitmap = adoptRef(new BitmapRef(BRect(0, 0, width - 1, height - 1), B_RGBA32, true));
     if (!bitmap->IsValid())
         return nullptr;
     bitmap->AddChild(new BView(bitmap->Bounds(), "WebKit layer", 0, 0));
@@ -140,13 +152,13 @@ static std::unique_ptr<BBitmap> takeLayerBitmap(int32 width, int32 height)
     return bitmap;
 }
 
-static void returnLayerBitmap(std::unique_ptr<BBitmap> bitmap)
+static void returnLayerBitmap(RefPtr<BitmapRef>&& bitmap)
 {
     if (!isMainThread())
         return;
     auto& pool = layerPool();
     if (pool.size() < layerPoolSize)
-        pool.append(std::move(bitmap));
+        pool.append(WTF::move(bitmap));
 }
 
 // app_server's bilinear filter reads 2x2 source pixels per destination pixel, so an image drawn at
@@ -324,11 +336,16 @@ GraphicsContextHaiku::~GraphicsContextHaiku()
         m_asyncReader->context = nullptr;
 }
 
+bool asyncReadPending(const BitmapRef& bitmap)
+{
+    // Async reads are only made on the main thread (readAsync). A wait since the read covers it.
+    return isMainThread() && bitmap.asyncReader && bitmap.asyncReader->context
+        && bitmap.asyncReader->syncCount == bitmap.asyncReadSyncCount;
+}
+
 void syncAsyncReader(BitmapRef& bitmap)
 {
-    if (!isMainThread())
-        return; // async reads are only made on the main thread (readAsync)
-    if (bitmap.asyncReader && bitmap.asyncReader->context)
+    if (asyncReadPending(bitmap))
         bitmap.asyncReader->context->syncAsyncReads();
 }
 
@@ -351,6 +368,7 @@ bool GraphicsContextHaiku::readAsync(BitmapRef& image)
         syncAsyncReader(image); // one reader at a time
         image.asyncReader = m_asyncReader;
     }
+    image.asyncReadSyncCount = m_asyncReader->syncCount;
     m_hasAsyncReads = true;
     return true;
 }
@@ -366,6 +384,18 @@ void GraphicsContextHaiku::syncAsyncReads()
             layer.parentView->Sync();
     }
     m_view->Sync();
+    m_asyncReader->syncCount++; // m_hasAsyncReads implies a reader
+    m_retiredFillBitmaps.clear(); // nothing reads them any more
+}
+
+void GraphicsContextHaiku::syncDrawing()
+{
+    if (!m_asyncReader) {
+        m_view->Sync();
+        return;
+    }
+    m_hasAsyncReads = true; // so that syncAsyncReads waits even without reads, and counts it
+    syncAsyncReads();
 }
 
 // Called before every drawing call.
@@ -575,21 +605,33 @@ void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color&
 
 BitmapRef& GraphicsContextHaiku::fillBitmap(uint32_t color)
 {
-    static constexpr size_t fillBitmapCount = 8;
+    static constexpr size_t fillBitmapCount = 32;
+    static constexpr size_t retiredFillBitmapCount = 32;
     for (auto& entry : m_fillBitmaps) {
-        if (entry.color == color)
+        if (entry.color == color) {
+            entry.lastUse = ++m_fillBitmapClock;
             return *entry.bitmap;
+        }
     }
+    // A BBitmap costs a round trip to app_server, but not a wait for the drawing queued before it.
+    auto newBitmap = [] { return adoptRef(new BitmapRef(BRect(0, 0, 5, 5), B_RGBA32, false)); };
     FillBitmap* entry;
     if (m_fillBitmaps.size() < fillBitmapCount) {
-        // Created on first use: a BBitmap costs an app_server round trip.
-        m_fillBitmaps.append({ adoptRef(new BitmapRef(BRect(0, 0, 5, 5), B_RGBA32, false)), color });
+        m_fillBitmaps.append({ newBitmap(), color, 0 }); // created on first use
         entry = &m_fillBitmaps.last();
     } else {
-        entry = &m_fillBitmaps[m_nextFillBitmap++ % fillBitmapCount];
-        syncAsyncReader(*entry->bitmap); // app_server may not have drawn the old color yet
+        entry = std::min_element(m_fillBitmaps.begin(), m_fillBitmaps.end(), [](auto& a, auto& b) { return a.lastUse < b.lastUse; });
+        // app_server may not have drawn the old color yet: rather than wait for that (and all drawn
+        // before it), keep the bitmap until the next syncAsyncReads and fill a new one.
+        if (asyncReadPending(*entry->bitmap)) {
+            if (m_retiredFillBitmaps.size() < retiredFillBitmapCount)
+                m_retiredFillBitmaps.append(std::exchange(entry->bitmap, newBitmap()));
+            else
+                syncAsyncReads(); // bounds the retired ones
+        }
         entry->color = color;
     }
+    entry->lastUse = ++m_fillBitmapClock;
     uint32_t* bits = reinterpret_cast<uint32_t*>(entry->bitmap->Bits());
     std::fill(bits, bits + entry->bitmap->BitsLength() / 4, color);
     return *entry->bitmap;
@@ -1434,7 +1476,7 @@ void GraphicsContextHaiku::popLayer()
                     SoftwareBlend::blendPixel(*mode, s, d, layer.opacity, space == B_RGBA32);
             }
         }
-        returnLayerBitmap(std::move(layer.bitmap));
+        returnLayerBitmap(WTF::move(layer.bitmap));
         return;
     }
 
@@ -1454,9 +1496,14 @@ void GraphicsContextHaiku::popLayer()
     m_view->SetTransform(viewTransform().inverse().value_or(AffineTransform()));
     m_view->SetDrawingMode(B_OP_ALPHA);
     m_view->SetBlendingMode(B_PIXEL_ALPHA, alphaFunctionFor(layer.op, layer.blendMode));
-    m_view->DrawBitmap(source, sourceRect, layer.deviceRect); // synchronous, so the bitmap can be reused
+    // The layer's drawing is done (Sync above). takeLayerBitmap and ~BitmapRef wait for this draw
+    // before the bitmap is cleared or deleted.
+    if (readAsync(*layer.bitmap))
+        m_view->DrawBitmapAsync(source, sourceRect, layer.deviceRect);
+    else
+        m_view->DrawBitmap(source, sourceRect, layer.deviceRect);
     m_view->PopState();
-    returnLayerBitmap(std::move(layer.bitmap));
+    returnLayerBitmap(WTF::move(layer.bitmap));
 }
 
 IntRect GraphicsContextHaiku::clipBounds() const

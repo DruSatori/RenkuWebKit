@@ -52,6 +52,7 @@
 #elif PLATFORM(HAIKU)
 #include "LayerTreeHostHaiku.h"
 #include <View.h>
+#include <WebCore/GraphicsContextHaiku.h>
 #endif
 
 #if USE(GLIB_EVENT_LOOP)
@@ -768,7 +769,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
         if (deferSync && graphicsContext == m_updateContext.get())
             m_updateBitmapNeedsSync = true;
         else
-            graphicsContext->platformContext()->Sync();
+            static_cast<GraphicsContextHaiku*>(graphicsContext)->syncDrawing();
     }
 #endif
 
@@ -790,7 +791,7 @@ void DrawingAreaCoordinatedGraphics::sendPendingUpdate()
 
     // The UI process reads the bitmap as soon as it gets the update: app_server must be done with it.
     if (std::exchange(m_updateBitmapNeedsSync, false))
-        m_updateContext->platformContext()->Sync();
+        static_cast<GraphicsContextHaiku&>(*m_updateContext).syncDrawing();
 
     if (m_compositingAccordingToProxyMessages) {
         send(Messages::DrawingAreaProxy::ExitAcceleratedCompositingMode(0, WTF::move(updateInfo)));

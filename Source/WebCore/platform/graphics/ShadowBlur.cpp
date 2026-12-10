@@ -74,58 +74,54 @@ public:
     {
     }
 
-    RefPtr<ImageBuffer> getScratchBuffer(const IntSize& size) WTF_REQUIRES_LOCK(lock())
+    // What a template is drawn from.
+    struct TemplateKey {
+        bool isInset { false };
+        FloatSize radius;
+        Color color;
+        FloatRect bounds; // inset shadows only
+        FloatRect shadowRect;
+        CornerRadii radii;
+        FloatSize layerSize; // rect shadows only, and not on Haiku (see drawRectShadowWithTiling)
+        bool operator==(const TemplateKey&) const = default;
+    };
+
+    // A buffer of at least size for the template key; redrawNeeded tells whether it holds another one.
+    RefPtr<ImageBuffer> getScratchBuffer(const IntSize& size, const TemplateKey& key, bool& redrawNeeded) WTF_REQUIRES_LOCK(lock())
     {
         ASSERT_WITH_SECURITY_IMPLICATION(lock().isHeld());
         auto releaseLayerImage = makeScopeExit([this] {
-            if (m_imageBuffer)
+            if (std::any_of(m_entries.begin(), m_entries.end(), [](auto& entry) { return !!entry.imageBuffer; }))
                 scheduleScratchBufferPurge();
         });
 
-        // We do not need to recreate the buffer if the current buffer is large enough.
-        if (RefPtr imageBuffer = m_imageBuffer; imageBuffer && imageBuffer->truncatedLogicalSize().width() >= size.width() && imageBuffer->truncatedLogicalSize().height() >= size.height())
-            return imageBuffer;
-
-        // Round to the nearest 32 pixels so we do not grow the buffer for similar sized requests.
-        IntSize roundedSize(roundUpToMultipleOf32(size.width()), roundUpToMultipleOf32(size.height()));
-
-        clearScratchBuffer();
-
-        // ShadowBlur is not used with accelerated drawing, so it's OK to make an unconditionally unaccelerated buffer.
-        m_imageBuffer = ImageBuffer::create(roundedSize, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
-        return m_imageBuffer;
-    }
-
-    bool setCachedShadowValues(const FloatSize& radius, const Color& color, const FloatRect& shadowRect, const CornerRadii& radii, const FloatSize& layerSize) WTF_REQUIRES_LOCK(lock())
-    {
-        ASSERT_WITH_SECURITY_IMPLICATION(lock().isHeld());
-        if (!m_lastWasInset && m_lastRadius == radius && m_lastColor == color && m_lastShadowRect == shadowRect &&  m_lastRadii == radii && m_lastLayerSize == layerSize)
-            return false;
-
-        m_lastWasInset = false;
-        m_lastRadius = radius;
-        m_lastColor = color;
-        m_lastShadowRect = shadowRect;
-        m_lastRadii = radii;
-        m_lastLayerSize = layerSize;
-
-        return true;
-    }
-
-    bool setCachedInsetShadowValues(const FloatSize& radius, const Color& color, const FloatRect& bounds, const FloatRect& shadowRect, const CornerRadii& radii) WTF_REQUIRES_LOCK(lock())
-    {
-        ASSERT_WITH_SECURITY_IMPLICATION(lock().isHeld());
-        if (m_lastWasInset && m_lastRadius == radius && m_lastColor == color && m_lastInsetBounds == bounds && shadowRect == m_lastShadowRect && radii == m_lastRadii)
-            return false;
-
-        m_lastWasInset = true;
-        m_lastInsetBounds = bounds;
-        m_lastRadius = radius;
-        m_lastColor = color;
-        m_lastShadowRect = shadowRect;
-        m_lastRadii = radii;
-
-        return true;
+        auto fits = [&](const Entry& entry) {
+            return entry.imageBuffer && entry.imageBuffer->truncatedLogicalSize().width() >= size.width() && entry.imageBuffer->truncatedLogicalSize().height() >= size.height();
+        };
+        Entry* entry = nullptr;
+        for (auto& candidate : m_entries) {
+            if (candidate.key == key && fits(candidate)) {
+                entry = &candidate;
+                break;
+            }
+        }
+        redrawNeeded = !entry;
+        if (!entry) {
+            entry = &*std::min_element(m_entries.begin(), m_entries.end(), [](auto& a, auto& b) { return a.lastUse < b.lastUse; });
+            entry->key = key;
+            // We do not need to recreate the buffer if the current buffer is large enough.
+            if (!fits(*entry)) {
+                // Round to the nearest 32 pixels so we do not grow the buffer for similar sized requests.
+                IntSize roundedSize(roundUpToMultipleOf32(size.width()), roundUpToMultipleOf32(size.height()));
+                entry->imageBuffer = nullptr;
+                // ShadowBlur is not used with accelerated drawing, so it's OK to make an unconditionally unaccelerated buffer.
+                entry->imageBuffer = ImageBuffer::create(roundedSize, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
+                if (!entry->imageBuffer)
+                    entry->key = std::nullopt;
+            }
+        }
+        entry->lastUse = ++m_useCount;
+        return entry->imageBuffer;
     }
 
     static ScratchBuffer& singleton() WTF_REQUIRES_LOCK(lock());
@@ -159,23 +155,27 @@ private:
     void clearScratchBuffer() WTF_REQUIRES_LOCK(lock())
     {
         ASSERT_WITH_SECURITY_IMPLICATION(lock().isHeld());
-        m_imageBuffer = nullptr;
-        m_lastRadius = FloatSize();
-        m_lastLayerSize = FloatSize();
+        m_entries = { };
     }
 
     static Lock s_lock;
 
-    RefPtr<ImageBuffer> m_imageBuffer;
+    struct Entry {
+        RefPtr<ImageBuffer> imageBuffer;
+        std::optional<TemplateKey> key;
+        uint64_t lastUse { 0 };
+    };
+#if USE(HAIKU)
+    // Pages draw several shadows per frame (TodoMVC: two on the app, three on the footer), which took
+    // turns in one buffer. Redrawing one also waits for app_server to have drawn its last use, and
+    // everything queued before that.
+    static constexpr size_t entryCount = 8;
+#else
+    static constexpr size_t entryCount = 1;
+#endif
+    std::array<Entry, entryCount> m_entries;
+    uint64_t m_useCount { 0 };
     RunLoop::Timer m_purgeTimer;
-
-    FloatRect m_lastInsetBounds;
-    FloatRect m_lastShadowRect;
-    CornerRadii m_lastRadii;
-    Color m_lastColor;
-    FloatSize m_lastRadius;
-    bool m_lastWasInset { false };
-    FloatSize m_lastLayerSize;
 };
 
 Lock ScratchBuffer::s_lock;
@@ -736,14 +736,22 @@ void ShadowBlur::drawRectShadowWithTiling(const AffineTransform& transform, cons
 #if USE(CG) || USE(HAIKU)
     if (canUseScratchBuffer() && ScratchBuffer::lock().tryLock()) {
         Locker locker { AdoptLock, ScratchBuffer::lock() };
-        auto layerImageBuffer = ScratchBuffer::singleton().getScratchBuffer(templateSize);
+#if USE(HAIKU)
+        // Only the tiling paths use the scratch buffers, and the template does not depend on the
+        // layer size, which changes on every step of TodoMVC as the list grows.
+        FloatSize layerSize;
+#else
+        FloatSize layerSize = layerImageProperties.layerSize;
+#endif
+        bool redrawNeeded;
+        auto layerImageBuffer = ScratchBuffer::singleton().getScratchBuffer(templateSize, { false, m_blurRadius, m_color, { }, templateShadow, shadowedRect.radii(), layerSize }, redrawNeeded);
         if (!layerImageBuffer)
             return;
-        bool redrawNeeded = ScratchBuffer::singleton().setCachedShadowValues(m_blurRadius, m_color, templateShadow, shadowedRect.radii(), layerImageProperties.layerSize);
         drawRectShadowWithTilingWithLayerImageBuffer(*layerImageBuffer, transform, shadowedRect, templateSize, edgeSize, drawImage, fillRect, templateShadow, redrawNeeded);
         return;
     }
-#else
+#endif
+#if !USE(CG)
     UNUSED_PARAM(layerImageProperties);
 #endif
 
@@ -792,10 +800,10 @@ void ShadowBlur::drawInsetShadowWithTiling(const AffineTransform& transform, con
 #if USE(CG) || USE(HAIKU)
     if (canUseScratchBuffer() && ScratchBuffer::lock().tryLock()) {
         Locker locker { AdoptLock, ScratchBuffer::lock() };
-        auto layerImageBuffer = ScratchBuffer::singleton().getScratchBuffer(templateSize);
+        bool redrawNeeded;
+        auto layerImageBuffer = ScratchBuffer::singleton().getScratchBuffer(templateSize, { true, m_blurRadius, m_color, templateBounds, templateHole, holeRect.radii() }, redrawNeeded);
         if (!layerImageBuffer)
             return;
-        bool redrawNeeded = ScratchBuffer::singleton().setCachedInsetShadowValues(m_blurRadius, m_color, templateBounds, templateHole, holeRect.radii());
         drawInsetShadowWithTilingWithLayerImageBuffer(*layerImageBuffer, transform, fullRect, holeRect, templateSize, edgeSize, drawImage, fillRectWithHole, templateBounds, templateHole, redrawNeeded);
         return;
     }

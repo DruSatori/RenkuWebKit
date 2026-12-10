@@ -113,7 +113,7 @@ ImageBufferData::~ImageBufferData()
     // Reusable unless a NativeImage still refers to the bitmap or the context left states pushed.
     bool reuse = m_context && isMainThread() && !m_context->stackSize() && m_context->m_layers.isEmpty();
     if (reuse && m_context->takePendingDrawing())
-        m_view->Sync(); // the next buffer clears the bits itself
+        m_context->syncDrawing(); // the next buffer clears the bits itself; covers the context's async reads
     delete m_context;
     m_context = nullptr;
     if (reuse && m_image->hasOneRef() && m_image->BitsLength() <= bufferPoolMaxBytes) {
@@ -200,7 +200,7 @@ void ImageBufferHaikuSurfaceBackend::flushContext()
     // (the Cairo backend does cairo_surface_flush here). Nothing to wait for when nothing was drawn
     // since the last wait, as between getPixelBuffer and putPixelBuffer in ShadowBlur.
     if (m_data.m_view && m_data.m_context->takePendingDrawing())
-        m_data.m_view->Sync();
+        m_data.m_context->syncDrawing();
 }
 
 void ImageBufferHaikuSurfaceBackend::getPixelBuffer(
