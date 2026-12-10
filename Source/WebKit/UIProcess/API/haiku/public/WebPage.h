@@ -35,14 +35,21 @@
 #include <DataIO.h>
 #include <Messenger.h>
 #include <String.h>
+#include <StringList.h>
 
 class BWebView;
+class NavigationClient;
 class UIClientHaiku;
 
 namespace WebKit {
 class WebPreferences;
 class WebProcessPool;
+class WebUserContentControllerProxy;
 class WebsiteDataStore;
+}
+
+namespace WTF {
+class URL;
 }
 
 enum {
@@ -50,7 +57,8 @@ enum {
 	B_DOWNLOAD_ADDED				= 'dwna',
 	B_DOWNLOAD_REMOVED				= 'dwnr',
 	B_EDITING_CAPABILITIES_RESULT	= 'cedr',
-	B_PAGE_SOURCE_RESULT			= 'psrc'
+	B_PAGE_SOURCE_RESULT			= 'psrc',
+	B_CONTENT_RULE_LIST_RESULT		= 'crlr'
 };
 
 typedef enum {
@@ -82,6 +90,48 @@ public:
 	 *        Without one, downloads are saved to the Desktop.
 	 */
 	static	void				SetDownloadListener(const BMessenger& listener);
+
+	/*!
+	 * \brief Compiles a list of WebKit content blocker rules (the JSON
+	 *        format of Safari's content blockers) and applies it to every
+	 *        view, replacing a list of the same \a identifier.
+	 *
+	 * Compiled lists are kept under the persistent storage path. With an
+	 * empty \a json, the list compiled last time under \a identifier is
+	 * applied instead, without compiling. Compiling runs in the
+	 * background; then \a reply, if valid, gets B_CONTENT_RULE_LIST_RESULT
+	 * ("identifier": string, "status": int32, B_OK or an error, "error":
+	 * string, the compiler's message). Pages loaded after that use it.
+	 */
+	static	void				SetContentRuleList(const BString& identifier,
+									const BString& json,
+									const BMessenger& reply = BMessenger());
+	//! \brief Stops applying the list \a identifier and deletes it.
+	static	void				RemoveContentRuleList(const BString& identifier);
+	/*!
+	 * \brief Pages of these hosts (and their subdomains) load without any
+	 *        content rule list, from their next navigation on.
+	 */
+	static	void				SetContentBlockingExceptions(
+									const BStringList& hosts);
+
+	/*!
+	 * \brief Adds a script that runs in every view's pages, in the page's
+	 *        own JavaScript world, at document start (before the page's
+	 *        scripts) or at document end.
+	 *
+	 * \a includeURLs and \a excludeURLs are WebKit's URL match patterns
+	 * (scheme://host/path, where "*" is any scheme, "*." before the host
+	 * also takes its subdomains, and "*" in the path matches anything);
+	 * without includes, it runs in every page. It runs in the main frame
+	 * only unless \a allFrames. Pages loaded afterwards get it.
+	 */
+	static	void				AddUserScript(const BString& source,
+									bool atDocumentStart, bool allFrames,
+									const BStringList& includeURLs = BStringList(),
+									const BStringList& excludeURLs = BStringList());
+	//! \brief Removes every script AddUserScript() added.
+	static	void				RemoveAllUserScripts();
 
 			BWebView*			WebView() const { return fWebView; }
 
@@ -120,6 +170,7 @@ public:
 
 private:
 	friend class BWebView;
+	friend class NavigationClient;
 	friend class UIClientHaiku;
 	friend class BWebSettings;
 
@@ -128,6 +179,10 @@ private:
 	static	WebKit::WebProcessPool& sharedProcessPool();
 	static	WebKit::WebPreferences& sharedPreferences();
 	static	WebKit::WebsiteDataStore& sharedDataStore();
+	// The user scripts, style sheets and content rule lists of all views.
+	static	WebKit::WebUserContentControllerProxy& sharedUserContentController();
+	// Whether SetContentBlockingExceptions() named the host of url.
+	static	bool				_ContentBlockingDisabled(const WTF::URL& url);
 	// Set by BWebSettings::SetPersistentStoragePath() before the first view.
 	static	void				_SetPersistentStoragePath(const BString& path);
 
