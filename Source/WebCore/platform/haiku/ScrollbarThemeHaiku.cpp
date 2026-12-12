@@ -239,8 +239,15 @@ void ScrollbarThemeHaiku::paintButton(GraphicsContext& context, Scrollbar& scrol
         BControlLook::B_ALL_BORDERS, orientation);
 
     temp.InsetBy(-1, -1);
+    // DrawArrowShape reads the pen size and drawing mode to put them back, and after a PopState
+    // each read waits for app_server to draw everything sent before it. Values set in a state of
+    // our own are known to BView; it sets its own before drawing, so they do not matter.
+    view->PushState();
+    view->SetPenSize(1);
+    view->SetDrawingMode(B_OP_OVER);
     be_control_look->DrawArrowShape(view, temp, rect,
         base, arrowDirection, flags, B_DARKEN_MAX_TINT);
+    view->PopState();
 }
 
 void ScrollbarThemeHaiku::paintThumb(GraphicsContext& context, Scrollbar& scrollbar, const IntRect& rect)

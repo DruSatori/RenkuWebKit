@@ -52,6 +52,7 @@
 #elif PLATFORM(HAIKU)
 #include "LayerTreeHostHaiku.h"
 #include <View.h>
+#include <WebCore/GraphicsContextHaiku.h>
 #endif
 
 #if USE(GLIB_EVENT_LOOP)
@@ -69,6 +70,9 @@ DrawingAreaCoordinatedGraphics::DrawingAreaCoordinatedGraphics(WebPage& webPage,
     : DrawingArea(parameters.drawingAreaIdentifier, webPage)
     , m_isPaintingSuspended(!(parameters.activityState & ActivityState::IsVisible))
     , m_exitCompositingTimer(RunLoop::mainSingleton(), "DrawingAreaCoordinatedGraphics::ExitCompositingTimer"_s, this, &DrawingAreaCoordinatedGraphics::exitAcceleratedCompositingMode)
+#if PLATFORM(HAIKU)
+    , m_sendUpdateTimer(RunLoop::mainSingleton(), "DrawingAreaCoordinatedGraphics::SendUpdateTimer"_s, this, &DrawingAreaCoordinatedGraphics::sendPendingUpdate)
+#endif
     , m_displayTimer(RunLoop::mainSingleton(), "DrawingAreaCoordinatedGraphics::DisplayTimer"_s, this, &DrawingAreaCoordinatedGraphics::displayTimerFired)
 {
 }
@@ -367,6 +371,9 @@ void DrawingAreaCoordinatedGraphics::updateGeometry(const IntSize& size, Complet
         m_dirtyRegion = IntRect(IntPoint(), size);
         UpdateInfo updateInfo;
         if (m_isPaintingSuspended) {
+#if PLATFORM(HAIKU)
+            sendPendingUpdate(); // a deferred frame must not reach the UI process after this one
+#endif
             updateInfo.viewSize = webPage->size();
             updateInfo.deviceScaleFactor = webPage->corePage()->deviceScaleFactor();
         } else
@@ -385,6 +392,11 @@ void DrawingAreaCoordinatedGraphics::displayDidRefresh(MonotonicTime)
     if (m_layerTreeHost)
         return;
 
+#if PLATFORM(HAIKU)
+    // Acknowledges an update sent before the pending one, whose bitmap the UI process has not read yet.
+    if (m_pendingUpdate)
+        return;
+#endif
     m_isWaitingForDidUpdate = false;
 #if PLATFORM(HAIKU)
     m_updateBitmapInFlight = false;
@@ -454,6 +466,10 @@ void DrawingAreaCoordinatedGraphics::enterAcceleratedCompositingMode(GraphicsLay
         UNUSED_PARAM(graphicsLayer);
         return;
     }
+
+#if PLATFORM(HAIKU)
+    sendPendingUpdate(); // the UI process takes updates only outside compositing mode
+#endif
 
     m_exitCompositingTimer.stop();
     m_wantsToExitAcceleratedCompositingMode = false;
@@ -531,6 +547,9 @@ void DrawingAreaCoordinatedGraphics::exitAcceleratedCompositingMode()
 
     UpdateInfo updateInfo;
     if (m_isPaintingSuspended) {
+#if PLATFORM(HAIKU)
+        sendPendingUpdate(); // as in updateGeometry; display() does it otherwise
+#endif
         updateInfo.viewSize = webPage->size();
         updateInfo.deviceScaleFactor = webPage->corePage()->deviceScaleFactor();
     } else
@@ -568,6 +587,9 @@ void DrawingAreaCoordinatedGraphics::scheduleDisplay()
 
 void DrawingAreaCoordinatedGraphics::displayTimerFired()
 {
+#if PLATFORM(HAIKU)
+    SetForScope deferUpdateSync(m_deferUpdateSync, true);
+#endif
     display();
 }
 
@@ -595,11 +617,19 @@ void DrawingAreaCoordinatedGraphics::display()
         return;
     }
 
+#if PLATFORM(HAIKU)
+    m_pendingUpdate = WTF::move(updateInfo);
+    if (m_updateBitmapNeedsSync)
+        m_sendUpdateTimer.startOneShot(0_s); // timers and messages already due run first
+    else
+        sendPendingUpdate();
+#else
     if (m_compositingAccordingToProxyMessages) {
         send(Messages::DrawingAreaProxy::ExitAcceleratedCompositingMode(0, WTF::move(updateInfo)));
         m_compositingAccordingToProxyMessages = false;
     } else
         send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+#endif
     m_isWaitingForDidUpdate = true;
     m_scheduledWhileWaitingForDidUpdate = false;
 }
@@ -629,6 +659,11 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
 {
     ASSERT(!m_isPaintingSuspended || m_inUpdateGeometry);
     ASSERT(!m_layerTreeHost);
+
+#if PLATFORM(HAIKU)
+    sendPendingUpdate(); // updates reach the UI process in order
+    bool deferSync = std::exchange(m_deferUpdateSync, false); // not for a display nested in updateRendering
+#endif
 
     Ref webPage = m_webPage.get();
     webPage->updateRendering();
@@ -729,8 +764,12 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     if (graphicsContext) {
         graphicsContext->restore();
         // app_server draws asynchronously; the UI process reads the bitmap as soon as it gets it.
-        // (Deleting a context's bitmap used to wait as a side effect.)
-        graphicsContext->platformContext()->Sync();
+        // (Deleting a context's bitmap used to wait as a side effect.) Only a kept context can wait
+        // for later: sendPendingUpdate syncs it.
+        if (deferSync && graphicsContext == m_updateContext.get())
+            m_updateBitmapNeedsSync = true;
+        else
+            static_cast<GraphicsContextHaiku*>(graphicsContext)->syncDrawing();
     }
 #endif
 
@@ -740,6 +779,27 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     // until the UI process has painted the update, so we stop the timer here.
     m_displayTimer.stop();
 }
+
+#if PLATFORM(HAIKU)
+void DrawingAreaCoordinatedGraphics::sendPendingUpdate()
+{
+    m_sendUpdateTimer.stop();
+    if (!m_pendingUpdate)
+        return;
+    UpdateInfo updateInfo = WTF::move(*m_pendingUpdate);
+    m_pendingUpdate = std::nullopt;
+
+    // The UI process reads the bitmap as soon as it gets the update: app_server must be done with it.
+    if (std::exchange(m_updateBitmapNeedsSync, false))
+        static_cast<GraphicsContextHaiku&>(*m_updateContext).syncDrawing();
+
+    if (m_compositingAccordingToProxyMessages) {
+        send(Messages::DrawingAreaProxy::ExitAcceleratedCompositingMode(0, WTF::move(updateInfo)));
+        m_compositingAccordingToProxyMessages = false;
+    } else
+        send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+}
+#endif
 
 void DrawingAreaCoordinatedGraphics::forceUpdate()
 {

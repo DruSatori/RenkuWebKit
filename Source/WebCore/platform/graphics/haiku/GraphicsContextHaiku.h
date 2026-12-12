@@ -45,6 +45,7 @@
 
 namespace WebCore {
 
+struct AsyncBitmapReader;
 class BitmapRef;
 
 class GraphicsContextHaiku: public GraphicsContext {
@@ -69,11 +70,14 @@ public:
 
     bool hasPlatformContext() const { return m_view != nullptr; }
     // Callers may draw into the view directly.
-    PlatformGraphicsContext* platformContext() const { m_hasPendingDrawing = true; return m_view; }
+    PlatformGraphicsContext* platformContext() const { willDraw(); return m_view; }
 
     // Whether drawing may have been sent to app_server since the last call, which then has to land
     // (BView::Sync) before the target bitmap's pixels are read or written.
     bool takePendingDrawing() { return std::exchange(m_hasPendingDrawing, false); }
+    // Waits until app_server has drawn everything sent so far (BView::Sync). Unlike a Sync on
+    // platformContext(), it lets this context know its asynchronous reads are done.
+    void syncDrawing();
 
     void didUpdateState(GraphicsContextState&) override;
     void drawRect(const FloatRect&, float borderThickness = 1) override;
@@ -119,8 +123,8 @@ public:
     void save(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) override;
     bool restore(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) override;
 
-    void drawBitmap(BBitmap*, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& = { });
-    void drawBitmap(BBitmap*, const FloatSize& imageSize, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, const RasterDrawingOptions& = { });
+    void drawBitmap(BitmapRef*, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& = { });
+    void drawBitmap(BitmapRef*, const FloatSize& imageSize, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, const RasterDrawingOptions& = { });
     RefPtr<BitmapRef> m_bitmap;
         // Holds a reference to our backing bitmap. This could be a nullptr
         // and is not meant to be used directly. Use m_view instead.
@@ -134,13 +138,31 @@ public:
         AffineTransform local; // the current BView state's own transform
         mutable std::optional<BRect> clip; // frame of the view's clipping region (GetClippingRegion), read once when unknown
         std::optional<rgb_color> highColor; // last set through setHighColor, unknown until then
+        std::optional<rgb_color> lowColor; // likewise through setLowColor
+        std::optional<float> penSize; // likewise through setPenSize
+        struct LineMode {
+            cap_mode cap;
+            join_mode join;
+            float miterLimit;
+        };
+        std::optional<LineMode> lineMode; // likewise through setLineMode, known for a fresh view
     };
     AffineTransform viewTransform() const { return m_cached.base * m_cached.local; }
     void setLocalTransform(const AffineTransform&);
     BRect clipFrame() const;
     void setHighColor(rgb_color);
     rgb_color highColor() const;
+    void setLowColor(rgb_color);
+    rgb_color lowColor() const;
+    void setPenSize(float);
+    float penSize() const;
+    void setLineMode(const CachedState::LineMode&);
+    CachedState::LineMode lineMode() const;
     void fillRectWithColor(const FloatRect&, const Color&);
+    BitmapRef& fillBitmap(uint32_t color);
+    bool readAsync(BitmapRef&);
+    void syncAsyncReads();
+    void willDraw() const;
     CachedState m_cached;
     Vector<CachedState> m_cachedStack; // one per save()
     BPoint m_deviceOrigin; // where the current view's pixel (0, 0) is in the context's device space (layers)
@@ -149,7 +171,7 @@ public:
     // BPicture, which cannot apply blend modes, drops SetBlendingMode, and leaks popped clips (see
     // pushLayer). Each layer is an offscreen BBitmap whose BView temporarily replaces m_view.
     struct Layer {
-        std::unique_ptr<BBitmap> bitmap; // pooled, can be larger than deviceRect; null when clipped out
+        RefPtr<BitmapRef> bitmap; // pooled, can be larger than deviceRect; null when clipped out
         BView* parentView;
         BBitmap* parentBitmap;
         BRect deviceRect; // the layer's area in the parent view's pixels; bitmap pixel (0, 0) is its top left
@@ -165,8 +187,19 @@ public:
     Vector<Layer> m_layers;
 
     mutable bool m_hasPendingDrawing { true };
+    RefPtr<AsyncBitmapReader> m_asyncReader; // what the bitmaps this context draws asynchronously point to
+    bool m_hasAsyncReads { false }; // a bitmap was drawn with DrawBitmapAsync since the last syncAsyncReads
     BBitmap* m_targetBitmap; // the bitmap m_view draws into, when known (needed to read pixels back)
-    BBitmap* m_fillBitmap;
+    // 6x6 bitmaps fillRectWithColor tiles, one per color so that drawing them asynchronously needs no
+    // wait for app_server; the least recently used color is replaced.
+    struct FillBitmap {
+        RefPtr<BitmapRef> bitmap;
+        uint32_t color;
+        uint64_t lastUse;
+    };
+    Vector<FillBitmap> m_fillBitmaps;
+    uint64_t m_fillBitmapClock { 0 };
+    Vector<RefPtr<BitmapRef>> m_retiredFillBitmaps; // replaced while app_server may still draw them
     pattern m_strokeStyle;
 };
 

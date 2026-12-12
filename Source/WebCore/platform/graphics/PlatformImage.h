@@ -35,6 +35,7 @@ typedef struct CGImage* CGImageRef;
 #elif USE(HAIKU)
 #include <Bitmap.h>
 #include <wtf/RefCounted.h>
+#include <wtf/ThreadSafeRefCounted.h>
 #include <functional>
 #elif USE(SKIA)
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
@@ -49,6 +50,20 @@ using PlatformImagePtr = RetainPtr<CGImageRef>;
 #elif USE(CAIRO)
 using PlatformImagePtr = RefPtr<cairo_surface_t>;
 #elif USE(HAIKU)
+
+class BitmapRef;
+class GraphicsContextHaiku;
+
+// Stands for a GraphicsContextHaiku that drew bitmaps with DrawBitmapAsync, as long as it lives.
+struct AsyncBitmapReader : ThreadSafeRefCounted<AsyncBitmapReader> {
+    GraphicsContextHaiku* context { nullptr };
+    uint64_t syncCount { 0 }; // times the context waited for all its async draws (main thread only)
+};
+
+// Waits until app_server has done the draws of bitmap sent by its asyncReader (GraphicsContextHaiku.cpp).
+void syncAsyncReader(BitmapRef&);
+// Whether syncAsyncReader would wait: app_server may not have drawn the bitmap yet.
+bool asyncReadPending(const BitmapRef&);
 
 /*
 This wrapper class
@@ -79,11 +94,18 @@ public:
 
     ~BitmapRef()
     {
+        syncAsyncReader(*this);
         if (onDestroy)
             onDestroy();
     }
 
     std::function<void()> onDestroy;
+
+    // The context that last drew this bitmap with DrawBitmapAsync. app_server reads the pixels only
+    // when it gets to the draw, so whatever changes or deletes the bitmap calls syncAsyncReader first.
+    RefPtr<AsyncBitmapReader> asyncReader;
+    // asyncReader's syncCount at that draw: once the count has moved on, app_server is done with it.
+    uint64_t asyncReadSyncCount { 0 };
 };
 
 using PlatformImagePtr = RefPtr<BitmapRef>;

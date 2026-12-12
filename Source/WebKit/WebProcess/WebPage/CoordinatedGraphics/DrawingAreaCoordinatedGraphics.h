@@ -31,6 +31,10 @@
 #include <WebCore/Region.h>
 #include <wtf/RunLoop.h>
 
+#if PLATFORM(HAIKU)
+#include "UpdateInfo.h"
+#endif
+
 namespace WebCore {
 class GraphicsContext;
 }
@@ -108,6 +112,9 @@ private:
     void displayTimerFired();
     void display();
     void display(UpdateInfo&);
+#if PLATFORM(HAIKU)
+    void sendPendingUpdate();
+#endif
 
     // Whether we're currently processing an UpdateGeometry message.
     bool m_inUpdateGeometry { false };
@@ -150,6 +157,13 @@ private:
     // Sent to the UI process, which may still read it: true until the next DisplayDidRefresh, which
     // the UI process sends after it is done with the updates before it (it handles them in order).
     bool m_updateBitmapInFlight { false };
+    // displayTimerFired() returns to the run loop before app_server has rasterized the frame into
+    // m_updateBitmap, so the next JS and the rasterizing overlap. The frame's Update waits here until
+    // m_sendUpdateTimer or the next display() syncs and sends it (sendPendingUpdate).
+    bool m_deferUpdateSync { false };
+    bool m_updateBitmapNeedsSync { false };
+    std::optional<UpdateInfo> m_pendingUpdate;
+    RunLoop::Timer m_sendUpdateTimer;
 #endif
 
     bool m_alwaysUseCompositing { false };

@@ -486,9 +486,11 @@ void MediaPlayerPrivate::paint(GraphicsContext& context, const FloatRect& r)
 
     if (m_frameBuffer) {
         BView* target = context.platformContext();
+        target->PushState(); // GraphicsContextHaiku relies on the view staying in B_OP_ALPHA
         target->SetDrawingMode(B_OP_COPY);
         // Frames are scaled to the element's box: filter them, or scaling is nearest-neighbour.
         target->DrawBitmap(m_frameBuffer, m_frameBuffer->Bounds(), r, B_FILTER_BITMAP_BILINEAR);
+        target->PopState();
     }
 }
 
