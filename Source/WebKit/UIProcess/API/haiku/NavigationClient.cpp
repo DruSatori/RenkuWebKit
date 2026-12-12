@@ -34,6 +34,7 @@
 #include "APINavigationAction.h"
 #include "APINavigationResponse.h"
 #include "APIObject.h"
+#include "APIWebsitePolicies.h"
 #include "AuthenticationChallengeDisposition.h"
 #include "AuthenticationChallengeProxy.h"
 #include "AuthenticationDecisionListener.h"
@@ -44,9 +45,12 @@
 #include "WebPageProxy.h"
 #include "WebView.h"
 #include "WebViewConstants.h"
+#include "public/WebPage.h"
 
 #include <WebCore/AuthenticationChallenge.h>
 #include <WebCore/CertificateInfo.h>
+#include <WebCore/ContentRuleListResults.h>
+#include <WebCore/DocumentLoader.h>
 #include <WebCore/ResourceError.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
@@ -190,9 +194,30 @@ void NavigationClient::decidePolicyForNavigationAction(WebPageProxy&, Ref<API::N
         BMessage message(NAVIGATION_REQUESTED);
         message.AddString("url", url);
         m_webView->_Notify(message);
+
+        // A page of a host BWebPage::SetContentBlockingExceptions() named
+        // loads without content rule lists.
+        if (BWebPage::_ContentBlockingDisabled(action->request().url())) {
+            Ref<API::WebsitePolicies> policies = API::WebsitePolicies::create();
+            policies->setContentExtensionEnablement({ WebCore::ContentExtensionDefaultEnablement::Disabled, { } });
+            listener->use(policies.ptr());
+            return;
+        }
     }
     listener->use();
 }
+
+#if ENABLE(CONTENT_EXTENSIONS)
+void NavigationClient::contentRuleListNotification(WebPageProxy&, URL&& url, WebCore::ContentRuleListResults&& results)
+{
+    // One message per blocked load, so the application can count them.
+    if (!results.summary.blockedLoad)
+        return;
+    BMessage message(CONTENT_BLOCKED);
+    message.AddString("url", toBString(url.string()));
+    m_webView->_Notify(message);
+}
+#endif
 
 void NavigationClient::decidePolicyForNavigationResponse(WebPageProxy&, Ref<API::NavigationResponse>&& navigationResponse, Ref<WebFramePolicyListenerProxy>&& listener)
 {

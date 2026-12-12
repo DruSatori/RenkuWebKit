@@ -30,29 +30,45 @@
 #include "config.h"
 #include "public/WebPage.h"
 
+#include "APIContentRuleList.h"
+#include "APIContentRuleListStore.h"
+#include "APIContentWorld.h"
 #include "APIData.h"
 #include "APIProcessPoolConfiguration.h"
+#include "APIUserScript.h"
+#include "APIUserStyleSheet.h"
 #include "CacheModel.h"
 #include "DownloadClientHaiku.h"
 #include "EditorState.h"
+#include "InjectUserScriptImmediately.h"
 #include "PageLoadState.h"
 #include "ProcessTerminationReason.h"
 #include "WebFrameProxy.h"
 #include "WebPageProxy.h"
 #include "WebPreferences.h"
 #include "WebProcessPool.h"
+#include "WebUserContentControllerProxy.h"
 #include "WebView.h"
 #include "WebViewConstants.h"
 #include "WebsiteDataStore.h"
 #include "WebsiteDataStoreConfiguration.h"
+#include <WebCore/UserScript.h>
+#include <WebCore/UserStyleSheet.h>
+#include <WebCore/UserStyleSheetTypes.h>
+#include <wtf/HashSet.h>
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RunLoop.h>
 #include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/URL.h>
 #include <wtf/Vector.h>
+#include <wtf/text/MakeString.h>
+#include <wtf/text/StringHash.h>
 #include <wtf/threads/BinarySemaphore.h>
 
+#include <Directory.h>
+#include <Message.h>
 #include <Looper.h>
 
 #include <stdio.h>
@@ -94,6 +110,33 @@ WebPreferences& BWebPage::sharedPreferences()
     return sPreferences;
 }
 
+WebUserContentControllerProxy& BWebPage::sharedUserContentController()
+{
+    static WebUserContentControllerProxy& sController = [] () -> WebUserContentControllerProxy& {
+        Ref<WebUserContentControllerProxy> controller = WebUserContentControllerProxy::create();
+        // Force a visible focus ring on keyboard-focused elements even when
+        // the page's CSS uses `outline: none` on :focus.
+        WebCore::UserStyleSheet focusSheet {
+            ":focus-visible { outline: 2px solid Highlight !important; outline-offset: 1px !important; }"_s,
+            URL { }, { }, { },
+            WebCore::UserContentInjectedFrames::InjectInAllFrames,
+            WebCore::UserContentMatchParentFrame::Never,
+            WebCore::UserStyleLevel::User
+        };
+        controller->addUserStyleSheet(
+            API::UserStyleSheet::create(WTF::move(focusSheet), API::ContentWorld::pageContentWorldSingleton()).get());
+        return controller.leakRef();
+    }();
+    return sController;
+}
+
+// The persistent storage path BWebSettings set, or empty.
+static String& persistentStoragePath()
+{
+    static NeverDestroyed<String> sPath;
+    return sPath.get();
+}
+
 static RefPtr<WebsiteDataStore>& sharedDataStoreSlot()
 {
     static NeverDestroyed<RefPtr<WebsiteDataStore>> sDataStore;
@@ -120,6 +163,7 @@ void BWebPage::_SetPersistentStoragePath(const BString& path)
     }
 
     String base = String::fromUTF8(path.String());
+    persistentStoragePath() = base;
     Ref<WebsiteDataStoreConfiguration> configuration
         = WebsiteDataStoreConfiguration::createWithBaseDirectories(base, base);
     dataStore = WebsiteDataStore::create(WTF::move(configuration), PAL::SessionID::generatePersistentSessionID());
@@ -157,6 +201,141 @@ void BWebPage::SetDownloadListener(const BMessenger& listener)
 {
     ensureOnMainRunLoop([listener] {
         setWebDownloadListener(listener);
+    });
+}
+
+#if ENABLE(CONTENT_EXTENSIONS)
+// Compiled lists go next to the cookies and caches, under the persistent
+// storage path, so an application keeps its own.
+static API::ContentRuleListStore& contentRuleListStore()
+{
+    static NeverDestroyed<RefPtr<API::ContentRuleListStore>> sStore;
+    if (!sStore.get()) {
+        const String& base = persistentStoragePath();
+        if (base.isEmpty())
+            sStore.get() = &API::ContentRuleListStore::defaultStoreSingleton();
+        else {
+            String path = makeString(base, "/ContentRuleLists"_s);
+            create_directory(path.utf8().data(), 0755);
+            sStore.get() = API::ContentRuleListStore::storeWithPath(path);
+        }
+    }
+    return *sStore.get();
+}
+#endif
+
+void BWebPage::SetContentRuleList(const BString& identifier, const BString& json, const BMessenger& reply)
+{
+    ensureOnMainRunLoop([identifier, json, reply] {
+        auto sendResult = [identifier, reply](status_t status, const char* error) {
+            if (!reply.IsValid())
+                return;
+            BMessage message(B_CONTENT_RULE_LIST_RESULT);
+            message.AddString("identifier", identifier);
+            message.AddInt32("status", status);
+            message.AddString("error", error);
+            reply.SendMessage(&message);
+        };
+#if ENABLE(CONTENT_EXTENSIONS)
+        auto done = [sendResult](RefPtr<API::ContentRuleList> list, std::error_code error) {
+            if (!list) {
+                sendResult(B_ERROR, error.message().c_str());
+                return;
+            }
+            sharedUserContentController().addContentRuleList(*list);
+            sendResult(B_OK, "");
+        };
+        String name = String::fromUTF8(identifier.String());
+        if (json.IsEmpty())
+            contentRuleListStore().lookupContentRuleList(WTF::move(name), WTF::move(done));
+        else
+            contentRuleListStore().compileContentRuleList(WTF::move(name), String::fromUTF8(json.String()), WTF::move(done));
+#else
+        sendResult(B_NOT_SUPPORTED, "WebKit was built without content extensions");
+#endif
+    });
+}
+
+void BWebPage::RemoveContentRuleList(const BString& identifier)
+{
+#if ENABLE(CONTENT_EXTENSIONS)
+    ensureOnMainRunLoop([identifier] {
+        String name = String::fromUTF8(identifier.String());
+        sharedUserContentController().removeContentRuleList(name);
+        contentRuleListStore().removeContentRuleList(WTF::move(name), [](std::error_code) { });
+    });
+#else
+    UNUSED_PARAM(identifier);
+#endif
+}
+
+// The hosts whose pages load without content rule lists (main thread only).
+static HashSet<String>& contentBlockingExceptions()
+{
+    static NeverDestroyed<HashSet<String>> sHosts;
+    return sHosts.get();
+}
+
+void BWebPage::SetContentBlockingExceptions(const BStringList& hosts)
+{
+    ensureOnMainRunLoop([hosts] {
+        auto& set = contentBlockingExceptions();
+        set.clear();
+        for (int32 i = 0; i < hosts.CountStrings(); i++) {
+            String host = String::fromUTF8(hosts.StringAt(i).String()).convertToASCIILowercase();
+            if (!host.isEmpty())
+                set.add(WTF::move(host));
+        }
+    });
+}
+
+bool BWebPage::_ContentBlockingDisabled(const URL& url)
+{
+    auto& set = contentBlockingExceptions();
+    if (set.isEmpty())
+        return false;
+    // The host itself, then each parent domain: www.example.com,
+    // example.com, com.
+    String host = url.host().toString().convertToASCIILowercase();
+    while (!host.isEmpty()) {
+        if (set.contains(host))
+            return true;
+        size_t dot = host.find('.');
+        if (dot == notFound)
+            break;
+        host = host.substring(dot + 1);
+    }
+    return false;
+}
+
+void BWebPage::AddUserScript(const BString& source, bool atDocumentStart, bool allFrames,
+    const BStringList& includeURLs, const BStringList& excludeURLs)
+{
+    ensureOnMainRunLoop([source, atDocumentStart, allFrames, includeURLs, excludeURLs] {
+        auto toVector = [](const BStringList& list) {
+            Vector<String> patterns;
+            for (int32 i = 0; i < list.CountStrings(); i++)
+                patterns.append(String::fromUTF8(list.StringAt(i).String()));
+            return patterns;
+        };
+        WebCore::UserScript script {
+            String::fromUTF8(source.String()), URL { },
+            toVector(includeURLs), toVector(excludeURLs),
+            atDocumentStart ? WebCore::UserScriptInjectionTime::DocumentStart
+                : WebCore::UserScriptInjectionTime::DocumentEnd,
+            allFrames ? WebCore::UserContentInjectedFrames::InjectInAllFrames
+                : WebCore::UserContentInjectedFrames::InjectInTopFrameOnly
+        };
+        sharedUserContentController().addUserScript(
+            API::UserScript::create(WTF::move(script), API::ContentWorld::pageContentWorldSingleton()).get(),
+            InjectUserScriptImmediately::No);
+    });
+}
+
+void BWebPage::RemoveAllUserScripts()
+{
+    ensureOnMainRunLoop([] {
+        sharedUserContentController().removeAllUserScripts(API::ContentWorld::pageContentWorldSingleton());
     });
 }
 
