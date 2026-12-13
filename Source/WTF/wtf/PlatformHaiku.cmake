@@ -24,6 +24,11 @@ list(APPEND WTF_SOURCES
     unix/UniStdExtrasUnix.cpp
 )
 
+# clang emits calls to __muloti4 there, which libgcc does not have.
+if (COMPILER_IS_CLANG AND WTF_CPU_ARM64)
+    list(APPEND WTF_SOURCES haiku/Muloti4Haiku.cpp)
+endif ()
+
 list(APPEND WTF_PUBLIC_HEADERS
     haiku/BeDC.h
     haiku/CurrentProcessMemoryStatus.h
