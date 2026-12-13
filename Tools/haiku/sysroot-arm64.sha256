@@ -1,0 +1,64 @@
+# Copyright 2026 RenkuOS contributors.
+# Distributed under the terms of the MIT License.
+#
+# arm64 sysroot for the clang cross build (extract-hpkgs.sh, README-clang.md):
+# runtime + devel packages of haiku, gcc_syslibs and every haikuwebkit2 BUILD_REQUIRES
+# library and their pkg-config Requires, plus the arm64 gcc package (clang takes
+# crtbeginS.o/crtendS.o/libgcc.a and the libstdc++ headers from it). From the RenkuOS
+# arm64 package repo, as used for the 2026-12-12 cross build. lcms is 2.19.1 to match
+# lcms_devel (its liblcms2.so symlink names liblcms2.so.2.0.19).
+c4bb17d34f1533d6f99d73cc7c637c62b4b1c41df6fb37f02efbb6f3fa618004  brotli-1.2.1-2-arm64.hpkg
+081ad58f031ee9c8c8ef225e9c472643628f1433c78df9fcd483a1c061d87739  brotli_devel-1.2.0-1-arm64.hpkg
+215a4c809bc71707878195d9174051d1bcb4be931d451634cd503e442e3d4ecc  curl-8.23.0-1-arm64.hpkg
+def93cbe4d52996118666805bd444da76e5a4f745ab3a19db99fdd71b695ad0f  curl_devel-8.23.0-1-arm64.hpkg
+7d86100042e57b30ec0c73b20b1be2d6eefe19c784fd273ffd01b5dc98d1eb2f  dav1d-1.5.4-2-arm64.hpkg
+bc54959a6863f763656dbb7e38d8f6f9f7291438489c9b7042f446f4543105c2  dav1d_devel-1.5.4-2-arm64.hpkg
+03684e7de5bdd55007437a7a2c37dace68c61cb9ebdb75543f0e6ccc80b1e965  gcc-13.3.0_2023_08_10-7-arm64.hpkg
+40a52370fa76db9642817fb92881c6f9ab779b30c8b686b9c2411bfe1d168e31  gcc_syslibs-13.3.0_2023_08_10-7-arm64.hpkg
+f544ad685d59192a50bf77081d4e1b174d267ac6e58fb4e0b1369047a8aa2321  gcc_syslibs_devel-13.3.0_2023_08_10-7-arm64.hpkg
+615e492ab2047d932c16f8273ab21190d2026756bec546c0ccefd1075b11299c  haiku-r1~beta6_hrev60072_1704-1-arm64.hpkg
+d6cd2462a4668b5e3c6adabe056f1eac495a55070d7cb862f392e9b0c8b3b497  haiku_devel-r1~beta6_hrev60072_1704-1-arm64.hpkg
+bcf85caa6eebb7ecbfa3100e764f2f441d6761f2abc760795055af7bc1e6a195  icu74-74.1-6-arm64.hpkg
+e8d0e11d26aceb2624f0ac5519b8d292ae34a55dd93f721e09440bb08be6c8d7  icu74_devel-74.1-6-arm64.hpkg
+48f65e6f75da10362ac4986b0eb8d5a2153fb299cecd60848c23fc89da1d897e  lcms-2.19.1-1-arm64.hpkg
+fe12a29607792f454d4e183a85c308683f128bf44f36905c68c44d0917395bc1  lcms_devel-2.19.1-1-arm64.hpkg
+5e91af15e4a6c85f6c5c0c3e8b0aa03c164824f5215c0cfd49d118d291386894  libavif1.0-1.4.2-2-arm64.hpkg
+acaf32ed18f04b89ce56600f3c209d6715439315f0994cec80b14f11a2202d76  libavif1.0_devel-1.4.2-1-arm64.hpkg
+fbc903225e39cb8ca10651e39bbb2a0a9ad797f591ab98b29544ce2aa1b845d6  libexecinfo-1.1-6-arm64.hpkg
+6b684fd17ebb9ffd8aa33794dbb8406e71bb4af4a56bc13a2e3a4f5204329f62  libexecinfo_devel-1.1-6-arm64.hpkg
+f5c5d24b7d58f1405dfb9dc90772eaf4253b380fce85d60385378b8e40a4fb70  libgpg_error-1.61-2-arm64.hpkg
+b9234616859f7590fdf30a9abe9c6cbd6b063ce8f2e7e65a525dbce4a0178e5f  libgpg_error_devel-1.61-2-arm64.hpkg
+a2f57943a022ab1ae9ec6ab324dc27436e1971d1669e1d506ffc64413de786bd  libiconv-1.19.1-1-arm64.hpkg
+8add25f269bb581fd16c40f279e7c4d18c6544eca7e91e06ff769ce65ce1e57e  libiconv_devel-1.19.1-1-arm64.hpkg
+31bf9323a5f9c7970760f779de7f8fb55a5a34b54981a9972d96e202fb7790dc  libidn-1.38-1-arm64.hpkg
+dbb36e26ae8f1344bee4e321f8e815b26e15fe38812be6e720442e2c15af415b  libidn_devel-1.38-1-arm64.hpkg
+6ea8129bb2b55584fdeb5bc0f8c9b6ce93d865334c9716afd5f3f50303f686b5  libjpeg_turbo-3.1.4.1-1-arm64.hpkg
+10a9a5e1a669bcc3f3cd420072f45bc9241acb340d30afe3c3ef1940bde45106  libjpeg_turbo_devel-3.1.4.1-1-arm64.hpkg
+f8108f53ef050f9d7f3226b79501679c0748b0d123df3b7ab16a1679da182635  libpng16-1.6.59-1-arm64.hpkg
+72dd048e9ea8f734a690bded95c2fd07c19453cab4d3acc80a2971927a8e4617  libpng16_devel-1.6.59-1-arm64.hpkg
+f59b97fa806c4cd74a7e2e80dec9635974f3d379299757cf0812d868bdb8e2dd  libpsl-0.21.5-1-arm64.hpkg
+c65b915ead7ee07e7d27e447bf8ec6c9e38b4a35c1b660d3ee3a928d1b050b07  libpsl_devel-0.21.5-1-arm64.hpkg
+1fc9e34860c7eeed00f70a399525ca16f54e0722fb700dbbb29115dee7f8863d  libunistring-1.5-1-arm64.hpkg
+66c9eedd1883c72847c2fd8ca13a6eedf75dc7beaa98836c97ee4318bedd48d3  libunistring_devel-1.3-1-arm64.hpkg
+b9a460aa19d61ace60bac4eab2a6d19cf1600be166248b3a0b2dbef4f5820721  libwebp-1.6.0-3-arm64.hpkg
+b550b9ffa77cfa1284feca92febfecf72f4c3cbcf933b8017b7d0b2af178e71c  libwebp_devel-1.6.0-3-arm64.hpkg
+7e73126c58d69b58926e7a87e9ff66716bee6a4cfe2ecab227be1d0061ef058d  libxml2-2.15.3-1-arm64.hpkg
+69538a39b7efa07d775eb92a026568e096887bba062301225570f8453a45f522  libxml2_devel-2.15.3-1-arm64.hpkg
+69f0fcaa14a54272c647c0238ebd804855d0f34ae3d292c495872e765f339425  libxslt-1.1.45-2-arm64.hpkg
+1620c166deb9c5bb2023c3b9670964fc8aee4a495129866796a1f0b6e61e0cb9  libxslt_devel-1.1.45-2-arm64.hpkg
+37413c7b7139659a01fbd73ca3883bdf69b96157bbeeee7563576f1857f2ac7a  mesa-22.0.5-4-arm64.hpkg
+99c338759af3cefd458f8a0dd9e04ed0c8fce8bc77235627f6ffcc6bebd5134d  mesa_devel-22.0.5-4-arm64.hpkg
+65c952b21d335854ef98ebdc36fdc6f6520936f3f77f3803eaa288289a2fa583  nghttp2-1.63.0-1-arm64.hpkg
+f3e26d26f93d0aa90cae298865a97610e2e7a64132e2ee0b1f0d1cb51d4fbe5c  nghttp2_devel-1.63.0-1-arm64.hpkg
+c5cbbc21fc0dacc1efcfce1fd14e1e13e20e121d4667afb3d27e0bf857aa4355  openssl3-3.5.9-1-arm64.hpkg
+3a3e9e250e5d0a02c785a90601be8e0b176efe036b77d6c9ac6679b51fd0f44d  openssl3_devel-3.5.9-1-arm64.hpkg
+003c4d5c846a73619b4047b8b2f77b4c07eccbdf5a8c21e3c4956fcf86555bbd  sqlite-3.53.4.0-1-arm64.hpkg
+1bbcafd80f077eaae6f4cad15ff16444f447811ed2a96736e7066fb12760031d  sqlite_devel-3.53.4.0-1-arm64.hpkg
+a21f2084791e8ff82738c25cae7b8a37432a312b0041bd21e2e75df667f3fcb7  woff2-1.0.2-3-arm64.hpkg
+014d380fee82d1af45137f7a375384ee5cda4585c4dc6fe9bcb4545bf7955712  woff2_devel-1.0.2-3-arm64.hpkg
+59168039a8d466a5fa5c190eba30516f138a9a8faa729845b648ee626bb5d644  xz_utils-5.8.4-1-arm64.hpkg
+01e5fad6b07de333fce21c4f4717c300f80caa022b6fb2d8b8c0ffb500bc4a8f  xz_utils_devel-5.8.4-1-arm64.hpkg
+d9a50aa971499fce73a81ffed2b5d0e6538c0c082d8c53174757a91c9f7bb73a  zlib-1.3.2-1-arm64.hpkg
+641d3dbbd0dddd03bae53a7da168bcdfe71246bbacb453a71f6daaf69a155f7e  zlib_devel-1.3.2-1-arm64.hpkg
+0a5dc0ed2edae639cf6fa6e2a49f818ca4f26ea989f5692bb78d71cf07a70eb5  zstd-1.5.7-1-arm64.hpkg
+cb3da243a4b30dc0c0b4ec2496709844606086af05ac74bc5d895324c7e167cb  zstd_devel-1.5.7-1-arm64.hpkg
