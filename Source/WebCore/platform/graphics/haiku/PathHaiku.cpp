@@ -45,6 +45,8 @@
 
 namespace WebCore {
 
+WTF_MAKE_TZONE_ALLOCATED_IMPL(PathHaiku);
+
 // A one pixel sized BBitmap for drawing into. Default high-color of BViews
 // is black. So testing of any color channel for < 128 means the pixel was hit.
 class HitTestBitmap {
@@ -184,6 +186,7 @@ PathHaiku::PathHaiku(const BShape& platformPath, RefPtr<PathStream>&& elementsSt
     : m_platformPath(platformPath)
     , m_elementsStream(std::move(elementsStream))
 {
+    gHitTestBitmap.addReference(); // balanced by ~PathHaiku
 }
 
 
