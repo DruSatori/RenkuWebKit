@@ -40,6 +40,30 @@ namespace WebCore {
 
 class MediaPlayerFactoryHaiku;
 
+/**
+ * @brief Media Kit backend for HTMLMediaElement.
+ *
+ * Threading: each load() creates a Pipeline (MediaPlayerPrivateHaiku.cpp), a ThreadSafeRefCounted object that owns
+ * the BMediaFile, tracks, BSoundPlayer and frame bitmap, and is shared by:
+ * - the main thread: everything in this class; reaches the pipeline only through m_pipeline;
+ * - "media loader": opens the file (can block on the network for tens of seconds) and publishes the tracks;
+ * - "video decoder": decodes frames into the frame bitmap and keeps the clock without audio;
+ * - the BSoundPlayer node thread: Pipeline::playCallback, which decodes audio and owns the clock with audio;
+ * - "media teardown": started by cancelLoad(), joins the other threads and frees the Media Kit objects.
+ *
+ * cancelLoad() (also run by load() and the destructor) only sets the pipeline's abort flag and hands its reference to
+ * "media teardown", so the main thread never waits for a thread, a network read or the BSoundPlayer to stop. The media
+ * threads never touch this object: they post to the main thread, which checks that the player still exists and still
+ * uses the same pipeline.
+ *
+ * Locks (Pipeline): mediaLock covers the audio track's reads and seeks; videoLock covers the video track and the
+ * frame bitmap's contents; controlLock covers the BSoundPlayer pointer and the paused flag's handshake with it.
+ * Lock order: mediaLock, then videoLock. controlLock is never held together with another lock, never taken by
+ * playCallback and never held across a Media Kit read, so play()/pause() on the main thread cannot wait for the
+ * network. mediaLock and videoLock can be held across network reads; on the main thread only seekToTarget takes them.
+ * No lock is held while stopping or deleting the BSoundPlayer or waiting for a thread, and playCallback only
+ * try-locks mediaLock.
+ */
 class MediaPlayerPrivate
     : public MediaPlayerPrivateInterface
     , public CanMakeWeakPtr<MediaPlayerPrivate>
@@ -100,44 +124,27 @@ public:
     constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::Haiku; }
 private:
     private:
-        void IdentifyTracks(const String& url);
-        static status_t loadingThread(void* cookie);
-        static status_t videoThread(void* cookie);
-        void reportEnded();
-
-
-        static void playCallback(void*, void*, size_t,
-            const media_raw_audio_format&);
+        class Pipeline;
 
         // engine support
         static void getSupportedTypes(WTF::HashSet<WTF::String>&);
         static MediaPlayer::SupportsType supportsType(const MediaEngineSupportParameters&);
 
+        // All members are main-thread only.
         mutable bool m_didReceiveData;
-        BMediaFile* m_mediaFile;
-        BMediaTrack* m_audioTrack;
-        BMediaTrack* m_videoTrack;
-        BSoundPlayer* m_soundPlayer;
-        BBitmap* m_frameBuffer;
-        BLocker m_mediaLock; // the audio track and the sound player
-        BLocker m_videoLock; // the video track and m_frameBuffer's contents
+        RefPtr<Pipeline> m_pipeline; // the current load's, null after cancelLoad()
+        BBitmap* m_frameBuffer; // m_pipeline's, set once its tracks are known
+        bool m_hasAudio;
+        bool m_hasVideo;
 
         MediaPlayer& m_player;
         MediaPlayer::NetworkState m_networkState;
         MediaPlayer::ReadyState m_readyState;
 
         float m_volume;
-        float m_currentTime;
-        bigtime_t m_duration; // -1 until the tracks are known
+        float m_timeWithoutPipeline; // currentTime() while there is no m_pipeline
         bool m_muted;
-        bool m_audioEnded;
-        bool m_videoEnded;
         bool m_paused;
-        bool m_abort;
-
-        thread_id m_loadingThread;
-        thread_id m_videoThread;
-        String m_url;
 };
 
 

@@ -43,7 +43,12 @@
 #include <SoundPlayer.h>
 #include <View.h>
 #include <OS.h>
+#include <atomic>
 #include <cmath>
+#include <utility>
+#include <wtf/Function.h>
+#include <wtf/MainThread.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 
 namespace WebCore {
@@ -77,98 +82,6 @@ private:
 void MediaPlayerPrivate::registerMediaEngine(MediaEngineRegistrar registrar)
 {
     registrar(makeUnique<MediaPlayerFactoryHaiku>());
-}
-
-MediaPlayerPrivate::MediaPlayerPrivate(MediaPlayer& player)
-    : m_didReceiveData(false)
-    , m_mediaFile(nullptr)
-    , m_audioTrack(nullptr)
-    , m_videoTrack(nullptr)
-    , m_soundPlayer(nullptr)
-    , m_frameBuffer(nullptr)
-    , m_player(player)
-    , m_networkState(MediaPlayer::NetworkState::Empty)
-    , m_readyState(MediaPlayer::ReadyState::HaveNothing)
-    , m_volume(1.0)
-    , m_currentTime(0.f)
-    , m_duration(-1)
-    , m_muted(false)
-    , m_audioEnded(false)
-    , m_videoEnded(false)
-    , m_paused(true)
-    , m_abort(false)
-    , m_loadingThread(-1)
-    , m_videoThread(-1)
-{
-}
-
-
-MediaPlayerPrivate::~MediaPlayerPrivate()
-{
-    m_mediaLock.Lock();
-
-    cancelLoad();
-    delete m_frameBuffer;
-    m_mediaLock.Unlock();
-}
-
-#if ENABLE(MEDIA_SOURCE)
-void MediaPlayerPrivate::load(const URL& url, const LoadOptions&, WebCore::MediaSourcePrivateClient&)
-{
-    load(url.string());
-}
-#endif
-
-void MediaPlayerPrivate::load(const String& url)
-{
-    m_mediaLock.Lock();
-    cancelLoad();
-    m_abort = false;
-    m_url = url;
-
-    m_loadingThread = spawn_thread(loadingThread, "media loader", B_NORMAL_PRIORITY, this);
-    if (m_loadingThread >= 0)
-        resume_thread(m_loadingThread);
-
-    m_mediaLock.Unlock();
-}
-
-
-void MediaPlayerPrivate::cancelLoad()
-{
-    m_abort = true;
-
-    // Do not hold the lock while waiting for threads, as they need it to finish
-    if (m_loadingThread >= 0) {
-        status_t status;
-        wait_for_thread(m_loadingThread, &status);
-        m_loadingThread = -1;
-    }
-
-    if (m_videoThread >= 0) {
-        status_t status;
-        wait_for_thread(m_videoThread, &status);
-        m_videoThread = -1;
-    }
-
-    m_mediaLock.Lock();
-    if (m_soundPlayer)
-        m_soundPlayer->Stop();
-    delete m_soundPlayer;
-    m_soundPlayer = nullptr;
-
-    delete m_mediaFile;
-    m_mediaFile = nullptr;
-    m_audioTrack = nullptr;
-    m_videoTrack = nullptr;
-    m_duration = -1;
-    m_mediaLock.Unlock();
-}
-
-
-void MediaPlayerPrivate::prepareToPlay()
-{
-    // TODO should we seek the tracks to 0? reset m_currentTime? other things?
 }
 
 template<typename T>
@@ -212,165 +125,418 @@ static void applyGain(void* buffer, size_t size, uint32 format, float gain)
     }
 }
 
-void MediaPlayerPrivate::playCallback(void* cookie, void* buffer,
-    size_t size, const media_raw_audio_format& format)
-{
-    MediaPlayerPrivate* player = (MediaPlayerPrivate*)cookie;
-
-    if (!player->m_mediaLock.Lock())
-        return;
-
-    if (player->m_audioTrack && !player->m_audioEnded) {
-        player->m_currentTime = player->m_audioTrack->CurrentTime() / 1000000.f;
-
-        int64 size64;
-        if (player->m_audioTrack->ReadFrames(buffer, &size64) == B_OK)
-            applyGain(buffer, size, format.format, player->m_muted ? 0.f : player->m_volume);
-        else {
-            // End of stream: keep the track and the sound player, so that duration stays valid and a seek
-            // (loop, or the user) resumes from the new position. Do not read again until then: the ffmpeg
-            // decoders return spurious B_NO_MEMORY errors when read past the end.
-            player->m_audioEnded = true;
-            player->m_currentTime = player->m_duration / 1000000.f;
-            player->reportEnded();
-        }
+/**
+ * @brief One load's Media Kit objects and the state its threads share (see the class comment in the header).
+ *
+ * The loader, video decoder and teardown threads each own a reference. playCallback gets a raw pointer as its cookie,
+ * which stays valid because the teardown thread keeps its reference until the BSoundPlayer has been deleted.
+ *
+ * Ownership of the pointers: the loader creates them and publishes them under both locks; after that only the
+ * teardown thread changes them, once the loader has finished. mediaLock covers audioTrack reads and seeks;
+ * videoLock covers videoTrack and the contents of frameBuffer; controlLock covers soundPlayer and the paused
+ * handshake with it (Start()/Stop(false) only, which do not wait for playCallback()).
+ */
+class MediaPlayerPrivate::Pipeline : public ThreadSafeRefCounted<Pipeline> {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Pipeline);
+public:
+    Pipeline(MediaPlayerPrivate& player, const String& url)
+        : owner(&player)
+        , url(url.isolatedCopy())
+        , volume(player.m_volume)
+        , muted(player.m_muted)
+        , paused(player.m_paused)
+    {
     }
-    if (player->m_audioTrack && player->m_audioEnded)
-        memset(buffer, format.format == media_raw_audio_format::B_AUDIO_UCHAR ? 128 : 0, size);
-    player->m_mediaLock.Unlock();
-}
 
-/** @brief Tells the element that the end of the stream was reached. */
-void MediaPlayerPrivate::reportEnded()
+    static status_t loadingThread(void* cookie);
+    static status_t videoThread(void* cookie);
+    static status_t teardownThread(void* cookie);
+    static void playCallback(void*, void*, size_t, const media_raw_audio_format&);
+
+    void setPaused(bool);
+    bool seek(bigtime_t& time);
+    void shutDown();
+
+    const WeakPtr<MediaPlayerPrivate> owner; // created on the main thread, dereferenced only there
+    const String url;
+    thread_id loaderThread { -1 }; // set by the main thread before the loader runs
+    thread_id videoThreadID { -1 }; // set by the loader
+
+    BLocker mediaLock;
+    BLocker videoLock;
+    BLocker controlLock; // never taken by playCallback() nor held across a Media Kit read
+    BMediaFile* mediaFile { nullptr };
+    BMediaTrack* audioTrack { nullptr };
+    BMediaTrack* videoTrack { nullptr };
+    BSoundPlayer* soundPlayer { nullptr };
+    BBitmap* frameBuffer { nullptr };
+
+    std::atomic<bool> abort { false };
+    std::atomic<float> volume;
+    std::atomic<bool> muted;
+    std::atomic<bool> paused;
+    std::atomic<bool> audioEnded { false };
+    std::atomic<bool> videoEnded { false };
+    std::atomic<float> currentTime { 0.f };
+    std::atomic<bigtime_t> duration { -1 }; // -1 until the tracks are known
+
+private:
+    MediaPlayer::NetworkState identifyTracks();
+    void decodeVideo();
+    status_t readVideoFrame();
+    void callOnOwner(Function<void(MediaPlayerPrivate&, Pipeline&)>&&);
+    void reportEnded();
+    void reportDecodeError();
+    void repaint();
+};
+
+/** @brief Runs @a task on the main thread, unless the player is gone or has moved on to another load. */
+void MediaPlayerPrivate::Pipeline::callOnOwner(Function<void(MediaPlayerPrivate&, Pipeline&)>&& task)
 {
-    callOnMainThread([p = WeakPtr(this)] {
-        if (p)
-            p->m_player.timeChanged();
+    callOnMainThread([pipeline = Ref { *this }, task = WTF::move(task)] {
+        MediaPlayerPrivate* player = pipeline->owner.get();
+        if (player && player->m_pipeline.get() == pipeline.ptr())
+            task(*player, pipeline.get());
     });
 }
 
-
-status_t MediaPlayerPrivate::loadingThread(void* cookie)
+/** @brief Tells the element that the end of the stream was reached. */
+void MediaPlayerPrivate::Pipeline::reportEnded()
 {
-    MediaPlayerPrivate* player = (MediaPlayerPrivate*)cookie;
-    player->IdentifyTracks(player->m_url);
+    callOnOwner([](MediaPlayerPrivate& player, Pipeline&) {
+        player.m_player.timeChanged();
+    });
+}
 
-    if (player->m_abort)
+void MediaPlayerPrivate::Pipeline::reportDecodeError()
+{
+    callOnOwner([](MediaPlayerPrivate& player, Pipeline&) {
+        player.m_networkState = MediaPlayer::NetworkState::DecodeError;
+        player.m_player.networkStateChanged();
+    });
+}
+
+void MediaPlayerPrivate::Pipeline::repaint()
+{
+    callOnOwner([](MediaPlayerPrivate& player, Pipeline&) {
+        player.m_player.repaint();
+    });
+}
+
+MediaPlayerPrivate::MediaPlayerPrivate(MediaPlayer& player)
+    : m_didReceiveData(false)
+    , m_frameBuffer(nullptr)
+    , m_hasAudio(false)
+    , m_hasVideo(false)
+    , m_player(player)
+    , m_networkState(MediaPlayer::NetworkState::Empty)
+    , m_readyState(MediaPlayer::ReadyState::HaveNothing)
+    , m_volume(1.0)
+    , m_timeWithoutPipeline(0.f)
+    , m_muted(false)
+    , m_paused(true)
+{
+}
+
+
+MediaPlayerPrivate::~MediaPlayerPrivate()
+{
+    cancelLoad();
+}
+
+#if ENABLE(MEDIA_SOURCE)
+void MediaPlayerPrivate::load(const URL& url, const LoadOptions&, WebCore::MediaSourcePrivateClient&)
+{
+    load(url.string());
+}
+#endif
+
+void MediaPlayerPrivate::load(const String& url)
+{
+    cancelLoad();
+
+    Ref pipeline = adoptRef(*new Pipeline(*this, url));
+    m_pipeline = pipeline.copyRef();
+
+    pipeline->ref(); // the loader's, adopted by loadingThread()
+    thread_id thread = spawn_thread(Pipeline::loadingThread, "media loader", B_NORMAL_PRIORITY, pipeline.ptr());
+    if (thread < 0) {
+        pipeline->deref();
+        return;
+    }
+    pipeline->loaderThread = thread;
+    resume_thread(thread);
+}
+
+
+void MediaPlayerPrivate::cancelLoad()
+{
+    RefPtr pipeline = std::exchange(m_pipeline, nullptr);
+    m_frameBuffer = nullptr;
+    m_hasAudio = false;
+    m_hasVideo = false;
+    if (!pipeline)
+        return;
+
+    m_timeWithoutPipeline = pipeline->currentTime;
+    pipeline->abort = true;
+
+    // Do not wait here: the loader can be stuck opening a URL for tens of seconds, and stopping the sound player
+    // waits for a callback that may be stuck in a network read. The teardown thread takes over our reference.
+    Pipeline* detached = pipeline.leakRef();
+    thread_id thread = spawn_thread(Pipeline::teardownThread, "media teardown", B_NORMAL_PRIORITY, detached);
+    if (thread < 0) {
+        // Out of threads: tear down here. Still without holding any lock, so this cannot deadlock.
+        adoptRef(*detached)->shutDown();
+        return;
+    }
+    resume_thread(thread);
+}
+
+status_t MediaPlayerPrivate::Pipeline::teardownThread(void* cookie)
+{
+    Ref pipeline = adoptRef(*static_cast<Pipeline*>(cookie));
+    pipeline->shutDown();
+    return B_OK;
+}
+
+/** @brief Stops all threads of an aborted pipeline and frees its Media Kit objects. Not on the main thread. */
+void MediaPlayerPrivate::Pipeline::shutDown()
+{
+    ASSERT(abort);
+    status_t status;
+
+    // After this, nothing else publishes a sound player or a video thread.
+    if (loaderThread >= 0)
+        wait_for_thread(loaderThread, &status);
+
+    // Without any lock held: deleting the sound player waits for its node thread, which may be in playCallback().
+    BSoundPlayer* sound;
+    {
+        BAutolock locker(controlLock);
+        sound = std::exchange(soundPlayer, nullptr);
+    }
+    if (sound) {
+        sound->Stop();
+        delete sound;
+    }
+
+    if (videoThreadID >= 0)
+        wait_for_thread(videoThreadID, &status);
+
+    BAutolock locker(mediaLock);
+    BAutolock videoLocker(videoLock);
+    audioTrack = nullptr;
+    videoTrack = nullptr;
+    delete mediaFile;
+    mediaFile = nullptr;
+    delete frameBuffer;
+    frameBuffer = nullptr;
+}
+
+
+void MediaPlayerPrivate::prepareToPlay()
+{
+    // TODO should we seek the tracks to 0? reset m_currentTime? other things?
+}
+
+void MediaPlayerPrivate::Pipeline::playCallback(void* cookie, void* buffer,
+    size_t size, const media_raw_audio_format& format)
+{
+    Pipeline* pipeline = static_cast<Pipeline*>(cookie);
+    bool filled = false;
+
+    // Never wait for mediaLock: this is the node's real-time thread, and the teardown waits for it to return.
+    if (!pipeline->abort && pipeline->mediaLock.LockWithTimeout(0) == B_OK) {
+        if (pipeline->audioTrack && !pipeline->audioEnded) {
+            pipeline->currentTime = pipeline->audioTrack->CurrentTime() / 1000000.f;
+
+            int64 size64;
+            if (pipeline->audioTrack->ReadFrames(buffer, &size64) == B_OK) {
+                applyGain(buffer, size, format.format, pipeline->muted ? 0.f : pipeline->volume.load());
+                filled = true;
+            } else {
+                // End of stream: keep the track and the sound player, so that duration stays valid and a seek
+                // (loop, or the user) resumes from the new position. Do not read again until then: the ffmpeg
+                // decoders return spurious B_NO_MEMORY errors when read past the end.
+                pipeline->audioEnded = true;
+                pipeline->currentTime = pipeline->duration / 1000000.f;
+                pipeline->reportEnded();
+            }
+        }
+        pipeline->mediaLock.Unlock();
+    }
+    if (!filled)
+        memset(buffer, format.format == media_raw_audio_format::B_AUDIO_UCHAR ? 128 : 0, size);
+}
+
+
+status_t MediaPlayerPrivate::Pipeline::loadingThread(void* cookie)
+{
+    Ref pipeline = adoptRef(*static_cast<Pipeline*>(cookie));
+    MediaPlayer::NetworkState state = pipeline->identifyTracks();
+
+    if (pipeline->abort)
         return B_OK;
 
-    callOnMainThread([player = WeakPtr(player)] {
-        if (!player)
-            return;
+    pipeline->callOnOwner([state](MediaPlayerPrivate& player, Pipeline& loaded) {
+        if (state == MediaPlayer::NetworkState::Loaded) {
+            // The loader has finished publishing, and only the teardown thread changes these after it.
+            player.m_hasAudio = loaded.audioTrack;
+            player.m_hasVideo = loaded.videoTrack;
+            player.m_frameBuffer = loaded.frameBuffer;
 
-        if (player->m_mediaFile && player->m_mediaFile->InitCheck() == B_OK) {
-            player->m_player.characteristicChanged();
-            player->m_player.durationChanged();
-            player->m_player.sizeChanged();
-            player->m_player.firstVideoFrameAvailable();
+            player.m_player.characteristicChanged();
+            player.m_player.durationChanged();
+            player.m_player.sizeChanged();
+            player.m_player.firstVideoFrameAvailable();
 
-            player->m_readyState = MediaPlayer::ReadyState::HaveEnoughData;
-            player->m_networkState = MediaPlayer::NetworkState::Loaded;
+            player.m_readyState = MediaPlayer::ReadyState::HaveEnoughData;
+            player.m_networkState = MediaPlayer::NetworkState::Loaded;
         } else {
-            player->m_readyState = MediaPlayer::ReadyState::HaveMetadata;
-            player->m_networkState = MediaPlayer::NetworkState::FormatError;
+            player.m_readyState = MediaPlayer::ReadyState::HaveMetadata;
+            player.m_networkState = state;
         }
-        player->m_player.networkStateChanged();
-        player->m_player.readyStateChanged();
+        player.m_player.networkStateChanged();
+        player.m_player.readyStateChanged();
     });
 
     return B_OK;
 }
 
-status_t MediaPlayerPrivate::videoThread(void* cookie)
+status_t MediaPlayerPrivate::Pipeline::videoThread(void* cookie)
 {
-    MediaPlayerPrivate* player = (MediaPlayerPrivate*)cookie;
+    Ref pipeline = adoptRef(*static_cast<Pipeline*>(cookie));
+    pipeline->decodeVideo();
+    return B_OK;
+}
+
+/**
+ * @brief Decodes the next frame into frameBuffer. videoLock must be held.
+ *
+ * BMediaTrack::ReadFrames() takes no buffer size: the decoder copies as many bytes as the frame it decoded needs.
+ * A frame that does not match frameBuffer (e.g. after a mid-stream resolution change) is reported as B_BAD_DATA so
+ * that the caller stops decoding instead of writing past the bitmap again; that first frame has already been
+ * written, which only the decoder can prevent.
+ *
+ * @return B_OK, B_BAD_DATA for a frame that does not fit, or ReadFrames()'s error.
+ */
+status_t MediaPlayerPrivate::Pipeline::readVideoFrame()
+{
+    media_header header;
+    memset(&header, 0, sizeof(header));
+    int64 count;
+    status_t status = videoTrack->ReadFrames(frameBuffer->Bits(), &count, &header);
+    if (status != B_OK)
+        return status;
+
+    // Zero means the decoder did not say.
+    const media_video_header& video = header.u.raw_video;
+    if (header.size_used > (size_t)frameBuffer->BitsLength()
+        || (video.bytes_per_row && video.bytes_per_row != (uint32)frameBuffer->BytesPerRow())
+        || (video.display_line_count && video.display_line_count > (uint32)frameBuffer->Bounds().IntegerHeight() + 1))
+        return B_BAD_DATA;
+    return B_OK;
+}
+
+void MediaPlayerPrivate::Pipeline::decodeVideo()
+{
     bigtime_t startTime = system_time();
     bigtime_t startMediaTime = 0;
     float lastObservedTime = 0;
 
-    while (!player->m_abort) {
-        if (player->m_paused) {
+    while (!abort) {
+        if (paused) {
             snooze(10000);
             startTime = system_time();
-            startMediaTime = (bigtime_t)(player->m_currentTime * 1000000);
-            lastObservedTime = player->m_currentTime;
+            startMediaTime = (bigtime_t)(currentTime * 1000000);
+            lastObservedTime = currentTime;
             continue;
         }
 
-        // Not m_mediaLock: playCallback() must not wait for a video frame to decode.
-        if (!player->m_videoLock.Lock())
+        // Not mediaLock: playCallback() must not wait for a video frame to decode.
+        if (!videoLock.Lock())
             continue;
 
-        if (player->m_videoTrack) {
-            // Without audio only this thread and seekToTarget() write m_currentTime, so a change is a seek.
+        if (videoTrack) {
+            // Without audio only this thread and seek() write currentTime, so a change is a seek.
             // At the end the clock holds still until one.
-            if (player->m_currentTime != lastObservedTime || player->m_videoEnded) {
+            if (currentTime != lastObservedTime || videoEnded) {
                 startTime = system_time();
-                startMediaTime = (bigtime_t)(player->m_currentTime * 1000000);
+                startMediaTime = (bigtime_t)(currentTime * 1000000);
             }
 
-            bigtime_t videoTime = player->m_videoTrack->CurrentTime();
+            bigtime_t videoTime = videoTrack->CurrentTime();
             bigtime_t audioTime;
 
-            // With an audio track, playCallback() owns m_currentTime; the video only follows it.
-            if (player->m_audioTrack)
-                audioTime = player->m_audioTrack->CurrentTime();
+            // With an audio track, playCallback() owns currentTime; the video only follows it.
+            if (audioTrack)
+                audioTime = audioTrack->CurrentTime();
             else {
-                audioTime = startMediaTime + (player->m_videoEnded ? 0 : system_time() - startTime);
+                audioTime = startMediaTime + (videoEnded ? 0 : system_time() - startTime);
                 // The last frame ends at the duration, so no read fails at the end: report it from the clock.
-                bool atEnd = player->m_duration > 0 && audioTime >= player->m_duration;
+                bool atEnd = duration > 0 && audioTime >= duration;
                 if (atEnd)
-                    audioTime = player->m_duration;
-                player->m_currentTime = audioTime / 1000000.f;
-                if (atEnd && !player->m_videoEnded) {
-                    player->m_videoEnded = true;
-                    player->reportEnded();
+                    audioTime = duration;
+                currentTime = audioTime / 1000000.f;
+                if (atEnd && !videoEnded) {
+                    videoEnded = true;
+                    reportEnded();
                 }
             }
-            lastObservedTime = player->m_currentTime;
+            lastObservedTime = currentTime;
 
-            if (videoTime < audioTime && !player->m_videoEnded) {
-                int64 count;
-                if (player->m_videoTrack->ReadFrames(player->m_frameBuffer->Bits(), &count) == B_OK) {
-                    callOnMainThread([player = WeakPtr(player)] {
-                        if (player)
-                            player->m_player.repaint();
-                    });
+            if (videoTime < audioTime && !videoEnded) {
+                status_t status = readVideoFrame();
+                if (status == B_OK)
+                    repaint();
+                else if (status == B_BAD_DATA) {
+                    videoEnded = true;
+                    reportDecodeError();
                 } else {
                     // End of stream: keep the track so a seek can resume it, and stop reading until then.
-                    player->m_videoEnded = true;
-                    if (!player->m_audioTrack) {
-                        if (player->m_duration > 0)
-                            player->m_currentTime = player->m_duration / 1000000.f;
-                        player->reportEnded();
+                    videoEnded = true;
+                    if (!audioTrack) {
+                        if (duration > 0)
+                            currentTime = duration / 1000000.f;
+                        reportEnded();
                     }
                 }
             } else {
                 snooze(5000);
             }
         }
-        player->m_videoLock.Unlock();
+        videoLock.Unlock();
         snooze(1000);
     }
-
-    return B_OK;
 }
 
 
-
+void MediaPlayerPrivate::Pipeline::setPaused(bool pause)
+{
+    // controlLock, not mediaLock: playCallback() holds mediaLock across reads that can block on the network.
+    BAutolock locker(controlLock);
+    paused = pause;
+    if (soundPlayer) {
+        if (pause)
+            soundPlayer->Stop(false);
+        else
+            soundPlayer->Start();
+    }
+}
 
 void MediaPlayerPrivate::play()
 {
-    if (m_soundPlayer)
-        m_soundPlayer->Start();
     m_paused = false;
+    if (m_pipeline)
+        m_pipeline->setPaused(false);
 }
 
 void MediaPlayerPrivate::pause()
 {
-    if (m_soundPlayer)
-        m_soundPlayer->Stop(false);
     m_paused = true;
+    if (m_pipeline)
+        m_pipeline->setPaused(true);
 }
 
 FloatSize MediaPlayerPrivate::naturalSize() const
@@ -384,12 +550,12 @@ FloatSize MediaPlayerPrivate::naturalSize() const
 
 bool MediaPlayerPrivate::hasAudio() const
 {
-    return m_audioTrack;
+    return m_hasAudio;
 }
 
 bool MediaPlayerPrivate::hasVideo() const
 {
-    return m_videoTrack;
+    return m_hasVideo;
 }
 
 void MediaPlayerPrivate::setPageIsVisible(bool)
@@ -399,44 +565,60 @@ void MediaPlayerPrivate::setPageIsVisible(bool)
 
 WTF::MediaTime MediaPlayerPrivate::duration() const
 {
-    if (m_duration < 0)
+    if (!m_pipeline || m_pipeline->duration < 0)
         return WTF::MediaTime::invalidTime();
-    return WTF::MediaTime::createWithDouble(m_duration / 1000000.f);
+    return WTF::MediaTime::createWithDouble(m_pipeline->duration / 1000000.f);
 }
 
 WTF::MediaTime MediaPlayerPrivate::currentTime() const
 {
-    return WTF::MediaTime::createWithDouble(m_currentTime);
+    return WTF::MediaTime::createWithDouble(m_pipeline ? m_pipeline->currentTime.load() : m_timeWithoutPipeline);
+}
+
+/**
+ * @brief Seeks both tracks to @a time and returns the time reached in it. Main thread.
+ *
+ * Still waits for videoLock, which the video thread holds across a read that can block on the network.
+ */
+bool MediaPlayerPrivate::Pipeline::seek(bigtime_t& time)
+{
+    BAutolock locker(mediaLock);
+    BAutolock videoLocker(videoLock);
+    if (!locker.IsLocked() || !videoLocker.IsLocked())
+        return false;
+
+    if (videoTrack)
+        videoTrack->SeekToTime(&time);
+    if (audioTrack)
+        audioTrack->SeekToTime(&time);
+
+    currentTime = time / 1000000.f;
+    audioEnded = false;
+    videoEnded = false;
+
+    if (paused && videoTrack && frameBuffer) {
+        status_t status = readVideoFrame();
+        if (status == B_OK)
+            repaint();
+        else if (status == B_BAD_DATA) {
+            videoEnded = true;
+            reportDecodeError();
+        }
+    }
+    return true;
 }
 
 Ref<MediaTimePromise> MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
 {
-    BAutolock locker(m_mediaLock);
-    BAutolock videoLocker(m_videoLock);
-    if (!locker.IsLocked() || !videoLocker.IsLocked())
-        return MediaTimePromise::createAndReject(PlatformMediaError::Cancelled);
-
     bigtime_t newTime = (bigtime_t)(time.time.toDouble() * 1000000);
-    if (m_videoTrack)
-        m_videoTrack->SeekToTime(&newTime);
-    if (m_audioTrack)
-        m_audioTrack->SeekToTime(&newTime);
+    if (m_pipeline) {
+        if (!m_pipeline->seek(newTime))
+            return MediaTimePromise::createAndReject(PlatformMediaError::Cancelled);
+    } else
+        m_timeWithoutPipeline = newTime / 1000000.f;
 
-    m_currentTime = newTime / 1000000.f;
-    m_audioEnded = false;
-    m_videoEnded = false;
-
-    if (m_paused && m_videoTrack && m_frameBuffer) {
-        int64 count;
-        if (m_videoTrack->ReadFrames(m_frameBuffer->Bits(), &count) == B_OK) {
-            callOnMainThread([p = WeakPtr(this)] {
-                if (p)
-                    p->m_player.repaint();
-            });
-        }
-    }
     m_player.timeChanged();
-    return MediaTimePromise::createAndResolve(MediaTime::createWithDouble(m_currentTime));
+    return MediaTimePromise::createAndResolve(currentTime());
 }
 
 
@@ -447,12 +629,16 @@ bool MediaPlayerPrivate::paused() const
 
 void MediaPlayerPrivate::setVolume(float volume)
 {
-    m_volume = volume; // applied by playCallback()
+    m_volume = volume;
+    if (m_pipeline)
+        m_pipeline->volume = volume; // applied by playCallback()
 }
 
 void MediaPlayerPrivate::setMuted(bool muted)
 {
-    m_muted = muted; // applied by playCallback()
+    m_muted = muted;
+    if (m_pipeline)
+        m_pipeline->muted = muted; // applied by playCallback()
 }
 
 MediaPlayer::NetworkState MediaPlayerPrivate::networkState() const
@@ -496,74 +682,118 @@ void MediaPlayerPrivate::paint(GraphicsContext& context, const FloatRect& r)
 
 // #pragma mark - private methods
 
-void MediaPlayerPrivate::IdentifyTracks(const String& url)
+/**
+ * @brief Opens the media, sets up its tracks and publishes them. Loader thread.
+ * @return Loaded, FormatError if the media cannot be opened, or DecodeError if none of its tracks can be played.
+ */
+MediaPlayer::NetworkState MediaPlayerPrivate::Pipeline::identifyTracks()
 {
-    // TODO something here is blocking inside the Media Kit. We should rework
-    // things so that this is run in a separate thread (Media Thread?). This
-    // would avoid the annoying freeze whenever a media is being loaded.
     URL mediaURL { url };
+    BMediaFile* file;
     if (mediaURL.protocolIsFile()) {
         // Open local files directly: BMediaFile(BUrl) streams them through http_streamer's BAdapterIO,
         // where a read across the end of the data waits out a 10 s timeout and fails, so an MP4 with
         // its moov atom at the end needed ~40 s to fail with "moov atom not found".
         entry_ref ref;
         get_ref_for_path(makeUTF8CString(mediaURL.fileSystemPath()).legacyCStringPointer(), &ref);
-        m_mediaFile = new BMediaFile(&ref);
+        file = new BMediaFile(&ref);
     } else {
 #if B_HAIKU_VERSION <= B_HAIKU_VERSION_1_BETA_5
-        m_mediaFile = new BMediaFile(BUrl(makeUTF8CString(url).legacyCStringPointer()));
+        file = new BMediaFile(BUrl(makeUTF8CString(url).legacyCStringPointer()));
 #else
-        m_mediaFile = new BMediaFile(BUrl(makeUTF8CString(url).legacyCStringPointer(), false));
+        file = new BMediaFile(BUrl(makeUTF8CString(url).legacyCStringPointer(), false));
 #endif
     }
+    // Only this thread and, once it has finished, the teardown thread use mediaFile.
+    mediaFile = file;
 
-    if (m_mediaFile->InitCheck() == B_OK) {
-        for (int i = m_mediaFile->CountTracks() - 1; i >= 0; i--)
-        {
-            BMediaTrack* track = m_mediaFile->TrackAt(i);
+    if (file->InitCheck() != B_OK || abort)
+        return MediaPlayer::NetworkState::FormatError;
 
-            media_format format;
-            track->DecodedFormat(&format);
+    MediaPlayer::NetworkState result = MediaPlayer::NetworkState::Loaded;
+    BMediaTrack* audio = nullptr;
+    BMediaTrack* video = nullptr;
+    BSoundPlayer* sound = nullptr;
+    BBitmap* bitmap = nullptr;
 
-            if (format.IsVideo()) {
-                if (m_videoTrack)
-                    continue;
-                m_videoTrack = track;
+    for (int i = file->CountTracks() - 1; i >= 0 && !(audio && video); i--) {
+        BMediaTrack* track = file->TrackAt(i);
+        if (!track)
+            continue;
 
-                m_frameBuffer = new BBitmap(
-                    BRect(0, 0, format.Width() - 1, format.Height() - 1),
-                    B_RGB32);
+        // A track that cannot be decoded (e.g. an MP4 timecode track) is skipped, not fatal.
+        media_format format;
+        if (track->DecodedFormat(&format) != B_OK)
+            continue;
 
-                if (m_audioTrack)
-                    break;
+        if (format.IsVideo()) {
+            if (video)
+                continue;
+
+            uint32 width = format.Width();
+            uint32 height = format.Height();
+            if (width && height)
+                bitmap = new BBitmap(BRect(0, 0, width - 1, height - 1), B_RGB32);
+            uint32 bytesPerRow = format.u.raw_video.display.bytes_per_row;
+            if (!bitmap || bitmap->InitCheck() != B_OK || (bytesPerRow && bytesPerRow != (uint32)bitmap->BytesPerRow())) {
+                delete bitmap;
+                bitmap = nullptr;
+                result = MediaPlayer::NetworkState::DecodeError;
+                break;
             }
+            video = track;
+        } else if (format.IsAudio()) {
+            if (audio)
+                continue;
 
-            if (format.IsAudio()) {
-                if (m_audioTrack)
-                    continue;
-                m_audioTrack = track;
-
-                m_soundPlayer = new BSoundPlayer(&format.u.raw_audio,
-                    "HTML5 Audio", playCallback, NULL, this);
-                if (!m_paused)
-                    m_soundPlayer->Start();
-
-                if (m_videoTrack && m_audioTrack)
-                    break;
+            sound = new BSoundPlayer(&format.u.raw_audio, "HTML5 Audio", playCallback, NULL, this);
+            if (sound->InitCheck() != B_OK) {
+                // No usable audio output (e.g. media_server is down): leave the audio out, so the video plays
+                // against the system clock instead of waiting for an audio clock that never runs.
+                delete sound;
+                sound = nullptr;
+                continue;
             }
-
-        }
-
-        // Cached: BMediaTrack::Duration() takes the stream's reader lock, which a read waiting for network data holds.
-        if (BMediaTrack* track = m_audioTrack ? m_audioTrack : m_videoTrack)
-            m_duration = track->Duration();
-
-        if (m_videoTrack) {
-            m_videoThread = spawn_thread(videoThread, "video decoder", B_NORMAL_PRIORITY, this);
-            if (m_videoThread >= 0)
-                resume_thread(m_videoThread);
+            audio = track;
         }
     }
+
+    if (result == MediaPlayer::NetworkState::Loaded && !audio && !video)
+        result = MediaPlayer::NetworkState::DecodeError;
+
+    // Cached: BMediaTrack::Duration() takes the stream's reader lock, which a read waiting for network data holds.
+    bigtime_t trackDuration = -1;
+    if (BMediaTrack* track = audio ? audio : video; track && result == MediaPlayer::NetworkState::Loaded)
+        trackDuration = track->Duration();
+
+    // Published even on failure, so that the teardown frees them.
+    {
+        BAutolock locker(mediaLock);
+        BAutolock videoLocker(videoLock);
+        audioTrack = audio;
+        videoTrack = video;
+        frameBuffer = bitmap;
+        duration = trackDuration;
+    }
+    {
+        // Under controlLock, so that this and setPaused() see each other's change.
+        BAutolock locker(controlLock);
+        soundPlayer = sound;
+        if (sound && result == MediaPlayer::NetworkState::Loaded && !paused && !abort)
+            sound->Start();
+    }
+
+    if (video && result == MediaPlayer::NetworkState::Loaded && !abort) {
+        ref(); // the video thread's, adopted by videoThread()
+        thread_id thread = spawn_thread(videoThread, "video decoder", B_NORMAL_PRIORITY, this);
+        if (thread >= 0) {
+            videoThreadID = thread;
+            resume_thread(thread);
+        } else
+            deref();
+    }
+
+    return result;
 }
 
 
