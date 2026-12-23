@@ -49,6 +49,8 @@ class MediaPlayerFactoryHaiku;
  * - "media loader": opens the file (can block on the network for tens of seconds) and publishes the tracks;
  * - "video decoder": decodes frames into the frame bitmap and keeps the clock without audio;
  * - the BSoundPlayer node thread: Pipeline::playCallback, which decodes audio and owns the clock with audio;
+ * - "media seek": started by seekToTarget() when none runs; performs the latest requested seek, settles its promise
+ *   through seekCompleted() and exits when no request is left;
  * - "media teardown": started by cancelLoad(), joins the other threads and frees the Media Kit objects.
  *
  * cancelLoad() (also run by load() and the destructor) only sets the pipeline's abort flag and hands its reference to
@@ -57,12 +59,20 @@ class MediaPlayerFactoryHaiku;
  * uses the same pipeline.
  *
  * Locks (Pipeline): mediaLock covers the audio track's reads and seeks; videoLock covers the video track and the
- * frame bitmap's contents; controlLock covers the BSoundPlayer pointer and the paused flag's handshake with it.
- * Lock order: mediaLock, then videoLock. controlLock is never held together with another lock, never taken by
- * playCallback and never held across a Media Kit read, so play()/pause() on the main thread cannot wait for the
- * network. mediaLock and videoLock can be held across network reads; on the main thread only seekToTarget takes them.
+ * frame bitmap's contents; controlLock covers the BSoundPlayer pointer and the paused flag's handshake with it;
+ * seekLock covers the seek request. Lock order: mediaLock, then videoLock. controlLock and seekLock are never held
+ * together with another lock, never taken by playCallback and never held across a Media Kit read, so play(), pause()
+ * and seekToTarget() on the main thread cannot wait for the network. mediaLock and videoLock can be held across
+ * network reads; the main thread never takes them.
  * No lock is held while stopping or deleting the BSoundPlayer or waiting for a thread, and playCallback only
  * try-locks mediaLock.
+ *
+ * A failed read before the end of a network stream is a stall, not the end: the element goes to HaveCurrentData and
+ * Loading (`waiting`), the track is sought back and read again every second, and HaveEnoughData and Loaded return
+ * once a read succeeds (`playing`). After 30 s of failures of the track driving playback (audio if any, else video) it
+ * becomes a NetworkError; a stalled video track beside working audio keeps retrying. See Pipeline::handleReadError.
+ *
+ * Diagnostics: set WEBKIT_MEDIA_DEBUG=1 to log opens, tracks, read errors, stalls and teardowns to stderr.
  */
 class MediaPlayerPrivate
     : public MediaPlayerPrivateInterface
@@ -130,6 +140,9 @@ private:
         static void getSupportedTypes(WTF::HashSet<WTF::String>&);
         static MediaPlayer::SupportsType supportsType(const MediaEngineSupportParameters&);
 
+        void updateStallState(Pipeline&);
+        void seekCompleted(uint64_t id, std::optional<float> reached);
+
         // All members are main-thread only.
         mutable bool m_didReceiveData;
         RefPtr<Pipeline> m_pipeline; // the current load's, null after cancelLoad()
@@ -145,6 +158,12 @@ private:
         float m_timeWithoutPipeline; // currentTime() while there is no m_pipeline
         bool m_muted;
         bool m_paused;
+
+        // The pending seek, until the seek worker reports seek number m_seekID done; currentTime() is m_seekTime.
+        std::optional<MediaTimePromise::AutoRejectProducer> m_seekPromise;
+        uint64_t m_seekID { 0 };
+        float m_seekTime { 0 };
+        bool m_seeking { false };
 };
 
 
