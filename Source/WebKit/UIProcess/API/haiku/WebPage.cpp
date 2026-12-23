@@ -55,6 +55,7 @@
 #include <WebCore/UserScript.h>
 #include <WebCore/UserStyleSheet.h>
 #include <WebCore/UserStyleSheetTypes.h>
+#include <wtf/FileSystem.h>
 #include <wtf/HashSet.h>
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
@@ -67,7 +68,6 @@
 #include <wtf/text/StringHash.h>
 #include <wtf/threads/BinarySemaphore.h>
 
-#include <Directory.h>
 #include <Message.h>
 #include <Looper.h>
 
@@ -220,7 +220,7 @@ static API::ContentRuleListStore& contentRuleListStore()
             sStore.get() = &API::ContentRuleListStore::defaultStoreSingleton();
         else {
             String path = makeString(base, "/ContentRuleLists"_s);
-            create_directory(path.utf8().data(), 0755);
+            FileSystem::makeAllDirectories(path);
             sStore.get() = API::ContentRuleListStore::storeWithPath(path);
         }
     }
