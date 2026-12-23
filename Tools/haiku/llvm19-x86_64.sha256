@@ -1,0 +1,10 @@
+# Copyright 2026 RenkuOS contributors.
+# Distributed under the terms of the MIT License.
+#
+# clang 19 + lld for x86_64 Haiku hosts (extract-hpkgs.sh, README-clang.md): HaikuPorts
+# x86_64 packages, plus gcc_syslibs 15 because llvm19_libs needs libstdc++ 6.0.34.
+94264ecb38af2403a4ad5db31f84ae98ee92e669cc564bfbe6fd49f4204b2e8f  gcc_syslibs-15.3.0_2026_10_11-2-x86_64.hpkg
+2aa390902d097b909fac59902dd1b5a4919e05c252a7aa7f87f4158757015af0  llvm19-19.1.7-3-x86_64.hpkg
+807f8128abb871e77602969469bab71dccc3fde198720a459d6973f702404c91  llvm19_clang-19.1.7-3-x86_64.hpkg
+8c2f42c11b52bb21be0eae0197955de89b95af9b02c7f023fde515bc6973e974  llvm19_libs-19.1.7-3-x86_64.hpkg
+586449a5e04397eea01b4c0de199e603c8fdf8818d57392312a650a1f9ea4348  llvm19_lld-19.1.7-3-x86_64.hpkg

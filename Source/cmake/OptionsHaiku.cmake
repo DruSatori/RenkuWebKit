@@ -187,6 +187,23 @@ endif ()
 string(APPEND CMAKE_CXX_FLAGS_DEBUG   " -frtti")
 string(APPEND CMAKE_CXX_FLAGS_RELEASE " -frtti")
 
+# clang builds (Tools/haiku/README-clang.md). GCC builds do not get any of this.
+if (COMPILER_IS_CLANG)
+    # Match GCC's wchar ABI, so C++ APIs taking wint_t/wchar_t bind to GCC-built
+    # libraries (libstdc++): clang predefines __WINT_TYPE__ as int where GCC has
+    # unsigned int (undefining it lets Haiku's headers pick unsigned int), and on
+    # aarch64 makes wchar_t unsigned where GCC has int.
+    set(HAIKU_CLANG_ABI_FLAGS "-U__WINT_TYPE__")
+    if (WTF_CPU_ARM64)
+        string(APPEND HAIKU_CLANG_ABI_FLAGS " -Xclang -fwchar-type=int -Xclang -fsigned-wchar")
+    endif ()
+    string(APPEND CMAKE_C_FLAGS " ${HAIKU_CLANG_ABI_FLAGS}")
+    # GCC only warns about these in Haiku port files: narrowing of non-constants
+    # in braced init, and inline functions used without their definition (WebKit
+    # makes the latter an error for clang only).
+    string(APPEND CMAKE_CXX_FLAGS " ${HAIKU_CLANG_ABI_FLAGS} -Wno-error=undefined-inline -Wno-error=c++11-narrowing")
+endif ()
+
 string(TOLOWER ${CMAKE_HOST_SYSTEM_PROCESSOR} LOWERCASE_CMAKE_HOST_SYSTEM_PROCESSOR)
 if (CMAKE_COMPILER_IS_GNUCC AND "${LOWERCASE_CMAKE_HOST_SYSTEM_PROCESSOR}" STREQUAL "x86")
     # i686 is the official requirement for Haiku, but WebKit really wants to use SSE2, so use
