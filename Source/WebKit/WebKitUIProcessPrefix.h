@@ -49,7 +49,7 @@
 #include <WebCore/Document.h>
 #include <WebCore/RenderObject.h>
 #include <WebCore/Settings.h>
-#include "WKPageUIClient.h"
+#include <WebKit/WKPageUIClient.h>
 #include "WebProcessMessages.h"
 
 #if PLATFORM(COCOA)

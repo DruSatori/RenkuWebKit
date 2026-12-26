@@ -83,7 +83,6 @@ list(APPEND WebCore_SOURCES
   editing/glib/EditorGLib.cpp
 
   page/haiku/DragControllerHaiku.cpp
-  page/haiku/EventHandlerHaiku.cpp
   page/haiku/QuirkTableHaiku.cpp
   page/haiku/ResourceUsageOverlayHaiku.cpp
   page/haiku/ResourceUsageThreadHaiku.cpp
@@ -142,7 +141,6 @@ list(APPEND WebCore_SOURCES
   platform/graphics/haiku/GlyphPageTreeNodeHaiku.cpp
   platform/graphics/haiku/GradientHaiku.cpp
   platform/graphics/haiku/GraphicsContextHaiku.cpp
-  platform/graphics/haiku/IconHaiku.cpp
   platform/graphics/haiku/ImageBufferHaiku.cpp
   platform/graphics/haiku/ImageHaiku.cpp
   platform/graphics/haiku/IntPointHaiku.cpp
