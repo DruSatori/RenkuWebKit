@@ -101,9 +101,11 @@ String standardUserAgentForURL(const URL& url)
     // and says "Your browser can't play this video". Its mobile site still serves a progressive
     // MP4 (itag 18, H.264 + AAC) that MediaPlayerPrivateHaiku plays, and it picks that path for
     // iPhones without MSE. Only used when site-specific quirks are on (WebPage::platformUserAgent).
+    // It must claim iOS 17 or later: as of 2026-12-23, m.youtube gives iOS 15/16 Safari only
+    // FairPlay HLS and DRM licenses (no itag 18) for nearly all videos, which shows as "can't play".
     // shortcut: 360p and the mobile layout; drop this once the port implements MSE.
     if (RegistrableDomain(url).string() == "youtube.com"_s)
-        return "Mozilla/5.0 (iPhone; CPU iPhone OS 16_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"_s;
+        return "Mozilla/5.0 (iPhone; CPU iPhone OS 17_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"_s;
     return standardUserAgentStatic();
 }
 
