@@ -37,6 +37,10 @@ namespace WebCore {
 class GraphicsContext;
 
 class PathHaiku final: public PathImpl {
+    WTF_MAKE_TZONE_ALLOCATED(PathHaiku);
+    /// PathImpl's destroying operator delete calls PathImpl::~PathImpl() non-virtually, so without
+    /// this override ~PathHaiku() (and its BShape's libroot memory) is never released.
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PathHaiku);
 public:
     static Ref<PathHaiku> create(std::span<const PathSegment> = { });
     static Ref<PathHaiku> create(const PathSegment&);
