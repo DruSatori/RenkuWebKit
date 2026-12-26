@@ -265,6 +265,19 @@ if (ENABLE_VIDEO)
     )
 endif ()
 
+# Media Source Extensions: FFmpeg (ffmpeg6_devel) demuxes the appended fMP4/WebM; see MediaSourceDemuxerHaiku.h.
+if (ENABLE_MEDIA_SOURCE)
+    list(APPEND WebCore_SOURCES
+        platform/graphics/haiku/MediaPlayerPrivateHaikuMSE.cpp
+        platform/graphics/haiku/MediaSourceDemuxerHaiku.cpp
+        platform/graphics/haiku/MediaSourcePrivateHaiku.cpp
+        platform/graphics/haiku/SourceBufferPrivateHaiku.cpp
+    )
+    list(APPEND WebCore_LIBRARIES
+        avformat avcodec avutil
+    )
+endif ()
+
 if (ENABLE_WEB_AUDIO)
     #list(APPEND WebCore_INCLUDE_DIRECTORIES
     #    "${WEBCORE_DIR}/platform/audio/gstreamer"

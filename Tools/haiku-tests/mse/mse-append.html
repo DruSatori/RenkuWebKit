@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<!--
+Copyright (c) 2026 Dru Satori @ Druware Software Designs
+SPDX-License-Identifier: MIT
+
+MSE milestone 1 manual test (Haiku port): appends fMP4 / WebM segments to SourceBuffers and prints the events,
+buffered ranges and duration. No playback (milestone 2); the "play()" button shows the expected decode error.
+
+Setup: run demuxer-test/make-fixtures.sh fixtures (next to this file, with a desktop ffmpeg), copy this directory
+to the test machine and serve it over HTTP (fetch() does not work from file:), e.g.
+    python3 -m http.server 8000
+then start Kite with WEBKIT_MSE=1 in its environment (the MSE engine is off without it) and open
+http://localhost:8000/mse-append.html
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Haiku MSE: append test</title>
+<style>
+body { font: 13px sans-serif; margin: 1em; }
+#log { font: 12px monospace; white-space: pre-wrap; border: 1px solid #aaa; padding: 0.5em; max-height: 60vh; overflow: auto; }
+.fail { color: #b00; font-weight: bold; }
+.pass { color: #070; font-weight: bold; }
+table { border-collapse: collapse; margin-bottom: 1em; }
+td, th { border: 1px solid #ccc; padding: 2px 6px; font: 12px monospace; }
+</style>
+</head>
+<body>
+<h3>Haiku MSE milestone 1: SourceBuffer append test</h3>
+<p>Fixtures from <code>demuxer-test/make-fixtures.sh fixtures</code>. Kite must run with <code>WEBKIT_MSE=1</code>.</p>
+<table id="types"><tr><th>type</th><th>MediaSource.isTypeSupported</th><th>expected</th></tr></table>
+<p>
+<select id="fixture"></select>
+<button id="run">Run</button>
+<button id="runAll">Run all</button>
+<button id="play">play() (expect a decode error)</button>
+<button id="evict">Eviction (append until QuotaExceededError)</button>
+<button id="clear">Clear log</button>
+</p>
+<video id="video" width="320" height="240" controls></video>
+<div id="log"></div>
+<script>
+"use strict";
+
+// name: [ [type, [files...]], ... ] one entry per SourceBuffer; checks: expected end of the buffered range per
+// SourceBuffer (seconds, +-0.1) and of the MediaSource after endOfStream().
+const fixtures = {
+    "fMP4 H.264 + AAC (one file, one SourceBuffer)": {
+        buffers: [["video/mp4; codecs=\"avc1.64000d, mp4a.40.2\"", ["avc-aac.mp4"]]],
+    },
+    "fMP4 DASH: H.264 and AAC in two SourceBuffers": {
+        buffers: [
+            ["video/mp4; codecs=\"avc1.64000d\"", ["dash-mp4/init-0.m4s", "dash-mp4/seg-0-001.m4s", "dash-mp4/seg-0-002.m4s", "dash-mp4/seg-0-003.m4s", "dash-mp4/seg-0-004.m4s"]],
+            ["audio/mp4; codecs=\"mp4a.40.2\"", ["dash-mp4/init-1.m4s", "dash-mp4/seg-1-001.m4s", "dash-mp4/seg-1-002.m4s", "dash-mp4/seg-1-003.m4s", "dash-mp4/seg-1-004.m4s", "dash-mp4/seg-1-005.m4s"]],
+        ],
+    },
+    "WebM VP9 + Opus (one file)": {
+        buffers: [["video/webm; codecs=\"vp9, opus\"", ["vp9-opus.webm"]]],
+    },
+    "WebM VP8 + Vorbis (one file)": {
+        buffers: [["video/webm; codecs=\"vp8, vorbis\"", ["vp8-vorbis.webm"]]],
+    },
+    "WebM live (unknown Segment size, no Cues)": {
+        buffers: [["video/webm; codecs=\"vp9, opus\"", ["vp9-opus-live.webm"]]],
+    },
+    "WebM DASH: VP9 and Opus in two SourceBuffers": {
+        buffers: [
+            ["video/webm; codecs=\"vp09.00.10.08\"", ["dash-webm/init-0.webm", "dash-webm/seg-0-001.webm", "dash-webm/seg-0-002.webm", "dash-webm/seg-0-003.webm", "dash-webm/seg-0-004.webm"]],
+            ["audio/webm; codecs=\"opus\"", ["dash-webm/init-1.webm", "dash-webm/seg-1-001.webm", "dash-webm/seg-1-002.webm", "dash-webm/seg-1-003.webm", "dash-webm/seg-1-004.webm", "dash-webm/seg-1-005.webm"]],
+        ],
+    },
+    "fMP4 AV1 (only if the FFmpeg build has dav1d)": {
+        buffers: [["video/mp4; codecs=\"av01.0.00M.08\"", ["av1.mp4"]]],
+    },
+};
+
+const typeChecks = [
+    ["video/mp4; codecs=\"avc1.42E01E\"", true],
+    ["video/mp4; codecs=\"avc1.64001f, mp4a.40.2\"", true],
+    ["audio/mp4; codecs=\"mp4a.40.2\"", true],
+    ["audio/mp4; codecs=\"avc1.42E01E\"", false],
+    ["video/webm; codecs=\"vp9\"", true],
+    ["video/webm; codecs=\"vp09.00.10.08\"", true],
+    ["video/webm; codecs=\"vp8, vorbis\"", true],
+    ["audio/webm; codecs=\"opus\"", true],
+    ["video/mp4; codecs=\"av01.0.05M.08\"", "dav1d"],
+    ["video/webm; codecs=\"av01.0.05M.08\"", "dav1d"],
+    ["video/mp4; codecs=\"vp09.00.10.08\"", false],
+    ["video/webm; codecs=\"avc1.42E01E\"", false],
+    ["video/mp4; codecs=\"hev1.1.6.L93.B0\"", false],
+    ["video/x-matroska", false],
+    ["video/mp4", true],
+];
+
+const logElement = document.getElementById("log");
+const video = document.getElementById("video");
+let failures = 0;
+
+function log(message, cls) {
+    const line = document.createElement("div");
+    line.textContent = `${(performance.now() / 1000).toFixed(3)} ${message}`;
+    if (cls)
+        line.className = cls;
+    logElement.appendChild(line);
+    logElement.scrollTop = logElement.scrollHeight;
+}
+
+function check(condition, message) {
+    if (!condition)
+        failures++;
+    log(`${condition ? "PASS" : "FAIL"}: ${message}`, condition ? "pass" : "fail");
+}
+
+function ranges(timeRanges) {
+    const parts = [];
+    for (let i = 0; i < timeRanges.length; i++)
+        parts.push(`[${timeRanges.start(i).toFixed(3)}, ${timeRanges.end(i).toFixed(3)})`);
+    return parts.length ? parts.join(" ") : "(empty)";
+}
+
+function waitFor(target, event) {
+    return new Promise((resolve, reject) => {
+        target.addEventListener(event, resolve, { once: true });
+        target.addEventListener("error", () => reject(new Error(`${event}: error event`)), { once: true });
+    });
+}
+
+async function appendBuffer(sourceBuffer, data) {
+    const done = new Promise((resolve, reject) => {
+        sourceBuffer.addEventListener("updateend", resolve, { once: true });
+        sourceBuffer.addEventListener("error", () => reject(new Error("SourceBuffer error event (parse error)")), { once: true });
+    });
+    sourceBuffer.appendBuffer(data);
+    await done;
+}
+
+function watch(target, name, events) {
+    for (const event of events)
+        target.addEventListener(event, () => log(`  event ${name}.${event}`));
+}
+
+for (const [type, expected] of typeChecks) {
+    const supported = window.MediaSource ? MediaSource.isTypeSupported(type) : "no MediaSource";
+    const row = document.getElementById("types").insertRow();
+    row.insertCell().textContent = type;
+    row.insertCell().textContent = supported;
+    row.insertCell().textContent = expected;
+    if (typeof expected === "boolean")
+        row.style.color = supported === expected ? "#070" : "#b00";
+}
+
+const select = document.getElementById("fixture");
+for (const name of Object.keys(fixtures))
+    select.add(new Option(name, name));
+
+async function setUp() {
+    const mediaSource = new MediaSource();
+    watch(mediaSource, "mediaSource", ["sourceopen", "sourceended", "sourceclose"]);
+    const opened = waitFor(mediaSource, "sourceopen");
+    video.src = URL.createObjectURL(mediaSource);
+    await opened;
+    return mediaSource;
+}
+
+async function run(name) {
+    const fixture = fixtures[name];
+    log(`=== ${name}`);
+    const mediaSource = await setUp();
+    const sourceBuffers = [];
+    for (const [type, files] of fixture.buffers) {
+        if (!MediaSource.isTypeSupported(type)) {
+            log(`  ${type} not supported: skipped`, "fail");
+            failures++;
+            return;
+        }
+        const sourceBuffer = mediaSource.addSourceBuffer(type);
+        watch(sourceBuffer, `sb${sourceBuffers.length}`, ["updatestart", "abort", "error"]);
+        sourceBuffers.push([sourceBuffer, files]);
+    }
+    for (const [index, [sourceBuffer, files]] of sourceBuffers.entries()) {
+        for (const file of files) {
+            const response = await fetch(`fixtures/${file}`);
+            if (!response.ok)
+                throw new Error(`fetch fixtures/${file}: ${response.status}`);
+            const data = await response.arrayBuffer();
+            await appendBuffer(sourceBuffer, data);
+            log(`  sb${index} appended ${file} (${data.byteLength} bytes): buffered ${ranges(sourceBuffer.buffered)}`);
+        }
+        const tracks = [...(sourceBuffer.videoTracks || [])].map(t => `video id=${t.id}`).concat([...(sourceBuffer.audioTracks || [])].map(t => `audio id=${t.id}`));
+        log(`  sb${index} tracks: ${tracks.join(", ") || "(sourceBuffer.videoTracks/audioTracks not exposed)"}`);
+        check(sourceBuffer.buffered.length === 1 && sourceBuffer.buffered.end(0) > 1.9, `sb${index} buffered one range ending near 2 s: ${ranges(sourceBuffer.buffered)}`);
+    }
+    log(`  video.buffered ${ranges(video.buffered)}, duration ${mediaSource.duration}, readyState ${video.readyState}, videoWidth ${video.videoWidth}x${video.videoHeight}, videoTracks ${video.videoTracks ? video.videoTracks.length : "-"}, audioTracks ${video.audioTracks ? video.audioTracks.length : "-"}`);
+    check(video.readyState >= HTMLMediaElement.HAVE_METADATA, `readyState >= HAVE_METADATA (${video.readyState})`);
+
+    // remove(): cut [0.5, 1.0) from the first SourceBuffer. The removal extends to the next sync frame for video.
+    const [first] = sourceBuffers[0];
+    const removed = waitFor(first, "updateend");
+    first.remove(0.5, 1.0);
+    await removed;
+    log(`  after sb0.remove(0.5, 1.0): ${ranges(first.buffered)}`);
+    check(first.buffered.length === 2 && Math.abs(first.buffered.end(0) - 0.5) < 0.1, "remove() leaves a gap starting at 0.5 s");
+
+    mediaSource.endOfStream();
+    log(`  after endOfStream(): readyState ${mediaSource.readyState}, duration ${mediaSource.duration.toFixed(3)}, video.buffered ${ranges(video.buffered)}`);
+    check(mediaSource.readyState === "ended" && mediaSource.duration > 1.9 && mediaSource.duration < 2.2, "ended, duration about 2 s");
+}
+
+async function guarded(action) {
+    try {
+        await action();
+    } catch (e) {
+        failures++;
+        log(`FAIL: exception ${e}`, "fail");
+    }
+}
+
+watch(video, "video", ["loadedmetadata", "loadeddata", "durationchange", "resize", "canplay", "canplaythrough", "playing", "waiting", "emptied", "error"]);
+video.addEventListener("error", () => log(`  video.error code ${video.error && video.error.code} "${video.error && video.error.message}"`));
+
+document.getElementById("run").onclick = () => guarded(async () => {
+    failures = 0;
+    await run(select.value);
+    log(failures ? `${failures} FAILED` : "ALL PASSED", failures ? "fail" : "pass");
+});
+document.getElementById("runAll").onclick = () => guarded(async () => {
+    failures = 0;
+    for (const name of Object.keys(fixtures))
+        await guarded(() => run(name));
+    log(failures ? `${failures} FAILED` : "ALL PASSED", failures ? "fail" : "pass");
+});
+document.getElementById("play").onclick = () => guarded(async () => {
+    log("=== play(): milestone 1 has no decoder; expect video.error MEDIA_ERR_DECODE (3)");
+    await run(Object.keys(fixtures)[0]);
+    const error = waitFor(video, "error").catch(() => {});
+    video.play().then(() => log("  play() promise resolved"), e => log(`  play() promise rejected: ${e}`));
+    await Promise.race([error, new Promise(r => setTimeout(r, 3000))]);
+    check(video.error && video.error.code === MediaError.MEDIA_ERR_DECODE, `video.error is MEDIA_ERR_DECODE (${video.error && video.error.code})`);
+});
+document.getElementById("evict").onclick = () => guarded(async () => {
+    log("=== eviction: append avc.mp4 again and again at increasing timestampOffset until QuotaExceededError");
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer("video/mp4; codecs=\"avc1.64000d\"");
+    const data = await (await fetch("fixtures/avc.mp4")).arrayBuffer();
+    // Each append adds [2i, 2i + 2). Eviction shows as a buffered range that no longer starts at 0 or a gap; a full
+    // buffer that cannot be evicted makes appendBuffer() throw QuotaExceededError.
+    for (let i = 0; i < 20000; i++) {
+        sourceBuffer.timestampOffset = i * 2;
+        try {
+            await appendBuffer(sourceBuffer, data);
+        } catch (e) {
+            log(`  append ${i}: ${e}, buffered ${ranges(sourceBuffer.buffered)}`);
+            check(e.name === "QuotaExceededError", "a full SourceBuffer throws QuotaExceededError");
+            return;
+        }
+        if (i % 100 === 0)
+            log(`  append ${i}: buffered ${ranges(sourceBuffer.buffered)}`);
+        if (sourceBuffer.buffered.length > 1 || (sourceBuffer.buffered.length && sourceBuffer.buffered.start(0) > 0)) {
+            log(`  append ${i}: frames evicted, buffered ${ranges(sourceBuffer.buffered)}`);
+            check(true, "eviction removed frames");
+            return;
+        }
+    }
+    check(false, `no eviction after 20000 appends: buffered ${ranges(sourceBuffer.buffered)}`);
+});
+document.getElementById("clear").onclick = () => { logElement.textContent = ""; };
+</script>
+</body>
+</html>

@@ -468,9 +468,12 @@ MediaPlayerPrivate::~MediaPlayerPrivate()
 }
 
 #if ENABLE(MEDIA_SOURCE)
-void MediaPlayerPrivate::load(const URL& url, const LoadOptions&, WebCore::MediaSourcePrivateClient&)
+void MediaPlayerPrivate::load(const URL&, const LoadOptions&, WebCore::MediaSourcePrivateClient&)
 {
-    load(url.string());
+    // MediaSource is MediaPlayerPrivateHaikuMSE's; supportsType() never selects this engine for one.
+    cancelLoad();
+    m_networkState = MediaPlayer::NetworkState::FormatError;
+    m_player.networkStateChanged();
 }
 #endif
 
@@ -1301,6 +1304,10 @@ static bool canDecodeCodec(StringView codec)
 MediaPlayer::SupportsType MediaPlayerPrivate::supportsType(const MediaEngineSupportParameters& parameters)
 {
     if (!parameters.type)
+        return MediaPlayer::SupportsType::IsNotSupported;
+
+    // MediaSource playback is MediaPlayerPrivateHaikuMSE's.
+    if (parameters.platformType == PlatformMediaDecodingType::MediaSource)
         return MediaPlayer::SupportsType::IsNotSupported;
 
     if (!mimeTypeCache().contains(parameters.type->essence()))

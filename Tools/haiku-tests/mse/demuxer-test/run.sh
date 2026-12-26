@@ -1,0 +1,50 @@
+#!/bin/sh
+# Copyright (c) 2026 Dru Satori @ Druware Software Designs
+# SPDX-License-Identifier: MIT
+#
+# run.sh FIXTURES BUILDDIR: builds DemuxerTest on the build host against the host's FFmpeg and runs it on the
+# fixtures made by make-fixtures.sh. FFMPEG_CFLAGS / FFMPEG_LIBS override the FFmpeg location (default: pkg-config,
+# else Homebrew's ffmpeg). Exit status 0 when every case passes.
+set -eu
+fixtures=${1:?usage: run.sh FIXTURES BUILDDIR}
+build=${2:?usage: run.sh FIXTURES BUILDDIR}
+here=$(cd "$(dirname "$0")" && pwd)
+source=$here/../../../../Source/WebCore/platform/graphics/haiku
+if [ -z "${FFMPEG_CFLAGS:-}" ]; then
+	if command -v pkg-config >/dev/null && pkg-config --exists libavformat; then
+		FFMPEG_CFLAGS=$(pkg-config --cflags libavformat libavcodec libavutil)
+		FFMPEG_LIBS=$(pkg-config --libs libavformat libavcodec libavutil)
+	else
+		FFMPEG_CFLAGS=-I/opt/homebrew/opt/ffmpeg/include
+		FFMPEG_LIBS="-L/opt/homebrew/opt/ffmpeg/lib -lavformat -lavcodec -lavutil"
+	fi
+fi
+mkdir -p "$build"
+# shellcheck disable=SC2086
+${CXX:-c++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$here" -I"$source" $FFMPEG_CFLAGS \
+	"$here/DemuxerTest.cpp" "$source/MediaSourceDemuxerHaiku.cpp" $FFMPEG_LIBS -o "$build/DemuxerTest"
+
+t=$build/DemuxerTest
+f=$fixtures
+status=0
+run() {
+	echo "== $*"
+	"$t" "$@" || status=1
+}
+# 2 s at 25 fps = 50 video frames, a sync frame every 12 (GOP); AAC: 1024-sample frames at 48 kHz.
+run mp4 --expect 1:50:5 --reordered 1 "$f/avc-aac.mp4"
+run mp4 --expect 1:50:5 --reordered 1 "$f/avc.mp4"
+run mp4 "$f/aac.mp4"
+run mp4 --expect 1:50:5 --reordered 1 "$f/dash-mp4/init-0.m4s" "$f"/dash-mp4/seg-0-*.m4s
+run mp4 "$f/dash-mp4/init-1.m4s" "$f"/dash-mp4/seg-1-*.m4s
+[ -f "$f/av1.mp4" ] && run mp4 --expect 1:50:5 "$f/av1.mp4"
+run webm --expect 1:50:5 "$f/vp9-opus.webm"
+run webm --expect 1:50:5 "$f/vp8-vorbis.webm"
+run webm --expect 1:50:5 "$f/vp9-opus-live.webm"
+run webm --expect 1:50:5 --unknown-sizes "$f/vp9-opus.webm"
+run webm --expect 1:50:5 "$f/dash-webm/init-0.webm" "$f"/dash-webm/seg-0-*.webm
+# The DASH muxer keeps the stream's number: the audio-only WebM has TrackNumber 2.
+run webm --expect 2:100:100 "$f/dash-webm/init-1.webm" "$f"/dash-webm/seg-1-*.webm
+run webm --expect 2:100:100 --unknown-sizes "$f/dash-webm/init-1.webm" "$f"/dash-webm/seg-1-*.webm
+[ $status = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
+exit $status

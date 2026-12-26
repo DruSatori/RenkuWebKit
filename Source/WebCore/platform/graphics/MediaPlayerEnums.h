@@ -91,6 +91,7 @@ enum class MediaPlayerMediaEngineIdentifier : uint8_t {
     GStreamer,
     GStreamerMSE,
     Haiku,
+    HaikuMSE,
     HolePunch,
     MediaFoundation,
     MockMSE,
@@ -193,6 +194,7 @@ enum class MediaPlatformType {
     Mock,
     AVFObjC,
     GStreamer,
+    Haiku,
     Remote
 };
 
