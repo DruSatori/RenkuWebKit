@@ -72,6 +72,10 @@ bool FontCustomPlatformData::supportsFormat(const String& format)
     return equalIgnoringASCIICase(format, ASCIILiteral::fromLiteralUnsafe("truetype"))
         || equalIgnoringASCIICase(format, ASCIILiteral::fromLiteralUnsafe("opentype"))
         || equalIgnoringASCIICase(format, ASCIILiteral::fromLiteralUnsafe("woff"))
+#if USE(WOFF2)
+        // CachedFont decodes WOFF2 to sfnt (WOFFFileFormat.cpp) before create().
+        || equalIgnoringASCIICase(format, ASCIILiteral::fromLiteralUnsafe("woff2"))
+#endif
     ;
 }
 
