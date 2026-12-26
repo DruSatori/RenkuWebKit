@@ -79,6 +79,8 @@ private:
 
     void didReceiveAuthenticationChallenge(WebKit::WebPageProxy&, WebKit::AuthenticationChallengeProxy&) override;
 
+    bool processDidTerminate(WebKit::WebPageProxy&, WebKit::ProcessTerminationReason) override;
+
     void notifyLoadError(WebKit::WebPageProxy&, const WTF::URL&, const WebCore::ResourceError&);
 
     void didReceiveServerTrustChallenge(WebKit::AuthenticationChallengeProxy&);

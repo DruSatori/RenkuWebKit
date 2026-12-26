@@ -40,6 +40,8 @@
 #include "DownloadClientHaiku.h"
 #include "DownloadProxy.h"
 #include "PageLoadState.h"
+#include "WebBackForwardList.h"
+#include "WebBackForwardListItem.h"
 #include "WebFramePolicyListenerProxy.h"
 #include "WebPageProxy.h"
 #include "WebView.h"
@@ -163,6 +165,44 @@ void NavigationClient::notifyLoadError(WebPageProxy& page, const WTF::URL& url, 
     documentError.AddString("url", failingURL);
     documentError.AddString("error", description);
     m_webView->_Notify(documentError);
+}
+
+// Tells the window; returns false so WebKit's own reload policy still applies
+// (see WEB_PROCESS_TERMINATED).
+bool NavigationClient::processDidTerminate(WebPageProxy& page, ProcessTerminationReason reason)
+{
+    int32 code = WEB_PROCESS_TERMINATED_OTHER;
+    switch (reason) {
+    case ProcessTerminationReason::Crash:
+    case ProcessTerminationReason::NonMainFrameWebContentProcessCrash:
+        code = WEB_PROCESS_CRASHED;
+        break;
+    case ProcessTerminationReason::ExceededMemoryLimit:
+        code = WEB_PROCESS_EXCEEDED_MEMORY_LIMIT;
+        break;
+    case ProcessTerminationReason::RequestedByClient:
+        code = WEB_PROCESS_TERMINATED_BY_CLIENT;
+        break;
+    default:
+        break;
+    }
+
+    // The page load state is already reset; the back/forward item is what
+    // reload() brings back. Without one (the first load crashed), report the
+    // URL that was requested.
+    BMessage message(WEB_PROCESS_TERMINATED);
+    message.AddInt32("reason", code);
+    if (RefPtr item = page.backForwardList().currentItem()) {
+        message.AddString("url", toBString(item->url()));
+        message.AddString("title", toBString(item->title()));
+        message.AddBool("reloadable", true);
+    } else {
+        BAutolock lock(m_webView->fStateLock);
+        message.AddString("url", m_webView->fRequestedURL);
+        message.AddBool("reloadable", false);
+    }
+    m_webView->_Notify(message);
+    return false;
 }
 
 void NavigationClient::decidePolicyForNavigationAction(WebPageProxy&, Ref<API::NavigationAction>&& action, Ref<WebFramePolicyListenerProxy>&& listener)

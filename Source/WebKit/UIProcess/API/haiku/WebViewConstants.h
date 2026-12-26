@@ -106,5 +106,23 @@ enum {
     // screen, or restores itself; BWebView::exitFullScreen() asks the page
     // to leave.
     ENTER_FULLSCREEN = 'wFSe',
-    EXIT_FULLSCREEN = 'wFSx'
+    EXIT_FULLSCREEN = 'wFSx',
+    // The page's WebProcess ended: int32 "reason" (WEB_PROCESS_* below),
+    // string "url" (what BWebView::Reload() reloads, or else the URL that was
+    // being loaded), string "title" (of that page, if known; the view's title
+    // is already reset) and bool "reloadable" (Reload() would reload "url";
+    // otherwise use LoadURL()). The view stays empty until the next load.
+    // Except for WEB_PROCESS_TERMINATED_BY_CLIENT, WebKit then reloads the
+    // page by itself once (WebPageProxy::tryReloadAfterProcessTermination);
+    // a second termination before the page finished loading and stayed
+    // up 30 seconds is not reloaded, so the window should offer a reload.
+    WEB_PROCESS_TERMINATED = 'wPTe'
+};
+
+// "reason" of WEB_PROCESS_TERMINATED.
+enum {
+    WEB_PROCESS_CRASHED = 0,
+    WEB_PROCESS_EXCEEDED_MEMORY_LIMIT = 1,
+    WEB_PROCESS_TERMINATED_BY_CLIENT = 2,
+    WEB_PROCESS_TERMINATED_OTHER = 3
 };
