@@ -264,9 +264,7 @@ void BWebPage::RemoveContentRuleList(const BString& identifier)
 {
 #if ENABLE(CONTENT_EXTENSIONS)
     ensureOnMainRunLoop([identifier] {
-        String name = String::fromUTF8(identifier.String());
-        sharedUserContentController().removeContentRuleList(name);
-        contentRuleListStore().removeContentRuleList(WTF::move(name), [](std::error_code) { });
+        sharedUserContentController().removeContentRuleList(String::fromUTF8(identifier.String()));
     });
 #else
     UNUSED_PARAM(identifier);

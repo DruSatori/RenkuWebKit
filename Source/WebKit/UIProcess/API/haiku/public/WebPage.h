@@ -106,7 +106,11 @@ public:
 	static	void				SetContentRuleList(const BString& identifier,
 									const BString& json,
 									const BMessenger& reply = BMessenger());
-	//! \brief Stops applying the list \a identifier and deletes it.
+	/*!
+	 * \brief Stops applying the list \a identifier. Its compiled list stays
+	 *        in the store, so SetContentRuleList() with an empty json
+	 *        applies it again without compiling.
+	 */
 	static	void				RemoveContentRuleList(const BString& identifier);
 	/*!
 	 * \brief Pages of these hosts (and their subdomains) load without any
