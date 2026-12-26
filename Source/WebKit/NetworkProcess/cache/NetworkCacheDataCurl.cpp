@@ -125,6 +125,21 @@ RefPtr<WebCore::SharedMemory> Data::tryCreateSharedMemory() const
 
     return WebCore::SharedMemory::map({ WTF::move(newHandle), size() }, WebCore::SharedMemory::Protection::ReadOnly);
 }
+#elif PLATFORM(HAIKU)
+// Content rule lists (APIContentRuleListStore) hand their compiled file to the
+// web processes as shared memory. adoptMap() drops the file handle, so the
+// mapping can't be shared as is: copy it into new shared memory.
+RefPtr<WebCore::SharedMemory> Data::tryCreateSharedMemory() const
+{
+    if (isNull())
+        return nullptr;
+
+    RefPtr memory = WebCore::SharedMemory::allocate(size());
+    if (!memory)
+        return nullptr;
+    memcpySpan(memory->mutableSpan(), span());
+    return memory;
+}
 #endif
 
 } // namespace NetworkCache
