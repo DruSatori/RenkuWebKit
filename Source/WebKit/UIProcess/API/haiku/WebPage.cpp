@@ -87,6 +87,10 @@ WebPreferences& BWebPage::sharedPreferences()
         Ref<WebPreferences> prefs = WebPreferences::create(String(), "WebKit2."_s, "WebKit2."_s);
         prefs->setDeveloperExtrasEnabled(true);
         prefs->setAcceleratedCompositingEnabled(false);
+        // Composited overflow scrolling forces compositing mode on regardless of the setting above
+        // (RenderLayerCompositor::layerGainedCompositedScrollableOverflow()), producing layers with no
+        // compositor behind them. It needs accelerated compositing, so turn it off with it.
+        prefs->setAsyncOverflowScrollingEnabled(false);
         // Include links in the tab focus chain not just form controls.
         prefs->setTabsToLinks(true);
         return prefs.leakRef();

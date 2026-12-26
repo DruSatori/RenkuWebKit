@@ -850,6 +850,11 @@ void CoordinatedPlatformLayer::updateBackingStore()
 {
     assertIsMainThread();
 
+    // A layer without a client (created with a null GraphicsLayerFactory, or after invalidateClient()) has no
+    // tile manager to paint into; updateIfNeeded() would dereference it through tileManager().
+    if (!m_client)
+        return;
+
     if (m_dirtyRegion.isEmpty() && !m_pendingTilesCreation && !m_needsTilesUpdate)
         return;
 
