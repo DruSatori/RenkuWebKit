@@ -50,6 +50,9 @@ class PageClientImpl: public PageClient
 #endif
 {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(PageClientImpl);
+#if ENABLE(FULLSCREEN_API)
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PageClientImpl);
+#endif
 public:
     PageClientImpl(WebViewBase&);
     WebViewBase* viewWidget();
