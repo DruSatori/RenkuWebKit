@@ -7,12 +7,17 @@
 // Host test of WebCore::MediaSourceDemuxerHaiku (Source/WebCore/platform/graphics/haiku), the FFmpeg-based MSE
 // byte stream parser of the Haiku port. See run.sh.
 //
-// DemuxerTest mp4|webm [--unknown-sizes] [--expect ID:FRAMES:SYNC]... [--reordered ID] FILE...
+// DemuxerTest mp4 --samples LIST [options] FILE...
+// DemuxerTest webm [--unknown-sizes] [options] FILE...
+// DemuxerTest mp4|webm --expect-error FILE...
+// Options: [--expect ID:FRAMES:SYNC]... [--reordered ID]
 //
 // The FILEs, concatenated, are one MSE byte stream (e.g. a DASH init segment and its media segments). Checks:
 // - reference: the same bytes demuxed the ordinary way (probed, seekable libavformat over the whole stream);
-//   for every track the parser reports the same frames in the same order with identical PTS, DTS and sync flag,
-//   and the same duration wherever the reference has one; every duration is > 0;
+//   for every track the parser reports the same frames in the same order with identical PTS, DTS and sync flag;
+// - MP4: every frame's duration and size, and the track's timescale, are those of LIST, the output of
+//   "mp4boxes.py samples" on the same files. FFmpeg's own durations are not used: 6.1 does not report them;
+// - WebM: the reference's duration wherever it has one, and every duration is > 0;
 // - the result is the same whether the stream is appended in one piece, in 1000-byte pieces, byte by byte for
 //   the first 5000 bytes then in 7777-byte pieces, or in 3-byte pieces;
 // - WebM: frames of a track are contiguous (PTS + duration = next PTS, give or take the 1 ms timecode rounding);
@@ -20,6 +25,7 @@
 //   PTS != DTS (B-frames);
 // - resetParserState() in the middle of a media segment, then appending again from that segment's start, gives
 //   the reference result; a media segment without an initialization segment and garbage data are parse errors.
+// --expect-error: only checks that parsing fails with a message, however the stream is split into appends.
 // --unknown-sizes (WebM): the Segment and Cluster sizes are rewritten to "unknown" (same length) before parsing.
 
 #include "config.h"
@@ -50,6 +56,7 @@ struct Frame {
     int64_t dts;
     int64_t duration;
     bool sync;
+    int64_t size { 0 };
 };
 
 struct Result {
@@ -86,7 +93,7 @@ public:
     {
         check(sample.packet && sample.packet->size > 0, "sample without data");
         m_result.timeBases[sample.trackID] = { sample.timeBase.numerator, sample.timeBase.denominator };
-        m_result.frames[sample.trackID].push_back({ sample.presentationTime, sample.decodeTime, sample.duration, sample.isSync });
+        m_result.frames[sample.trackID].push_back({ sample.presentationTime, sample.decodeTime, sample.duration, sample.isSync, sample.packet ? sample.packet->size : 0 });
     }
 
 private:
@@ -260,7 +267,7 @@ const char* kindName(MediaSourceDemuxerHaiku::Track::Kind kind)
 int main(int argc, char** argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s mp4|webm [--unknown-sizes] [--expect ID:FRAMES:SYNC]... [--reordered ID] FILE...\n", argv[0]);
+        fprintf(stderr, "usage: %s mp4|webm [--samples LIST] [--expect-error] [--unknown-sizes] [--expect ID:FRAMES:SYNC]... [--reordered ID] FILE...\n", argv[0]);
         return 2;
     }
     auto container = !strcmp(argv[1], "webm") ? MediaSourceDemuxerHaiku::Container::WebM : MediaSourceDemuxerHaiku::Container::Mp4;
@@ -272,10 +279,27 @@ int main(int argc, char** argv)
     };
     std::vector<Expectation> expectations;
     std::vector<uint64_t> reordered;
+    bool expectError = false;
+    struct BoxSample {
+        int64_t timescale;
+        int64_t duration;
+        int64_t size;
+    };
+    std::map<uint64_t, std::vector<BoxSample>> boxSamples;
     std::vector<uint8_t> stream;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--unknown-sizes"))
             unknownSizes = true;
+        else if (!strcmp(argv[i], "--expect-error"))
+            expectError = true;
+        else if (!strcmp(argv[i], "--samples") && i + 1 < argc) {
+            std::ifstream list(argv[++i]);
+            uint64_t track;
+            int64_t dts, pts;
+            BoxSample sample;
+            while (list >> track >> sample.timescale >> dts >> pts >> sample.duration >> sample.size)
+                boxSamples[track].push_back(sample);
+        }
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) {
             Expectation expectation { };
             if (sscanf(argv[++i], "%llu:%zu:%zu", reinterpret_cast<unsigned long long*>(&expectation.id), &expectation.frames, &expectation.sync) != 3)
@@ -293,6 +317,21 @@ int main(int argc, char** argv)
         }
     }
     printf("%s: %zu bytes\n", argv[1], stream.size());
+
+    if (expectError) {
+        for (size_t chunk : { stream.size(), size_t(1000), size_t(7) }) {
+            Result result = parse(container, stream, chunk, 0, chunk);
+            check(!result.ok && !result.error.empty(), "parsing in " + std::to_string(chunk) + "-byte pieces fails");
+            printf("  \"%s\"\n", result.error.c_str());
+        }
+        printf("%s\n", failures ? "FAILED" : "PASSED");
+        return failures ? 1 : 0;
+    }
+    bool isMP4 = container == MediaSourceDemuxerHaiku::Container::Mp4;
+    if (isMP4 && boxSamples.empty()) {
+        fprintf(stderr, "mp4 needs --samples LIST with at least one sample\n");
+        return 2;
+    }
 
     Result expected = reference(stream);
     // Track ID -> reference stream index: the k-th track of the initialization segment is stream k (the fixtures
@@ -346,12 +385,27 @@ int main(int argc, char** argv)
             check(frame.pts == other.pts, where + ": PTS " + std::to_string(frame.pts) + " vs " + std::to_string(other.pts));
             check(frame.dts == other.dts, where + ": DTS " + std::to_string(frame.dts) + " vs " + std::to_string(other.dts));
             check(frame.sync == other.sync, where + ": sync flag");
+            if (isMP4)
+                continue;
             check(frame.duration > 0, where + ": duration > 0");
             if (other.duration > 0)
                 check(frame.duration == other.duration, where + ": duration " + std::to_string(frame.duration) + " vs " + std::to_string(other.duration));
             // WebM timecodes are rounded to the timecode scale (1 ms here): allow one unit.
             if (container == MediaSourceDemuxerHaiku::Container::WebM && i + 1 < frames.size())
                 check(std::llabs(frame.pts + frame.duration - frames[i + 1].pts) <= 1, where + ": contiguous with the next frame");
+        }
+    }
+    if (isMP4) {
+        check(boxSamples.size() == whole.frames.size(), "the boxes and the parser have the same tracks");
+        for (auto& [id, samples] : boxSamples) {
+            auto& frames = whole.frames[id];
+            check(frames.size() == samples.size(), "track " + std::to_string(id) + ": " + std::to_string(frames.size()) + " frames, " + std::to_string(samples.size()) + " in the boxes");
+            check(whole.timeBases[id].num == 1 && whole.timeBases[id].den == samples.front().timescale, "track " + std::to_string(id) + ": time base is the media timescale");
+            for (size_t i = 0; i < std::min(frames.size(), samples.size()); i++) {
+                std::string where = "track " + std::to_string(id) + " frame " + std::to_string(i);
+                check(frames[i].duration == samples[i].duration, where + ": duration " + std::to_string(frames[i].duration) + ", in the boxes " + std::to_string(samples[i].duration));
+                check(frames[i].size == samples[i].size, where + ": size " + std::to_string(frames[i].size) + ", in the boxes " + std::to_string(samples[i].size));
+            }
         }
     }
     for (auto& expectation : expectations) {

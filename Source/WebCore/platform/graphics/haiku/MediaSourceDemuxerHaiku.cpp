@@ -242,6 +242,227 @@ std::optional<std::vector<uint64_t>> readWebMTrackNumbers(std::span<const uint8_
     return numbers;
 }
 
+/**
+ * @brief Takes the first box off @a remaining, a box sequence that is complete in memory.
+ * @return false if the box does not fit in it.
+ */
+bool takeBox(std::span<const uint8_t>& remaining, uint32_t& type, std::span<const uint8_t>& payload)
+{
+    if (remaining.size() < 8)
+        return false;
+    uint64_t size = readBigEndian32(remaining.data());
+    type = readBigEndian32(remaining.data() + 4);
+    size_t headerSize = 8;
+    if (size == 1) {
+        if (remaining.size() < 16)
+            return false;
+        size = readBigEndian64(remaining.data() + 8);
+        headerSize = 16;
+    }
+    if (size < headerSize || size > remaining.size())
+        return false;
+    payload = remaining.subspan(headerSize, size - headerSize);
+    remaining = remaining.subspan(size);
+    return true;
+}
+
+/** @brief Reads the big-endian 32-bit fields of a box one after the other; ok() is false once one was missing. */
+class FieldReader {
+public:
+    explicit FieldReader(std::span<const uint8_t> data)
+        : m_data(data)
+    {
+    }
+
+    uint32_t read()
+    {
+        if (m_data.size() < 4) {
+            m_ok = false;
+            return 0;
+        }
+        uint32_t value = readBigEndian32(m_data.data());
+        m_data = m_data.subspan(4);
+        return value;
+    }
+
+    bool ok() const { return m_ok; }
+    std::span<const uint8_t> rest() const { return m_data; }
+
+private:
+    std::span<const uint8_t> m_data;
+    bool m_ok { true };
+};
+
+/** @brief The samples of one "trun" box. Its entries stay in the box: nothing is allocated from sample_count. */
+struct TrackRun {
+    uint32_t trackID { 0 };
+    uint32_t count { 0 };
+    uint64_t position { 0 }; // Of the first sample's data, from the start of the "moof".
+    std::span<const uint8_t> entries; // count * entrySize bytes.
+    size_t entrySize { 0 };
+    bool hasDurations { false };
+    bool hasSizes { false };
+    uint32_t defaultDuration { 0 };
+    uint32_t defaultSize { 0 };
+
+    uint32_t duration(uint32_t index) const
+    {
+        return hasDurations ? readBigEndian32(entries.data() + index * entrySize) : defaultDuration;
+    }
+
+    uint32_t size(uint32_t index) const
+    {
+        return hasSizes ? readBigEndian32(entries.data() + index * entrySize + (hasDurations ? 4 : 0)) : defaultSize;
+    }
+};
+
+/**
+ * @brief Reads the "trun" boxes of @a unit, a "moof" box and its "mdat", in box order.
+ *
+ * libavformat gets the unit only after this has checked it: every sample must have data, inside the "mdat", and all
+ * of them together may not be larger than it, which bounds sample_count also where the box has no per-sample fields.
+ * @return an error message, or "" on success.
+ */
+std::string readTrackRuns(std::span<const uint8_t> unit, const std::vector<MediaSourceDemuxerHaiku::TrackDefaults>& trackDefaults, std::vector<TrackRun>& runs)
+{
+    auto remaining = unit;
+    uint32_t type;
+    std::span<const uint8_t> moof;
+    std::span<const uint8_t> mdat;
+    if (!takeBox(remaining, type, moof) || !takeBox(remaining, type, mdat))
+        return "malformed MP4 fragment";
+    const uint64_t dataStart = unit.size() - mdat.size();
+    uint64_t dataLeft = mdat.size();
+    uint64_t dataEnd = 0; // Of the last run read; where the next one starts if it does not say.
+
+    while (!moof.empty()) {
+        std::span<const uint8_t> traf;
+        if (!takeBox(moof, type, traf))
+            return "malformed box in an MP4 \"moof\"";
+        if (type != fourCC("traf"))
+            continue;
+
+        std::optional<TrackRun> defaults; // From the "tfhd".
+        uint64_t base = 0;
+        bool isFirstRun = true;
+        while (!traf.empty()) {
+            std::span<const uint8_t> payload;
+            if (!takeBox(traf, type, payload))
+                return "malformed box in an MP4 \"traf\"";
+            FieldReader fields(payload);
+            if (type == fourCC("tfhd")) {
+                if (defaults)
+                    return "MP4 \"traf\" with two \"tfhd\" boxes";
+                uint32_t flags = fields.read();
+                defaults.emplace();
+                defaults->trackID = fields.read();
+                if (flags & 0x1)
+                    return "MP4 fragment with absolute data offsets"; // The MSE byte stream format forbids them.
+                auto track = std::find_if(trackDefaults.begin(), trackDefaults.end(), [&](auto& entry) {
+                    return entry.trackID == defaults->trackID;
+                });
+                if (track == trackDefaults.end())
+                    return "MP4 fragment of a track without a \"trex\" box";
+                if (flags & 0x2)
+                    fields.read(); // sample_description_index
+                defaults->defaultDuration = flags & 0x8 ? fields.read() : track->duration;
+                defaults->defaultSize = flags & 0x10 ? fields.read() : track->size;
+                if (flags & 0x20)
+                    fields.read(); // default_sample_flags
+                if (!fields.ok())
+                    return "truncated MP4 \"tfhd\" box";
+                base = flags & 0x20000 ? 0 : dataEnd; // default-base-is-moof
+            } else if (type == fourCC("trun")) {
+                if (!defaults)
+                    return "MP4 \"trun\" box before its \"tfhd\"";
+                TrackRun run = *defaults;
+                uint32_t flags = fields.read();
+                run.count = fields.read();
+                int64_t position = static_cast<int64_t>(std::exchange(isFirstRun, false) ? base : dataEnd);
+                if (flags & 0x1)
+                    position = static_cast<int64_t>(base) + static_cast<int32_t>(fields.read());
+                if (flags & 0x4)
+                    fields.read(); // first_sample_flags
+                if (!fields.ok())
+                    return "truncated MP4 \"trun\" box";
+                run.hasDurations = flags & 0x100;
+                run.hasSizes = flags & 0x200;
+                for (uint32_t field : { 0x100, 0x200, 0x400, 0x800 })
+                    run.entrySize += flags & field ? 4 : 0;
+                run.entries = fields.rest();
+                if (run.entrySize && run.count > run.entries.size() / run.entrySize)
+                    return "MP4 \"trun\" box with more samples than it has entries";
+                if (!run.count)
+                    continue;
+
+                if (position < 0 || static_cast<uint64_t>(position) < dataStart)
+                    return "MP4 sample outside of the fragment's \"mdat\"";
+                run.position = static_cast<uint64_t>(position);
+                uint64_t runSize = 0; // Below 2^64: at most 2^32 samples of less than 2^32 bytes.
+                if (run.hasSizes) {
+                    for (uint32_t i = 0; i < run.count; i++) {
+                        if (!run.size(i))
+                            return "MP4 sample without data";
+                        runSize += run.size(i);
+                    }
+                } else if (run.defaultSize)
+                    runSize = uint64_t(run.count) * run.defaultSize;
+                else
+                    return "MP4 sample without data";
+                if (run.position > unit.size() || runSize > unit.size() - run.position)
+                    return "MP4 sample outside of the fragment's \"mdat\"";
+                if (runSize > dataLeft)
+                    return "MP4 fragment with more sample data than its \"mdat\"";
+                dataLeft -= runSize;
+                dataEnd = run.position + runSize;
+                runs.push_back(run);
+            }
+        }
+    }
+    return { };
+}
+
+/** @brief Walks over the samples of one track in the runs of a fragment, in decode order. */
+class TrackRunCursor {
+public:
+    TrackRunCursor(uint64_t trackID, const std::vector<TrackRun>& runs)
+        : m_trackID(trackID)
+        , m_runs(runs)
+    {
+        skipOtherTracks();
+    }
+
+    uint64_t trackID() const { return m_trackID; }
+    bool atEnd() const { return m_run == m_runs.size(); }
+    uint64_t position() const { return m_runs[m_run].position + m_offset; }
+    uint32_t size() const { return m_runs[m_run].size(m_index); }
+    uint32_t duration() const { return m_runs[m_run].duration(m_index); }
+
+    void advance()
+    {
+        m_offset += size();
+        if (++m_index < m_runs[m_run].count)
+            return;
+        m_index = 0;
+        m_offset = 0;
+        m_run++;
+        skipOtherTracks();
+    }
+
+private:
+    void skipOtherTracks()
+    {
+        while (!atEnd() && m_runs[m_run].trackID != m_trackID)
+            m_run++;
+    }
+
+    uint64_t m_trackID;
+    const std::vector<TrackRun>& m_runs;
+    size_t m_run { 0 };
+    uint32_t m_index { 0 };
+    uint64_t m_offset { 0 };
+};
+
 } // namespace
 
 void MediaSourceDemuxerHaiku::PacketDeleter::operator()(AVPacket* packet) const
@@ -534,6 +755,43 @@ bool MediaSourceDemuxerHaiku::parseWebM(Client& client)
     return ok;
 }
 
+bool MediaSourceDemuxerHaiku::readTrackDefaults(std::span<const uint8_t> initializationSegment, std::vector<TrackDefaults>& trackDefaults)
+{
+    uint32_t type;
+    while (!initializationSegment.empty()) {
+        std::span<const uint8_t> moov;
+        if (!takeBox(initializationSegment, type, moov))
+            return false;
+        if (type != fourCC("moov"))
+            continue;
+        while (!moov.empty()) {
+            std::span<const uint8_t> mvex;
+            if (!takeBox(moov, type, mvex))
+                return false;
+            if (type != fourCC("mvex"))
+                continue;
+            while (!mvex.empty()) {
+                std::span<const uint8_t> trex;
+                if (!takeBox(mvex, type, trex))
+                    return false;
+                if (type != fourCC("trex"))
+                    continue;
+                FieldReader fields(trex);
+                fields.read(); // version, flags
+                TrackDefaults defaults;
+                defaults.trackID = fields.read();
+                fields.read(); // default_sample_description_index
+                defaults.duration = fields.read();
+                defaults.size = fields.read();
+                if (!fields.ok())
+                    return false;
+                trackDefaults.push_back(defaults);
+            }
+        }
+    }
+    return true;
+}
+
 bool MediaSourceDemuxerHaiku::demuxInitializationSegment(Client& client)
 {
     std::vector<uint8_t> initializationSegment = std::exchange(m_pendingInitializationSegment, { });
@@ -545,6 +803,10 @@ bool MediaSourceDemuxerHaiku::demuxInitializationSegment(Client& client)
     DemuxSession session(m_container, initializationSegment, after);
     if (int error = session.open(); error < 0)
         return fail("cannot read the initialization segment: " + errorString(error));
+
+    std::vector<TrackDefaults> trackDefaults;
+    if (m_container == Container::Mp4 && !readTrackDefaults(initializationSegment, trackDefaults))
+        return fail("malformed MP4 \"moov\" box");
 
     AVFormatContext* format = session.format();
     if (m_container == Container::WebM && m_webmTrackNumbers.size() != format->nb_streams)
@@ -583,12 +845,22 @@ bool MediaSourceDemuxerHaiku::demuxInitializationSegment(Client& client)
     m_initializationSegment = WTF::move(initializationSegment);
     m_tracks = segment.tracks;
     m_streamTrackIDs = WTF::move(streamTrackIDs);
+    m_trackDefaults = WTF::move(trackDefaults);
     client.demuxerDidParseInitializationSegment(WTF::move(segment));
     return true;
 }
 
 bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool endsCluster, Client& client)
 {
+    std::vector<TrackRun> runs;
+    std::vector<TrackRunCursor> cursors;
+    if (m_container == Container::Mp4) {
+        if (auto message = readTrackRuns(unit, m_trackDefaults, runs); !message.empty())
+            return fail(WTF::move(message));
+        for (auto& track : m_tracks)
+            cursors.emplace_back(track.id, runs);
+    }
+
     DemuxSession session(m_container, m_initializationSegment, unit);
     if (int error = session.open(); error < 0)
         return fail("cannot read the initialization segment for a media segment: " + errorString(error));
@@ -619,6 +891,18 @@ bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool
         held.sample.decodeTime = packet->dts != AV_NOPTS_VALUE ? packet->dts : held.sample.presentationTime;
         held.sample.duration = std::max<int64_t>(packet->duration, 0);
         held.sample.isSync = packet->flags & AV_PKT_FLAG_KEY;
+        if (m_container == Container::Mp4) {
+            // libavformat reads a track's samples in box order too, so this packet must be the cursor's sample.
+            auto cursor = std::find_if(cursors.begin(), cursors.end(), [&](auto& entry) {
+                return entry.trackID() == trackID;
+            });
+            if (cursor->atEnd() || packet->size < 0 || static_cast<uint32_t>(packet->size) != cursor->size()
+                || packet->pos < 0 || static_cast<uint64_t>(packet->pos) != m_initializationSegment.size() + cursor->position())
+                return fail("MP4 coded frame that does not match the fragment's sample table");
+            held.sample.duration = cursor->duration();
+            packet->duration = held.sample.duration;
+            cursor->advance();
+        }
         // Fallback for the last frame of a track in a Cluster when no duration was seen yet: the frame rate
         // (from the WebM DefaultDuration) or the codec's frame size.
         if (stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0)
@@ -628,6 +912,8 @@ bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool
         held.sample.packet = WTF::move(packet);
         m_heldSamples.push_back(WTF::move(held));
     }
+    if (std::any_of(cursors.begin(), cursors.end(), [](auto& cursor) { return !cursor.atEnd(); }))
+        return fail("MP4 fragment with fewer coded frames than its sample table");
     return deliverSamples(endsCluster, client);
 }
 
@@ -640,7 +926,8 @@ bool MediaSourceDemuxerHaiku::deliverSamples(bool endsCluster, Client& client)
         auto maximum = std::find_if(m_maximumDurations.begin(), m_maximumDurations.end(), [&](auto& entry) {
             return entry.first == sample.trackID;
         });
-        if (!sample.duration) {
+        // An MP4 sample's duration is what the file says, also when it is 0.
+        if (!sample.duration && m_container == Container::WebM) {
             auto next = std::find_if(held.begin() + i + 1, held.end(), [&](auto& other) {
                 return other.sample.trackID == sample.trackID;
             });

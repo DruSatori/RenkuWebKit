@@ -35,6 +35,11 @@ namespace WebCore {
  * Each unit is demuxed by a fresh AVFormatContext, so no libavformat state survives between appends; the
  * initialization segment is re-read each time (it is small). Timestamps are those of the container (MP4 "tfdt" +
  * "trun", WebM Cluster + Block timecodes) as libavformat reports them, including its handling of MP4 edit lists.
+ * MP4 durations are read from the fragment's own boxes ("trun", else "tfhd", else "trex", in the track's media
+ * timescale, which is also libavformat's time base): FFmpeg 6.1 reports none, or a guess from the frame rate. Each
+ * libavformat packet must have the data position and size of the next sample of its track in the boxes, and every
+ * sample must get a packet; anything else is a parse error. A duration of 0 is passed on as it is. The boxes are
+ * checked before libavformat sees the fragment.
  * A WebM block without a duration is held back until the next block of its track arrives and gets the distance to
  * it; the last such block of a Cluster gets the largest duration seen on its track, else the track's frame rate
  * (as Chromium's WebM parser does). So the frames reported do not depend on how the stream was split into appends.
@@ -84,6 +89,13 @@ public:
         PacketPtr packet; /**< The coded frame, ready for libavcodec (milestone 2). */
     };
 
+    /** @brief Defaults for a track's samples in MP4 fragments, from its "trex" box. */
+    struct TrackDefaults {
+        uint32_t trackID { 0 };
+        uint32_t duration { 0 };
+        uint32_t size { 0 };
+    };
+
     class Client {
     public:
         virtual ~Client() = default;
@@ -117,6 +129,8 @@ private:
     bool parseMP4(Client&);
     bool parseWebM(Client&);
     bool demuxInitializationSegment(Client&);
+    /** @brief Reads the "trex" boxes of an MP4 initialization segment; false if a box is malformed. */
+    static bool readTrackDefaults(std::span<const uint8_t> initializationSegment, std::vector<TrackDefaults>&);
     /** @brief Demuxes [initialization segment, @a unit] and delivers its frames; @a endsCluster: no WebM block
      * of the current Cluster follows (always true for MP4). */
     bool demuxMediaUnit(std::span<const uint8_t> unit, bool endsCluster, Client&);
@@ -129,6 +143,7 @@ private:
     std::vector<uint8_t> m_initializationSegment; /**< Last complete one; prefix of every demuxed unit. */
     std::vector<Track> m_tracks; /**< Tracks of m_initializationSegment. */
     std::vector<uint64_t> m_streamTrackIDs; /**< Track ID of each libavformat stream of m_initializationSegment. */
+    std::vector<TrackDefaults> m_trackDefaults; /**< MP4 only. */
     std::vector<uint64_t> m_webmTrackNumbers; /**< TrackNumbers of the last WebM Tracks element, in stream order. */
     std::vector<std::pair<uint64_t, int64_t>> m_maximumDurations; /**< Per track, for WebM blocks without one. */
 
