@@ -50,7 +50,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
+#include <wtf/Condition.h>
 #include <wtf/Function.h>
+#include <wtf/Lock.h>
 #include <wtf/MainThread.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
@@ -120,6 +122,41 @@ static constexpr bigtime_t stallRetryInterval = 1000000;
 // spent paused (no attempts) does not count against it.
 static constexpr bigtime_t stallTimeout = 30000000;
 static constexpr int stallMinFailures = 3;
+// How long a new BSoundPlayer waits for those of aborted pipelines to be deleted (see waitForSoundPlayerTeardowns()).
+static constexpr Seconds soundPlayerTeardownWait = 2_s;
+
+// BSoundPlayers of aborted pipelines (in this process) that their teardown has not deleted yet.
+static Lock soundPlayerTeardownLock;
+static Condition soundPlayerTeardownDone;
+static int pendingSoundPlayerTeardowns WTF_GUARDED_BY_LOCK(soundPlayerTeardownLock) = 0;
+
+/**
+ * @brief Waits up to soundPlayerTeardownWait until no BSoundPlayer of an aborted pipeline is left. Never the main thread.
+ *
+ * An old player stays connected to the system mixer until its teardown has deleted it, which can take as long as its
+ * callback is stuck in a read (18 s seen, ADDON-SERVER-CRASH.md §2). Connecting a new player meanwhile is the overlap
+ * seen before media_addon_server's `BTimeSource::GetTime: fBuf == NULL` crash, so a new player waits a little for it;
+ * not longer, as audio should not stay out for as long as an old player is stuck. Mitigation, not a proven fix.
+ */
+static void waitForSoundPlayerTeardowns(const void* pipeline)
+{
+    ASSERT(!isMainThread());
+    bigtime_t start = system_time();
+    int pending;
+    bool done;
+    {
+        Locker locker { soundPlayerTeardownLock };
+        pending = pendingSoundPlayerTeardowns;
+        if (!pending)
+            return;
+        done = soundPlayerTeardownDone.waitFor(soundPlayerTeardownLock, soundPlayerTeardownWait, [] {
+            assertIsHeld(soundPlayerTeardownLock);
+            return !pendingSoundPlayerTeardowns;
+        });
+    }
+    mediaLog(pipeline, "sound player: waited %.3f s for %d earlier sound player(s) to be deleted%s", (system_time() - start) / 1000000.0,
+        pending, done ? "" : ", timed out, going ahead");
+}
 
 template<typename T>
 static void scaleSamples(void* buffer, size_t size, float gain, float bias = 0)
@@ -169,7 +206,9 @@ static void applyGain(void* buffer, size_t size, uint32 format, float gain)
  * which stays valid because the teardown thread keeps its reference until the BSoundPlayer has been deleted.
  *
  * Ownership of the pointers: the loader creates them and publishes them under both locks; after that only the
- * teardown thread changes them, once the loader has finished. mediaLock covers audioTrack reads and seeks;
+ * teardown thread changes them, once the loader has finished. The exception is an audio track whose sound player
+ * failed at load: the "media audio" worker may publish it and its new sound player later (retryAudio()), and the
+ * teardown joins that worker too. mediaLock covers audioTrack reads and seeks;
  * videoLock covers videoTrack and the contents of frameBuffer; controlLock covers soundPlayer and the paused
  * handshake with it (Start()/Stop(false) only, which do not wait for playCallback()). seekLock covers the seek
  * request handed from the main thread to the "media seek" worker.
@@ -191,11 +230,13 @@ public:
     static status_t videoThread(void* cookie);
     static status_t teardownThread(void* cookie);
     static status_t seekThread(void* cookie);
+    static status_t audioRetryThread(void* cookie);
     static void playCallback(void*, void*, size_t, const media_raw_audio_format&);
 
     void setPaused(bool);
     void requestSeek(bigtime_t time, uint64_t id);
     void shutDown();
+    void countAbortedSoundPlayer();
     bool isStalled() const { return audioStall.since || videoStall.since; }
 
     /**
@@ -234,6 +275,12 @@ public:
     BMediaTrack* audioTrack { nullptr };
     BMediaTrack* videoTrack { nullptr };
     BSoundPlayer* soundPlayer { nullptr };
+    bool soundPlayerCounted { false }; // controlLock; counted in pendingSoundPlayerTeardowns (see countAbortedSoundPlayer())
+    // An audio track whose BSoundPlayer failed at load; controlLock. Not audioTrack (so the video plays on the system
+    // clock) until "media audio" has created a player for it, once, on the first play() (see retryAudio()).
+    BMediaTrack* pendingAudioTrack { nullptr };
+    media_raw_audio_format pendingAudioFormat { };
+    thread_id audioRetryThreadID { -1 }; // controlLock; the "media audio" worker, -1 if none was started
     BBitmap* frameBuffer { nullptr };
 
     std::atomic<bool> abort { false };
@@ -252,6 +299,8 @@ private:
     MediaPlayer::NetworkState identifyTracks();
     bool seek(bigtime_t& time);
     bool readAudio(void* buffer, size_t, const media_raw_audio_format&);
+    void startAudioRetry();
+    void retryAudio();
     void decodeVideo();
     status_t readVideoFrame();
     bool handleReadError(BMediaTrack&, TrackStall&, status_t);
@@ -507,6 +556,10 @@ void MediaPlayerPrivate::cancelLoad()
     if (auto promise = std::exchange(m_seekPromise, std::nullopt))
         promise->reject(PlatformMediaError::Cancelled);
     pipeline->abort = true;
+    {
+        BAutolock locker(pipeline->controlLock);
+        pipeline->countAbortedSoundPlayer();
+    }
 
     // Do not wait here: the loader can be stuck opening a URL for tens of seconds, and stopping the sound player
     // waits for a callback that may be stuck in a network read. The teardown thread takes over our reference.
@@ -527,6 +580,21 @@ status_t MediaPlayerPrivate::Pipeline::teardownThread(void* cookie)
     return B_OK;
 }
 
+/**
+ * @brief Counts this aborted pipeline's sound player as waiting for deletion, once. controlLock must be held.
+ *
+ * Called after abort is set (cancelLoad()) and after a sound player is published (loader, "media audio"): whichever
+ * comes second sees both, so a player published after the abort is counted too. shutDown() uncounts it once deleted.
+ */
+void MediaPlayerPrivate::Pipeline::countAbortedSoundPlayer()
+{
+    if (!abort || !soundPlayer || soundPlayerCounted)
+        return;
+    soundPlayerCounted = true;
+    Locker locker { soundPlayerTeardownLock };
+    pendingSoundPlayerTeardowns++;
+}
+
 /** @brief Stops all threads of an aborted pipeline and frees its Media Kit objects. Not on the main thread. */
 void MediaPlayerPrivate::Pipeline::shutDown()
 {
@@ -534,20 +602,35 @@ void MediaPlayerPrivate::Pipeline::shutDown()
     status_t status;
     bigtime_t start = system_time();
 
-    // After this, nothing else publishes a sound player or a video thread.
+    // After this, nothing else publishes a sound player or a video thread. The loader has started "media audio" (only
+    // it or setPaused() does), or it never will: setPaused() starts none after abort.
     if (loaderThread >= 0)
         wait_for_thread(loaderThread, &status);
+    thread_id audioRetry;
+    {
+        BAutolock locker(controlLock);
+        audioRetry = audioRetryThreadID;
+    }
+    if (audioRetry >= 0)
+        wait_for_thread(audioRetry, &status);
     bigtime_t loaderJoined = system_time();
 
     // Without any lock held: deleting the sound player waits for its node thread, which may be in playCallback().
     BSoundPlayer* sound;
+    bool counted;
     {
         BAutolock locker(controlLock);
         sound = std::exchange(soundPlayer, nullptr);
+        counted = std::exchange(soundPlayerCounted, false);
     }
     if (sound) {
         sound->Stop();
         delete sound;
+    }
+    if (counted) {
+        Locker locker { soundPlayerTeardownLock };
+        pendingSoundPlayerTeardowns--;
+        soundPlayerTeardownDone.notifyAll();
     }
     bigtime_t soundDeleted = system_time();
 
@@ -806,7 +889,84 @@ void MediaPlayerPrivate::Pipeline::setPaused(bool pause)
             soundPlayer->Stop(false);
         else
             soundPlayer->Start();
+    } else if (!pause)
+        startAudioRetry();
+}
+
+/**
+ * @brief Starts "media audio" for a pending audio track, once per pipeline. controlLock must be held; not when paused.
+ *
+ * Called by play() and, for an autoplaying element, by the loader when it publishes the tracks.
+ */
+void MediaPlayerPrivate::Pipeline::startAudioRetry()
+{
+    if (!pendingAudioTrack || audioRetryThreadID >= 0 || abort)
+        return;
+    ref(); // the worker's, adopted by audioRetryThread()
+    thread_id thread = spawn_thread(audioRetryThread, "media audio", B_NORMAL_PRIORITY, this);
+    if (thread < 0) {
+        deref();
+        return;
     }
+    audioRetryThreadID = thread;
+    resume_thread(thread);
+}
+
+status_t MediaPlayerPrivate::Pipeline::audioRetryThread(void* cookie)
+{
+    Ref pipeline = adoptRef(*static_cast<Pipeline*>(cookie));
+    pipeline->retryAudio();
+    return B_OK;
+}
+
+/**
+ * @brief Creates the sound player again for the audio track whose player failed at load. "media audio" thread.
+ *
+ * One attempt: creating a player can wait out a 15 s Media Kit timeout when media_server is down. On success the
+ * audio track is sought to the current position and published, and the clock passes from the video's system clock to
+ * the audio; on failure the video plays on, on the system clock.
+ */
+void MediaPlayerPrivate::Pipeline::retryAudio()
+{
+    BMediaTrack* track;
+    media_raw_audio_format format;
+    {
+        BAutolock locker(controlLock);
+        track = std::exchange(pendingAudioTrack, nullptr);
+        format = pendingAudioFormat;
+    }
+    if (!track || abort)
+        return;
+
+    waitForSoundPlayerTeardowns(this);
+    BSoundPlayer* sound = new BSoundPlayer(&format, "HTML5 Audio", playCallback, NULL, this);
+    if (status_t status = sound->InitCheck(); status != B_OK || abort) {
+        if (status != B_OK)
+            mediaLog(this, "audio: retry: no sound player (%s), audio left out", strerror(status));
+        delete sound;
+        return;
+    }
+
+    {
+        BAutolock locker(mediaLock);
+        BAutolock videoLocker(videoLock);
+        bigtime_t time = (bigtime_t)(currentTime * 1000000);
+        track->SeekToTime(&time);
+        mediaLog(this, "audio: retry: sound player created, audio joins at %.3f s", time / 1000000.0);
+        audioTrack = track;
+        audioEnded = false;
+    }
+    {
+        BAutolock locker(controlLock);
+        soundPlayer = sound;
+        countAbortedSoundPlayer();
+        if (!paused && !abort)
+            sound->Start();
+    }
+    callOnOwner([](MediaPlayerPrivate& player, Pipeline&) {
+        player.m_hasAudio = true;
+        player.m_player.characteristicChanged();
+    });
 }
 
 void MediaPlayerPrivate::play()
@@ -1130,10 +1290,12 @@ MediaPlayer::NetworkState MediaPlayerPrivate::Pipeline::identifyTracks()
     MediaPlayer::NetworkState result = MediaPlayer::NetworkState::Loaded;
     BMediaTrack* audio = nullptr;
     BMediaTrack* video = nullptr;
+    BMediaTrack* pendingAudio = nullptr;
+    media_raw_audio_format pendingFormat { };
     BSoundPlayer* sound = nullptr;
     BBitmap* bitmap = nullptr;
 
-    for (int i = file->CountTracks() - 1; i >= 0 && !(audio && video); i--) {
+    for (int i = file->CountTracks() - 1; i >= 0 && !((audio || pendingAudio) && video); i--) {
         BMediaTrack* track = file->TrackAt(i);
         if (!track)
             continue;
@@ -1173,20 +1335,32 @@ MediaPlayer::NetworkState MediaPlayerPrivate::Pipeline::identifyTracks()
             }
             video = track;
         } else if (format.IsAudio()) {
-            if (audio)
+            if (audio || pendingAudio)
                 continue;
 
+            waitForSoundPlayerTeardowns(this);
+            if (abort)
+                break;
             sound = new BSoundPlayer(&format.u.raw_audio, "HTML5 Audio", playCallback, NULL, this);
             if (status_t soundStatus = sound->InitCheck(); soundStatus != B_OK) {
-                mediaLog(this, "track %d: no sound player (%s), audio left out", i, strerror(soundStatus));
-                // No usable audio output (e.g. media_server is down): leave the audio out, so the video plays
-                // against the system clock instead of waiting for an audio clock that never runs.
+                mediaLog(this, "track %d: no sound player (%s), retrying on play", i, strerror(soundStatus));
+                // No usable audio output (e.g. media_server is down or was restarted): keep the track aside, so the
+                // video plays against the system clock instead of waiting for an audio clock that never runs, and
+                // try once more on play() (retryAudio()).
                 delete sound;
                 sound = nullptr;
+                pendingAudio = track;
+                pendingFormat = format.u.raw_audio;
                 continue;
             }
             audio = track;
         }
+    }
+
+    // Without video there is nothing to play while the audio output is retried: fail as before.
+    if (pendingAudio && !video) {
+        mediaLog(this, "no video track, audio left out");
+        pendingAudio = nullptr;
     }
 
     if (result == MediaPlayer::NetworkState::Loaded && !audio && !video)
@@ -1194,11 +1368,14 @@ MediaPlayer::NetworkState MediaPlayerPrivate::Pipeline::identifyTracks()
 
     // Cached: BMediaTrack::Duration() takes the stream's reader lock, which a read waiting for network data holds.
     bool loaded = result == MediaPlayer::NetworkState::Loaded;
-    bigtime_t audioDuration = audio && loaded ? audio->Duration() : -1;
+    if (!loaded)
+        pendingAudio = nullptr;
+    BMediaTrack* audioForDuration = audio ? audio : pendingAudio;
+    bigtime_t audioDuration = audioForDuration && loaded ? audioForDuration->Duration() : -1;
     bigtime_t videoDuration = video && loaded ? video->Duration() : -1;
     // The element's duration is the clock's: the audio's if there is audio.
     bigtime_t trackDuration = audio ? audioDuration : videoDuration;
-    mediaLog(this, "tracks: audio %s (%.3f s), video %s (%.3f s), %s", audio ? "yes" : "no", audioDuration / 1000000.0,
+    mediaLog(this, "tracks: audio %s (%.3f s), video %s (%.3f s), %s", audio ? "yes" : pendingAudio ? "pending" : "no", audioDuration / 1000000.0,
         video ? "yes" : "no", videoDuration / 1000000.0, loaded ? "loaded" : "decode error");
 
     // Published even on failure, so that the teardown frees them.
@@ -1216,8 +1393,15 @@ MediaPlayer::NetworkState MediaPlayerPrivate::Pipeline::identifyTracks()
         // Under controlLock, so that this and setPaused() see each other's change.
         BAutolock locker(controlLock);
         soundPlayer = sound;
-        if (sound && result == MediaPlayer::NetworkState::Loaded && !paused && !abort)
-            sound->Start();
+        countAbortedSoundPlayer();
+        pendingAudioTrack = pendingAudio;
+        pendingAudioFormat = pendingFormat;
+        if (result == MediaPlayer::NetworkState::Loaded && !paused && !abort) {
+            if (sound)
+                sound->Start();
+            else
+                startAudioRetry(); // autoplay: play() came before the tracks were known
+        }
     }
 
     if (video && result == MediaPlayer::NetworkState::Loaded && !abort) {
