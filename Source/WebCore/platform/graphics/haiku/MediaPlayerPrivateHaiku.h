@@ -51,7 +51,9 @@ class MediaPlayerFactoryHaiku;
  * - the BSoundPlayer node thread: Pipeline::playCallback, which decodes audio and owns the clock with audio;
  * - "media seek": started by seekToTarget() when none runs; performs the latest requested seek, settles its promise
  *   through seekCompleted() and exits when no request is left;
- * - "media teardown": started by cancelLoad(), joins the other threads and frees the Media Kit objects.
+ * - "media audio": started on the first play() when the BSoundPlayer failed at load; tries once more to create one;
+ * - "media teardown": started by cancelLoad(), joins the other threads and frees the Media Kit objects. Process-wide,
+ *   a new BSoundPlayer waits up to 2 s for those of aborted pipelines to be deleted, so that they rarely overlap.
  *
  * cancelLoad() (also run by load() and the destructor) only sets the pipeline's abort flag and hands its reference to
  * "media teardown", so the main thread never waits for a thread, a network read or the BSoundPlayer to stop. The media
