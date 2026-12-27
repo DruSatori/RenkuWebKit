@@ -64,6 +64,8 @@
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/URL.h>
 #include <wtf/Vector.h>
+#include <wtf/WallTime.h>
+#include <wtf/WorkQueue.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/threads/BinarySemaphore.h>
@@ -71,6 +73,8 @@
 #include <Message.h>
 #include <Looper.h>
 
+#include <algorithm>
+#include <array>
 #include <stdio.h>
 
 using namespace WebKit;
@@ -209,6 +213,31 @@ void BWebPage::SetDownloadListener(const BMessenger& listener)
 }
 
 #if ENABLE(CONTENT_EXTENSIONS)
+// A list is compiled to a temporary file in the store, "ContentRuleList-" and
+// six random characters, which stays there when the application ends first.
+// Until the compiler is done, its header is all 0xFF (see compiledToFile() in
+// APIContentRuleListStore.cpp), which no finished list has. Another running
+// application can be writing one, so only those untouched for a day go: a
+// compile takes minutes.
+static void deleteAbandonedContentRuleLists(const String& storePath)
+{
+    WorkQueue::create("ContentRuleList cleanup"_s)->dispatch([storePath = storePath.isolatedCopy()] {
+        for (auto& name : FileSystem::listDirectory(storePath)) {
+            if (!name.startsWith("ContentRuleList-"_s))
+                continue;
+            String path = FileSystem::pathByAppendingComponent(storePath, name);
+            auto modified = FileSystem::fileModificationTime(path);
+            if (!modified || WallTime::now() - *modified < 24_h)
+                continue;
+            std::array<uint8_t, sizeof(uint32_t)> version { };
+            auto file = FileSystem::openFile(path, FileSystem::FileOpenMode::Read);
+            if (file.read(version) == version.size()
+                && std::ranges::all_of(version, [](uint8_t byte) { return byte == 0xFF; }))
+                FileSystem::deleteFile(path);
+        }
+    });
+}
+
 // Compiled lists go next to the cookies and caches, under the persistent
 // storage path, so an application keeps its own.
 static API::ContentRuleListStore& contentRuleListStore()
@@ -221,6 +250,7 @@ static API::ContentRuleListStore& contentRuleListStore()
         else {
             String path = makeString(base, "/ContentRuleLists"_s);
             FileSystem::makeAllDirectories(path);
+            deleteAbandonedContentRuleLists(path);
             sStore.get() = API::ContentRuleListStore::storeWithPath(path);
         }
     }
