@@ -6,11 +6,15 @@ SPDX-License-Identifier: MIT
 MSE milestone 1 manual test (Haiku port): appends fMP4 / WebM segments to SourceBuffers and prints the events,
 buffered ranges and duration. No playback (milestone 2); the "play()" button shows the expected decode error.
 
-Setup: run demuxer-test/make-fixtures.sh fixtures (next to this file, with a desktop ffmpeg), copy this directory
-to the test machine and serve it over HTTP (fetch() does not work from file:), e.g.
+Setup: run demuxer-test/make-fixtures.sh fixtures and make-expected.py fixtures (next to this file, with a desktop
+ffmpeg; the second writes the expected values), copy this directory to the test machine and serve it over HTTP
+(fetch() does not work from file:), e.g.
     python3 -m http.server 8000
 then start Kite with WEBKIT_MSE=1 in its environment (the MSE engine is off without it) and open
 http://localhost:8000/mse-append.html
+
+Unattended: ?auto=on runs every case and ?auto=off (for a browser without WEBKIT_MSE=1) checks that no type is
+supported. Every log line is then also POSTed to log on the same server; the last one starts with SUMMARY.
 -->
 <html>
 <head>
@@ -42,8 +46,8 @@ td, th { border: 1px solid #ccc; padding: 2px 6px; font: 12px monospace; }
 <script>
 "use strict";
 
-// name: [ [type, [files...]], ... ] one entry per SourceBuffer; checks: expected end of the buffered range per
-// SourceBuffer (seconds, +-0.1) and of the MediaSource after endOfStream().
+// name: [ [type, [files...]], ... ] one entry per SourceBuffer. The expected values for each name are in
+// fixtures/expected.json, computed from the fixtures by make-expected.py.
 const fixtures = {
     "fMP4 H.264 + AAC (one file, one SourceBuffer)": {
         buffers: [["video/mp4; codecs=\"avc1.64000d, mp4a.40.2\"", ["avc-aac.mp4"]]],
@@ -69,7 +73,7 @@ const fixtures = {
             ["audio/webm; codecs=\"opus\"", ["dash-webm/init-1.webm", "dash-webm/seg-1-001.webm", "dash-webm/seg-1-002.webm", "dash-webm/seg-1-003.webm", "dash-webm/seg-1-004.webm", "dash-webm/seg-1-005.webm"]],
         ],
     },
-    "fMP4 AV1 (only if the FFmpeg build has dav1d)": {
+    "fMP4 AV1": {
         buffers: [["video/mp4; codecs=\"av01.0.00M.08\"", ["av1.mp4"]]],
     },
 };
@@ -83,8 +87,8 @@ const typeChecks = [
     ["video/webm; codecs=\"vp09.00.10.08\"", true],
     ["video/webm; codecs=\"vp8, vorbis\"", true],
     ["audio/webm; codecs=\"opus\"", true],
-    ["video/mp4; codecs=\"av01.0.05M.08\"", "dav1d"],
-    ["video/webm; codecs=\"av01.0.05M.08\"", "dav1d"],
+    ["video/mp4; codecs=\"av01.0.05M.08\"", true],
+    ["video/webm; codecs=\"av01.0.05M.08\"", true],
     ["video/mp4; codecs=\"vp09.00.10.08\"", false],
     ["video/webm; codecs=\"avc1.42E01E\"", false],
     ["video/mp4; codecs=\"hev1.1.6.L93.B0\"", false],
@@ -94,9 +98,15 @@ const typeChecks = [
 
 const logElement = document.getElementById("log");
 const video = document.getElementById("video");
+const auto = new URLSearchParams(location.search).get("auto");
+const tolerance = 0.03; // seconds; one AAC, Opus or Vorbis frame is at most 0.0214
 let failures = 0;
+let checks = 0;
+let posted = Promise.resolve();
 
 function log(message, cls) {
+    if (auto)
+        posted = posted.then(() => fetch("log", { method: "POST", body: message })).catch(() => {});
     const line = document.createElement("div");
     line.textContent = `${(performance.now() / 1000).toFixed(3)} ${message}`;
     if (cls)
@@ -106,6 +116,7 @@ function log(message, cls) {
 }
 
 function check(condition, message) {
+    checks++;
     if (!condition)
         failures++;
     log(`${condition ? "PASS" : "FAIL"}: ${message}`, condition ? "pass" : "fail");
@@ -116,6 +127,19 @@ function ranges(timeRanges) {
     for (let i = 0; i < timeRanges.length; i++)
         parts.push(`[${timeRanges.start(i).toFixed(3)}, ${timeRanges.end(i).toFixed(3)})`);
     return parts.length ? parts.join(" ") : "(empty)";
+}
+
+function checkRanges(actual, expected, what) {
+    const same = actual.length === expected.length
+        && expected.every(([start, end], i) => Math.abs(actual.start(i) - start) <= tolerance && Math.abs(actual.end(i) - end) <= tolerance);
+    check(same, `${what} ${ranges(actual)}, expected ${expected.map(([start, end]) => `[${start.toFixed(3)}, ${end.toFixed(3)})`).join(" ")}`);
+}
+
+// The element learns about size, readyState and duration asynchronously.
+async function checkSoon(condition, message) {
+    for (let i = 0; i < 50 && !condition(); i++)
+        await new Promise(resolve => setTimeout(resolve, 100));
+    check(condition(), message());
 }
 
 function waitFor(target, event) {
@@ -145,8 +169,7 @@ for (const [type, expected] of typeChecks) {
     row.insertCell().textContent = type;
     row.insertCell().textContent = supported;
     row.insertCell().textContent = expected;
-    if (typeof expected === "boolean")
-        row.style.color = supported === expected ? "#070" : "#b00";
+    row.style.color = supported === expected ? "#070" : "#b00";
 }
 
 const select = document.getElementById("fixture");
@@ -162,17 +185,17 @@ async function setUp() {
     return mediaSource;
 }
 
-async function run(name) {
+let expectedValues;
+
+// Attaches a MediaSource and appends every segment of a fixture.
+async function append(name) {
     const fixture = fixtures[name];
-    log(`=== ${name}`);
+    expectedValues ??= await (await fetch("fixtures/expected.json")).json();
     const mediaSource = await setUp();
     const sourceBuffers = [];
     for (const [type, files] of fixture.buffers) {
-        if (!MediaSource.isTypeSupported(type)) {
-            log(`  ${type} not supported: skipped`, "fail");
-            failures++;
-            return;
-        }
+        if (!MediaSource.isTypeSupported(type))
+            throw new Error(`${type} not supported`);
         const sourceBuffer = mediaSource.addSourceBuffer(type);
         watch(sourceBuffer, `sb${sourceBuffers.length}`, ["updatestart", "abort", "error"]);
         sourceBuffers.push([sourceBuffer, files]);
@@ -186,32 +209,49 @@ async function run(name) {
             await appendBuffer(sourceBuffer, data);
             log(`  sb${index} appended ${file} (${data.byteLength} bytes): buffered ${ranges(sourceBuffer.buffered)}`);
         }
-        const tracks = [...(sourceBuffer.videoTracks || [])].map(t => `video id=${t.id}`).concat([...(sourceBuffer.audioTracks || [])].map(t => `audio id=${t.id}`));
-        log(`  sb${index} tracks: ${tracks.join(", ") || "(sourceBuffer.videoTracks/audioTracks not exposed)"}`);
-        check(sourceBuffer.buffered.length === 1 && sourceBuffer.buffered.end(0) > 1.9, `sb${index} buffered one range ending near 2 s: ${ranges(sourceBuffer.buffered)}`);
     }
-    log(`  video.buffered ${ranges(video.buffered)}, duration ${mediaSource.duration}, readyState ${video.readyState}, videoWidth ${video.videoWidth}x${video.videoHeight}, videoTracks ${video.videoTracks ? video.videoTracks.length : "-"}, audioTracks ${video.audioTracks ? video.audioTracks.length : "-"}`);
-    check(video.readyState >= HTMLMediaElement.HAVE_METADATA, `readyState >= HAVE_METADATA (${video.readyState})`);
+    return [mediaSource, sourceBuffers.map(([sourceBuffer]) => sourceBuffer), expectedValues[name]];
+}
 
-    // remove(): cut [0.5, 1.0) from the first SourceBuffer. The removal extends to the next sync frame for video.
-    const [first] = sourceBuffers[0];
+async function run(name) {
+    log(`=== ${name}`);
+    const [mediaSource, sourceBuffers, expected] = await append(name);
+    for (const [index, sourceBuffer] of sourceBuffers.entries())
+        checkRanges(sourceBuffer.buffered, expected.sourceBuffers[index], `sb${index}.buffered`);
+    checkRanges(video.buffered, expected.element, "video.buffered");
+    await checkSoon(() => video.readyState >= HTMLMediaElement.HAVE_METADATA, () => `readyState ${video.readyState}, expected >= 1 (HAVE_METADATA)`);
+    await checkSoon(() => video.videoWidth === expected.width && video.videoHeight === expected.height,
+        () => `video size ${video.videoWidth}x${video.videoHeight}, expected ${expected.width}x${expected.height}`);
+    if (video.videoTracks && video.audioTracks) {
+        check(video.videoTracks.length === expected.videoTracks && video.audioTracks.length === expected.audioTracks,
+            `${video.videoTracks.length} video and ${video.audioTracks.length} audio tracks, expected ${expected.videoTracks} and ${expected.audioTracks}`);
+    }
+
+    // remove() extends to the next sync frame of each track and takes the frames that depend on a removed one.
+    const [first] = sourceBuffers;
     const removed = waitFor(first, "updateend");
     first.remove(0.5, 1.0);
     await removed;
-    log(`  after sb0.remove(0.5, 1.0): ${ranges(first.buffered)}`);
-    check(first.buffered.length === 2 && Math.abs(first.buffered.end(0) - 0.5) < 0.1, "remove() leaves a gap starting at 0.5 s");
+    checkRanges(first.buffered, expected.afterRemove, "after remove(0.5, 1.0): sb0.buffered");
 
     mediaSource.endOfStream();
-    log(`  after endOfStream(): readyState ${mediaSource.readyState}, duration ${mediaSource.duration.toFixed(3)}, video.buffered ${ranges(video.buffered)}`);
-    check(mediaSource.readyState === "ended" && mediaSource.duration > 1.9 && mediaSource.duration < 2.2, "ended, duration about 2 s");
+    check(mediaSource.readyState === "ended", `after endOfStream(): readyState ${mediaSource.readyState}, expected ended`);
+    check(Math.abs(mediaSource.duration - expected.endedDuration) <= tolerance, `duration ${mediaSource.duration.toFixed(3)}, expected ${expected.endedDuration.toFixed(3)}`);
+    await checkSoon(() => video.buffered.length === expected.endedElement.length, () => `${video.buffered.length} ranges in video.buffered, expected ${expected.endedElement.length}`);
+    checkRanges(video.buffered, expected.endedElement, "ended: video.buffered");
 }
 
-async function guarded(action) {
+async function guarded(action, seconds = 1200) {
+    let timer;
     try {
-        await action();
+        await Promise.race([action(), new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`timed out after ${seconds} s`)), seconds * 1000);
+        })]);
     } catch (e) {
         failures++;
         log(`FAIL: exception ${e}`, "fail");
+    } finally {
+        clearTimeout(timer);
     }
 }
 
@@ -229,41 +269,76 @@ document.getElementById("runAll").onclick = () => guarded(async () => {
         await guarded(() => run(name));
     log(failures ? `${failures} FAILED` : "ALL PASSED", failures ? "fail" : "pass");
 });
-document.getElementById("play").onclick = () => guarded(async () => {
+async function testPlay() {
     log("=== play(): milestone 1 has no decoder; expect video.error MEDIA_ERR_DECODE (3)");
-    await run(Object.keys(fixtures)[0]);
-    const error = waitFor(video, "error").catch(() => {});
+    await append("fMP4 DASH: H.264 and AAC in two SourceBuffers");
+    video.muted = true;
     video.play().then(() => log("  play() promise resolved"), e => log(`  play() promise rejected: ${e}`));
-    await Promise.race([error, new Promise(r => setTimeout(r, 3000))]);
-    check(video.error && video.error.code === MediaError.MEDIA_ERR_DECODE, `video.error is MEDIA_ERR_DECODE (${video.error && video.error.code})`);
-});
-document.getElementById("evict").onclick = () => guarded(async () => {
-    log("=== eviction: append avc.mp4 again and again at increasing timestampOffset until QuotaExceededError");
+    await checkSoon(() => video.error, () => `video.error code ${video.error && video.error.code} after play()`);
+    check(video.error && video.error.code === MediaError.MEDIA_ERR_DECODE, "video.error is MEDIA_ERR_DECODE");
+}
+
+async function testEviction() {
+    log("=== eviction: append avc.mp4 again and again at increasing timestampOffset");
     const mediaSource = await setUp();
     const sourceBuffer = mediaSource.addSourceBuffer("video/mp4; codecs=\"avc1.64000d\"");
     const data = await (await fetch("fixtures/avc.mp4")).arrayBuffer();
-    // Each append adds [2i, 2i + 2). Eviction shows as a buffered range that no longer starts at 0 or a gap; a full
-    // buffer that cannot be evicted makes appendBuffer() throw QuotaExceededError.
+    // Every append adds 2 s. When the buffer is full, either frames are evicted (less is buffered than was appended)
+    // or appendBuffer() throws QuotaExceededError. WebKit's limit is 304 MB; losing frames far below that is a bug.
+    const enough = 100e6;
     for (let i = 0; i < 20000; i++) {
         sourceBuffer.timestampOffset = i * 2;
+        const appended = (i + 1) * data.byteLength;
+        const amount = `append ${i + 1} (${(appended / 1e6).toFixed(0)} MB)`;
         try {
             await appendBuffer(sourceBuffer, data);
         } catch (e) {
-            log(`  append ${i}: ${e}, buffered ${ranges(sourceBuffer.buffered)}`);
-            check(e.name === "QuotaExceededError", "a full SourceBuffer throws QuotaExceededError");
+            check(e.name === "QuotaExceededError" && appended > enough, `${amount}: ${e}, buffered ${ranges(sourceBuffer.buffered)}`);
             return;
         }
-        if (i % 100 === 0)
-            log(`  append ${i}: buffered ${ranges(sourceBuffer.buffered)}`);
-        if (sourceBuffer.buffered.length > 1 || (sourceBuffer.buffered.length && sourceBuffer.buffered.start(0) > 0)) {
-            log(`  append ${i}: frames evicted, buffered ${ranges(sourceBuffer.buffered)}`);
-            check(true, "eviction removed frames");
+        let buffered = 0;
+        for (let j = 0; j < sourceBuffer.buffered.length; j++)
+            buffered += sourceBuffer.buffered.end(j) - sourceBuffer.buffered.start(j);
+        if (buffered < (i + 1) * 2 - 1) {
+            check(appended > enough, `${amount}: frames evicted, ${buffered.toFixed(1)} s of ${(i + 1) * 2} s left, buffered ${ranges(sourceBuffer.buffered)}`);
             return;
         }
+        if (!((i + 1) % 500))
+            log(`  ${amount}: buffered ${ranges(sourceBuffer.buffered)}`);
     }
     check(false, `no eviction after 20000 appends: buffered ${ranges(sourceBuffer.buffered)}`);
-});
+}
+
+document.getElementById("play").onclick = () => guarded(testPlay);
+document.getElementById("evict").onclick = () => guarded(testEviction);
 document.getElementById("clear").onclick = () => { logElement.textContent = ""; };
+
+async function runUnattended() {
+    log(`auto=${auto} ${navigator.userAgent}`);
+    log("=== types");
+    check(!!window.MediaSource, "window.MediaSource exists");
+    for (const [type, supported] of typeChecks) {
+        const expected = auto === "on" && supported;
+        const actual = MediaSource.isTypeSupported(type);
+        check(actual === expected, `isTypeSupported(${type}) ${actual}, expected ${expected}`);
+    }
+    let cases = 1;
+    if (auto === "on") {
+        for (const name of Object.keys(fixtures)) {
+            await guarded(() => run(name), 60);
+            cases++;
+        }
+        await guarded(testPlay, 60);
+        await guarded(testEviction);
+        cases += 2;
+    }
+    log(`SUMMARY ${failures ? "FAIL" : "PASS"} auto=${auto} cases=${cases} checks=${checks} failures=${failures}`);
+    await posted;
+    document.title = failures ? "MSE FAIL" : "MSE PASS";
+}
+
+if (auto)
+    guarded(runUnattended, 3600);
 </script>
 </body>
 </html>
