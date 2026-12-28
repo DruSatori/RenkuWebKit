@@ -100,6 +100,9 @@ struct AudioRendererHaiku::State {
     bool shouldRun { false };
     bool isActive { true };
     bool isOutputUsable { true };
+    bool isBusy { false }; // The renderer's thread is in a call to the output or the handler, which may take long.
+    AudioOutputHaiku* output { nullptr }; // The renderer's thread owns it, and alone may use it, except for willBeDestroyed().
+    int64_t promisedStart { 0 }; // While Waiting: when the clock starts if the renderer's thread stays busy until then.
     // At a start the audio is moved if it is off, rather than the clock over some seconds: looked at after the first buffer,
     // and once more after four, as a single call may have come late. How often still.
     int alignmentsLeft { 0 };
@@ -108,6 +111,7 @@ struct AudioRendererHaiku::State {
     int64_t clockStart { 0 }; // When the clock leaves the time at which it was started last.
     int64_t startTime { 0 }; // Of the last flush.
     uint32_t seenUnderruns { 0 };
+    bool hasRunDry { false }; // While playing: a buffer could not be filled.
     int64_t latency { 0 };
     int64_t error { 0 };
     int64_t worstError { 0 };
@@ -123,10 +127,15 @@ struct AudioRendererHaiku::State {
     {
         phase = next;
         phaseSince = now();
+        promisedStart = 0;
         if (next != Phase::Starting && next != Phase::Playing)
             isOpen = false;
-        if (next != Phase::Playing)
+        if (next != Phase::Playing) {
             clock->setTrim(1);
+            hasRunDry = false;
+        }
+        if (decoder)
+            decoder->setIsBeingRead(next == Phase::Starting || next == Phase::Playing);
     }
     void open()
     {
@@ -280,6 +289,13 @@ bool AudioRendererHaiku::State::step()
     case Phase::Held:
         return false;
     case Phase::Waiting:
+        if (int64_t start = std::exchange(promisedStart, 0)) {
+            if (time >= start) {
+                enter(Phase::Free); // Too late: the clock runs, and the audio joins it.
+                return false;
+            }
+            clock->setRunning(false);
+        }
         if (hasEnough && buffered) {
             enter(Phase::Starting);
             open();
@@ -313,12 +329,20 @@ bool AudioRendererHaiku::State::step()
             enter(Phase::Free);
             return false;
         }
-        if (!buffered && underruns != seenUnderruns) {
+        if (underruns != seenUnderruns) {
+            seenUnderruns = underruns;
+            hasRunDry = true;
+        }
+        if (hasRunDry) {
+            // What was handed over is still being heard, for as long as the latency. The clock may go on until its end; often
+            // that is the end of what is buffered, where the owner holds it. If there is more before, the clock has to wait
+            // as long as the hole was: starting again sees to that.
+            if (!buffered && clock->time() < handedOverUntil)
+                return false;
             enter(Phase::Waiting);
             clock->setRunning(false);
             return true;
         }
-        seenUnderruns = underruns;
         synchronize();
         return false;
     case Phase::Free:
@@ -335,16 +359,18 @@ bool AudioRendererHaiku::State::step()
 /** @brief The renderer's thread: the only one that touches the output. */
 void AudioRendererHaiku::State::run()
 {
-    std::unique_ptr<AudioOutputHaiku> output;
+    std::unique_ptr<AudioOutputHaiku> ownedOutput;
     bool isStarted = false;
     int64_t startedAt = 0;
     int64_t nextLatency = 0;
 
     std::unique_lock locker { lock };
     auto unlocked = [&](auto function) {
+        isBusy = true;
         locker.unlock();
         function();
         locker.lock();
+        isBusy = false;
     };
     auto fail = [&] {
         isOutputUsable = false;
@@ -352,8 +378,9 @@ void AudioRendererHaiku::State::run()
         if (shouldRun)
             clock->startAt(now());
         isStarted = false;
+        output = nullptr;
         unlocked([&] {
-            output.reset();
+            ownedOutput.reset();
             handler(Event::OutputFailed);
         });
     };
@@ -369,20 +396,21 @@ void AudioRendererHaiku::State::run()
         if (isNeeded && !isStarted) {
             const int rate = ring->rate();
             bool isGood = true;
+            int64_t current = 0;
             unlocked([&] {
-                if (!output) {
-                    output = factory(rate, [this](float* samples, size_t frames) {
+                if (!ownedOutput) {
+                    ownedOutput = factory(rate, [this](float* samples, size_t frames) {
                         fill(samples, frames);
                     });
                 }
-                int64_t before = output ? output->latency() : 0;
-                isGood = output && output->start();
-                locker.lock();
-                latency = before;
-                locker.unlock();
+                current = ownedOutput ? ownedOutput->latency() : 0;
+                isGood = ownedOutput && ownedOutput->start();
             });
             if (isEnding)
                 break;
+            output = ownedOutput.get();
+            if (current)
+                latency = current;
             if (!isGood) {
                 fail();
                 continue;
@@ -401,13 +429,13 @@ void AudioRendererHaiku::State::run()
                 int64_t current = 0;
                 unlocked([&] {
                     if (isLeft)
-                        output->stop();
+                        ownedOutput->stop();
                     else
-                        current = output->latency();
+                        current = ownedOutput->latency();
                 });
                 if (isLeft)
                     isStarted = false;
-                else
+                else if (current)
                     latency = current;
                 nextLatency = now() + latencyInterval;
                 continue;
@@ -428,7 +456,7 @@ void AudioRendererHaiku::State::run()
             changed.wait_for(locker, std::chrono::milliseconds(2));
             break;
         case Phase::Playing:
-            changed.wait_for(locker, std::chrono::milliseconds(20));
+            changed.wait_for(locker, std::chrono::milliseconds(hasRunDry ? 2 : 20));
             break;
         case Phase::Free:
             changed.wait_for(locker, std::chrono::milliseconds(50));
@@ -436,7 +464,7 @@ void AudioRendererHaiku::State::run()
         }
     }
     locker.unlock();
-    output.reset();
+    ownedOutput.reset();
 }
 
 bool AudioRendererHaiku::isSilentByEnvironment()
@@ -468,6 +496,8 @@ AudioRendererHaiku::~AudioRendererHaiku()
         m_state->decoder = nullptr;
         m_state->isOpen = false;
         m_state->clock->setTrim(1);
+        if (m_state->output)
+            m_state->output->willBeDestroyed();
     }
     m_state->changed.notify_all();
 }
@@ -489,9 +519,13 @@ void AudioRendererHaiku::setRunning(bool shouldRun)
         if (!shouldRun) {
             m_state->enter(State::Phase::Held);
             m_state->clock->setRunning(false);
-        } else if (m_state->isUsable())
-            m_state->enter(State::Phase::Waiting);
-        else
+        } else if (m_state->isUsable()) {
+            m_state->enter(m_state->clock->runningTime() ? State::Phase::Free : State::Phase::Waiting); // Joins it if it runs.
+            if (m_state->phase == State::Phase::Waiting && m_state->isBusy) {
+                m_state->promisedStart = m_state->now() + startLimit;
+                m_state->clock->startAt(m_state->promisedStart);
+            }
+        } else
             m_state->clock->setRunning(true);
     }
     m_state->changed.notify_all();

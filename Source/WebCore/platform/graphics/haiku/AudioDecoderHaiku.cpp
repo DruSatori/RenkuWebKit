@@ -91,6 +91,7 @@ struct AudioDecoderHaiku::State {
     bool isEnding { false };
     bool isDecoding { false };
     bool inputRequested { false };
+    bool isBeingRead { false };
     bool hasFailed { false };
     std::string error;
     Statistics statistics;
@@ -414,9 +415,15 @@ private:
                 break;
             // The reader cannot wake anybody, it runs in real time. The ring lasts five times as long as this.
             std::unique_lock locker { m_state->lock };
-            m_state->changed.wait_for(locker, std::chrono::milliseconds(written ? 0 : 100), [&] {
-                return !isCurrentWithLock();
-            });
+            if (m_state->isBeingRead) {
+                m_state->changed.wait_for(locker, std::chrono::milliseconds(written ? 0 : 100), [&] {
+                    return !isCurrentWithLock();
+                });
+            } else {
+                m_state->changed.wait(locker, [&] {
+                    return !isCurrentWithLock() || m_state->isBeingRead;
+                });
+            }
             if (!isCurrentWithLock())
                 return false;
         }
@@ -540,6 +547,16 @@ void AudioDecoderHaiku::flush(int64_t startTime)
         m_state->startTime = startTime;
         m_state->generation = m_state->ring->invalidate();
         m_state->inputRequested = false;
+    }
+    m_state->changed.notify_all();
+}
+
+void AudioDecoderHaiku::setIsBeingRead(bool isBeingRead)
+{
+    {
+        std::lock_guard locker { m_state->lock };
+        if (std::exchange(m_state->isBeingRead, isBeingRead) == isBeingRead)
+            return;
     }
     m_state->changed.notify_all();
 }

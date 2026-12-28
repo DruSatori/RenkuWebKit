@@ -33,12 +33,12 @@ namespace WebCore {
  * Holding: at setRunning(false) the audio fades out in 10 ms. What was handed to the output by then has been heard, or will
  * be; it goes on after that.
  *
- * Running out of decoded audio holds the clock, like at the start, unless the decoder has nothing to do for startLimit: then
- * the track has a hole, and the clock goes on without it.
+ * Running out of decoded audio holds the clock once everything handed over has been heard, like at the start, unless the
+ * decoder has nothing to do for startLimit: then the track has a hole, and the clock goes on without it.
  *
  * No output: if none can be made, or it stops asking for audio for a second, that is reported once (Event::OutputFailed) and
  * the clock runs as if there were no audio, until retryOutput(). The owner should stop enqueueing then, and flush() before
- * it enqueues again.
+ * it enqueues again. An output that is stuck in a call never holds the clock for longer than startLimit either.
  *
  * Threads: the owner (the main thread) calls everything here. It never waits: the lock is only held for a few assignments,
  * and the output, which can take 15 seconds to be made, is only ever touched by the renderer's thread, including its
@@ -85,7 +85,7 @@ public:
 
     AudioDecoderHaiku& decoder() { return *m_decoder; }
 
-    /** @brief Runs or holds the clock. */
+    /** @brief Runs or holds the clock. If it runs already (this renderer is new), the audio joins it. */
     void setRunning(bool);
     /** @brief False: the clock runs as if there were no audio, e.g. at other rates than 1. */
     void setActive(bool);

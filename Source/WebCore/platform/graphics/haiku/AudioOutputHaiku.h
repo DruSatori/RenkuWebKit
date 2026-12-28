@@ -18,7 +18,7 @@ namespace WebCore {
 /**
  * @brief Where sound goes: all that AudioRendererHaiku knows about it.
  *
- * Made, used and destroyed on the renderer's thread, so everything here may take its time.
+ * Made, used and destroyed on the renderer's thread, so everything here but willBeDestroyed() may take its time.
  */
 class AudioOutputHaiku {
 public:
@@ -31,8 +31,10 @@ public:
     virtual ~AudioOutputHaiku() = default;
     virtual bool start() = 0;
     virtual void stop() = 0;
-    /** @brief How long from a call of the function until its first frame is heard, in microseconds. */
+    /** @brief How long from a call of the function until its first frame is heard, in microseconds. 0 if that is not known now. */
     virtual int64_t latency() = 0;
+    /** @brief It will be destroyed, once the call that is perhaps going on has returned. On any thread; must not wait. */
+    virtual void willBeDestroyed() { }
 };
 
 } // namespace WebCore

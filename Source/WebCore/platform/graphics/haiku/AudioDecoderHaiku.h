@@ -93,6 +93,8 @@ public:
     void finish();
     /** @brief Forgets the queue and the ring's content. What is decoded from now on begins at @a startTime. */
     void flush(int64_t startTime);
+    /** @brief Whether something reads from the ring. If not, the thread sleeps while it is full, rather than look now and then. */
+    void setIsBeingRead(bool);
     /** @brief Nothing is queued or being decoded: no more audio comes without more packets. */
     bool isIdle() const;
 

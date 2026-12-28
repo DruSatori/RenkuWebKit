@@ -116,6 +116,9 @@ public:
         std::atomic<bool> isMissing { false };
         std::atomic<bool> doesNotStart { false };
         std::atomic<int> timeToMake { 0 }; /**< Milliseconds. */
+        std::atomic<int> timeForLatency { 0 }; /**< For the next call of latency() only. */
+        std::atomic<int> inLatency { 0 };
+        std::atomic<int> announced { 0 }; /**< Calls of willBeDestroyed(). */
         std::atomic<int> made { 0 };
         std::atomic<int> alive { 0 };
         std::atomic<int> starts { 0 };
@@ -178,7 +181,16 @@ public:
             m_thread.join();
     }
 
-    int64_t latency() final { return m_device->latency; }
+    int64_t latency() final
+    {
+        if (int time = m_device->timeForLatency.exchange(0)) {
+            m_device->inLatency++;
+            sleepFor(time);
+        }
+        return m_device->latency;
+    }
+
+    void willBeDestroyed() final { m_device->announced++; }
 
 private:
     void run()
@@ -848,6 +860,39 @@ void testOutputs()
         f.end();
     }
     {
+        // The output hangs in a call when playback is to go on after a pause.
+        Fixture f;
+        f.feed(0, 100 * Fixture::rate);
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 500000; });
+        f.renderer->setRunning(false);
+        f.device->timeForLatency = 3000;
+        check(until([&] { return f.device->inLatency.load(); }, 2000), "an output that hangs for 3 s");
+        int64_t held = f.clock->time(), start = MediaClockHaiku::systemTime();
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > held; }, 5000);
+        int64_t waited = (MediaClockHaiku::systemTime() - start) / 1000;
+        check(waited > 400 && waited < 700 && std::abs(pace(f, 500) - 1000) < 5, "the clock goes on after " + std::to_string(waited) + " ms");
+        sleepFor(4000);
+        f.forget();
+        sleepFor(500);
+        check(f.error() < 20 && !f.backwards && !f.count(Event::OutputFailed), "the audio joins it: " + text(f.error()) + " ms");
+        // A latency that is not known for a moment.
+        auto before = f.renderer->statistics();
+        f.device->latency = 0;
+        sleepFor(1200);
+        auto after = f.renderer->statistics();
+        f.device->latency = 40000;
+        check(after.framesSkipped == before.framesSkipped && after.framesOfSilence == before.framesOfSilence && after.latency == 40000, "latency 0: the last one counts");
+        // The end while it hangs: known at once, not only when it is over.
+        f.device->timeForLatency = 1500;
+        until([&] { return f.device->inLatency == 2; }, 2000);
+        start = MediaClockHaiku::systemTime();
+        f.end();
+        check(f.device->announced == 1 && f.device->alive && MediaClockHaiku::systemTime() - start < 20000, "destroyed while it hangs: announced at once, without waiting");
+        check(until([&] { return !f.device->alive; }, 4000), "and gone afterwards");
+    }
+    {
         Fixture f;
         f.device->doesNotStart = true;
         f.feed(0, 100 * Fixture::rate);
@@ -887,13 +932,43 @@ void testRunningOut()
         sleepFor(250);
         int64_t held = f.clock->time();
         sleepFor(100);
-        check(f.clock->time() == held && held > 900000 && held < 1100000, "decoding falls behind: the clock is held at " + std::to_string(held / 1000) + " ms");
+        check(f.clock->time() == held && held >= 1000000 && held < 1012000, "decoding falls behind: all is heard, then the clock is held, at " + std::to_string(held / 1000) + " ms");
         f.feed(rate, 3 * rate);
         check(until([&] { return f.clock->time() > held + 500000; }, 2000), "and goes on with more");
         until([&] { return f.clock->time() > 3200000; });
         auto played = f.played();
         check(firstWrong(played, 0) < 0 && static_cast<int>(played.size()) >= 3 * rate - 1, "nothing lost: " + describe(played, 0));
         check(!f.backwards, "the clock never went back");
+        f.end();
+    }
+    {
+        // Short holes, again and again: the clock waits for each, and nothing is lost.
+        Fixture f;
+        f.renderer->setRunning(true);
+        for (int i = 0; i < 12; i++) {
+            const int64_t from = i * rate / 4;
+            for (int64_t at = from; at < from + rate / 4; at += 480)
+                f.renderer->decoder().enqueue(numbered(f.parameters, at, 480, f.time(at)));
+            sleepFor(290);
+        }
+        f.renderer->decoder().finish();
+        until([&] { return f.clock->time() > 3200000; }, 5000);
+        auto played = f.played();
+        check(firstWrong(played, 0) < 0 && static_cast<int>(played.size()) >= 3 * rate - 1 && !f.backwards, "12 holes: nothing lost: " + describe(played, 0));
+        f.end();
+    }
+    {
+        // A renderer for a clock that runs already.
+        Fixture f;
+        f.clock->setTime(2000000);
+        f.clock->setRunning(true);
+        f.renderer->flush(2000000);
+        f.feed(2 * rate, 100 * rate);
+        f.renderer->setRunning(true);
+        sleepFor(1500);
+        f.forget();
+        sleepFor(300);
+        check(f.error() < 20 && !f.backwards && f.clock->time() > 3700000, "audio for a clock that runs already: " + text(f.error()) + " ms");
         f.end();
     }
     {
@@ -1046,6 +1121,7 @@ Decoded decode(std::vector<Clip>&& clips, int64_t startTime = 0)
     auto ring = std::make_shared<AudioRingHaiku>();
     auto failed = std::make_shared<std::atomic<int>>(0);
     AudioDecoderHaiku decoder(ring, [failed](auto event) { *failed += event == AudioDecoderHaiku::Event::Failed; });
+    decoder.setIsBeingRead(true); // Else it sleeps once the ring is full.
     decoder.flush(startTime);
     Decoded result;
     std::vector<float> buffer(4096 * 2);
@@ -1202,6 +1278,7 @@ void testBadData()
         // Times from the far ends of the range: whatever comes out, it can be stopped.
         auto ring = std::make_shared<AudioRingHaiku>();
         AudioDecoderHaiku decoder(ring, [](auto) { });
+        decoder.setIsBeingRead(true); // Else it sleeps once the ring is full.
         auto parameters = pcm(48000);
         for (int64_t time : { INT64_MIN, INT64_MAX, int64_t(0), INT64_MIN + 1, INT64_MAX - 1 }) {
             decoder.flush(time);
@@ -1256,6 +1333,7 @@ void testLimitsAndTeardown()
         auto ring = std::make_shared<AudioRingHaiku>();
         std::atomic<int> asked { 0 };
         AudioDecoderHaiku decoder(ring, [&](auto event) { asked += event == AudioDecoderHaiku::Event::NeedsInput; });
+        decoder.setIsBeingRead(true); // Else it sleeps once the ring is full.
         auto parameters = pcm(48000);
         size_t accepted = 0, most = 0;
         for (int64_t end = MediaClockHaiku::systemTime() + 500000; MediaClockHaiku::systemTime() < end;) {
