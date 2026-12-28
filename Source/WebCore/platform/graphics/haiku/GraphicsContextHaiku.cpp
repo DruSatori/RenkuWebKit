@@ -577,13 +577,15 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color& color)
 {
     willDraw();
-    // An opaque color drawn source-over just replaces the pixels: a plain FillRect does that and does
-    // not wait for app_server. Only on whole device pixels though: app_server antialiases other edges
-    // (with subpixel color fringes when that is on), which the bitmap path below does not.
+    // An opaque color just replaces the pixels, drawn source-over or copy (page backgrounds; the same
+    // to app_server, see alphaFunctionFor): a plain FillRect does that and does not wait for
+    // app_server. Only on whole device pixels though: app_server antialiases other edges (with
+    // subpixel color fringes when that is on), which the bitmap path below does not.
     auto onWholePixels = [](const FloatRect& r) {
         return r.x() == std::round(r.x()) && r.y() == std::round(r.y()) && r.maxX() == std::round(r.maxX()) && r.maxY() == std::round(r.maxY());
     };
-    if (color.isOpaque() && compositeOperation() == CompositeOperator::SourceOver && compositeMode().blendMode == BlendMode::Normal
+    const bool replaces = compositeOperation() == CompositeOperator::SourceOver || compositeOperation() == CompositeOperator::Copy;
+    if (color.isOpaque() && replaces && compositeMode().blendMode == BlendMode::Normal
         && viewTransform().preservesAxisAlignment() && onWholePixels(viewTransform().mapRect(rect))) {
         rgb_color previous = highColor();
         m_view->SetHighColor(color);
