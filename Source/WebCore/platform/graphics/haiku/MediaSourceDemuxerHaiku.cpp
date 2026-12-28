@@ -918,6 +918,15 @@ bool MediaSourceDemuxerHaiku::demuxInitializationSegment(Client& client)
             track.channels = std::max(parameters->ch_layout.nb_channels, 0);
         } else
             continue; // Text and data tracks are not supported yet; their frames are dropped.
+        AVCodecParameters* copy = avcodec_parameters_alloc();
+        if (!copy || avcodec_parameters_copy(copy, parameters) < 0) {
+            avcodec_parameters_free(&copy);
+            return fail("out of memory");
+        }
+        track.parameters = { copy, [](const AVCodecParameters* shared) {
+            auto* parameters = const_cast<AVCodecParameters*>(shared);
+            avcodec_parameters_free(&parameters);
+        } };
         if (auto* language = av_dict_get(stream->metadata, "language", nullptr, 0))
             track.language = language->value;
         segment.tracks.push_back(WTF::move(track));
@@ -975,6 +984,7 @@ bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool
         held.sample.trackID = trackID;
         held.sample.width = track->width;
         held.sample.height = track->height;
+        held.sample.parameters = track->parameters;
         held.sample.timeBase = { stream->time_base.num, stream->time_base.den };
         held.sample.presentationTime = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
         held.sample.decodeTime = packet->dts != AV_NOPTS_VALUE ? packet->dts : held.sample.presentationTime;

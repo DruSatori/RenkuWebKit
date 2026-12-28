@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+struct AVCodecParameters;
 struct AVPacket;
 
 namespace WebCore {
@@ -76,6 +77,7 @@ public:
         uint32_t sampleRate { 0 };
         uint32_t channels { 0 };
         std::string language;
+        std::shared_ptr<const AVCodecParameters> parameters; /**< What a decoder needs, with the extradata. */
     };
 
     struct InitializationSegment {
@@ -95,7 +97,8 @@ public:
         bool isSync { false };
         uint32_t width { 0 }; /**< Of its track in the current initialization segment; 0 unless it is video. */
         uint32_t height { 0 };
-        PacketPtr packet; /**< The coded frame, ready for libavcodec (milestone 2). */
+        std::shared_ptr<const AVCodecParameters> parameters; /**< Of its track in the current initialization segment. */
+        PacketPtr packet; /**< The coded frame, ready for libavcodec. */
     };
 
     /** @brief Defaults for a track's samples in MP4 fragments, from its "trex" box. */

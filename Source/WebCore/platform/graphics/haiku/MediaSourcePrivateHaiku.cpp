@@ -77,6 +77,13 @@ void MediaSourcePrivateHaiku::durationChanged(const MediaTime& duration)
         player->updateDuration(duration);
 }
 
+void MediaSourcePrivateHaiku::bufferedChanged(PlatformTimeRanges&& buffered)
+{
+    MediaSourcePrivate::bufferedChanged(WTF::move(buffered));
+    if (RefPtr player = m_player)
+        player->bufferedChanged();
+}
+
 void MediaSourcePrivateHaiku::notifyActiveSourceBuffersChanged()
 {
     if (RefPtr player = m_player)
@@ -86,7 +93,32 @@ void MediaSourcePrivateHaiku::notifyActiveSourceBuffersChanged()
 void MediaSourcePrivateHaiku::videoTrackSizeChanged(const FloatSize& size)
 {
     if (RefPtr player = m_player)
-        player->setNaturalSize(size);
+        player->videoTrackSizeChanged(size);
+}
+
+void MediaSourcePrivateHaiku::setVideoDecoder(const std::shared_ptr<VideoDecoderHaiku>& decoder)
+{
+    m_videoDecoder = decoder;
+    if (RefPtr player = m_player)
+        player->videoDecoderChanged();
+}
+
+void MediaSourcePrivateHaiku::videoDecoderDidFlush()
+{
+    if (RefPtr player = m_player)
+        player->videoDecoderDidFlush();
+}
+
+void MediaSourcePrivateHaiku::videoDecoderDidSendEvent(VideoDecoderHaiku::Event event)
+{
+    if (RefPtr player = m_player)
+        player->videoDecoderDidSendEvent(event);
+}
+
+bool MediaSourcePrivateHaiku::shouldDecodeVideo() const
+{
+    RefPtr player = m_player;
+    return player && player->isVisible();
 }
 
 #if !RELEASE_LOG_DISABLED

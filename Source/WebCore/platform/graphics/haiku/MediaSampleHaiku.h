@@ -30,21 +30,25 @@ public:
         };
         // Only video samples have a size: the generic code uses a non-empty one to recognize video frames.
         return adoptRef(*new MediaSampleHaiku(sample.trackID, toMediaTime(sample.presentationTime), toMediaTime(sample.decodeTime), toMediaTime(sample.duration),
-            sample.isSync ? IsSync : None, FloatSize(sample.width, sample.height), WTF::move(sample.packet)));
+            sample.isSync ? IsSync : None, FloatSize(sample.width, sample.height), WTF::move(sample.parameters), WTF::move(sample.packet)));
     }
 
     /** @brief The coded frame. Its own timestamps are the container's: use the sample's, which have the
      * SourceBuffer's timestampOffset applied. */
     const AVPacket& packet() const { return *m_packet; }
 
+    /** @brief The decoder configuration of its track in the initialization segment it came with. */
+    const std::shared_ptr<const AVCodecParameters>& parameters() const { return m_parameters; }
+
 private:
-    MediaSampleHaiku(TrackID trackID, const MediaTime& presentationTime, const MediaTime& decodeTime, const MediaTime& duration, SampleFlags flags, const FloatSize& presentationSize, MediaSourceDemuxerHaiku::PacketPtr&& packet)
+    MediaSampleHaiku(TrackID trackID, const MediaTime& presentationTime, const MediaTime& decodeTime, const MediaTime& duration, SampleFlags flags, const FloatSize& presentationSize, std::shared_ptr<const AVCodecParameters>&& parameters, MediaSourceDemuxerHaiku::PacketPtr&& packet)
         : m_trackID(trackID)
         , m_presentationTime(presentationTime)
         , m_decodeTime(decodeTime)
         , m_duration(duration)
         , m_flags(flags)
         , m_presentationSize(presentationSize)
+        , m_parameters(WTF::move(parameters))
         , m_packet(WTF::move(packet))
     {
     }
@@ -73,14 +77,16 @@ private:
 
     Ref<MediaSample> createNonDisplayingCopy() const final
     {
-        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime, m_decodeTime, m_duration, static_cast<SampleFlags>(m_flags | IsNonDisplaying), m_presentationSize, clonePacket()));
+        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime, m_decodeTime, m_duration, static_cast<SampleFlags>(m_flags | IsNonDisplaying), m_presentationSize, copyParameters(), clonePacket()));
     }
 
     Ref<MediaSample> createCopyWithAdjustedStartTime(const MediaTime& offset) const final
     {
         MediaTime clampedOffset = std::max(MediaTime::zeroTime(), std::min(offset, m_duration));
-        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime + clampedOffset, m_decodeTime + clampedOffset, m_duration - clampedOffset, m_flags, m_presentationSize, clonePacket()));
+        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime + clampedOffset, m_decodeTime + clampedOffset, m_duration - clampedOffset, m_flags, m_presentationSize, copyParameters(), clonePacket()));
     }
+
+    std::shared_ptr<const AVCodecParameters> copyParameters() const { return m_parameters; }
 
     MediaSourceDemuxerHaiku::PacketPtr clonePacket() const
     {
@@ -95,6 +101,7 @@ private:
     const MediaTime m_duration;
     const SampleFlags m_flags;
     const FloatSize m_presentationSize;
+    const std::shared_ptr<const AVCodecParameters> m_parameters;
     const MediaSourceDemuxerHaiku::PacketPtr m_packet;
 };
 

@@ -9,8 +9,11 @@
 #if ENABLE(MEDIA_SOURCE)
 
 #include "MediaPlayerPrivate.h"
+#include "VideoDecoderHaiku.h"
+#include "VideoPresenterHaiku.h"
 #include <wtf/MediaTime.h>
 #include <wtf/RefCounted.h>
+#include <wtf/RunLoop.h>
 #include <wtf/WeakPtr.h>
 
 namespace WebCore {
@@ -23,14 +26,27 @@ class MediaSourcePrivateHaiku;
  * A separate engine from the progressive MediaPlayerPrivate (MediaPlayerPrivateHaiku.cpp), as on the other ports
  * (GStreamerMSE, AVFoundationMSE, MockMSE): that one is built around one BMediaFile and its reader threads, this
  * one around MediaSourcePrivateHaiku / SourceBufferPrivateHaiku, which demux appended fMP4 and WebM with FFmpeg
- * (MediaSourceDemuxerHaiku) into WebCore's generic SourceBufferPrivate sample store. Everything runs on the main
- * thread.
+ * (MediaSourceDemuxerHaiku) into WebCore's generic SourceBufferPrivate sample store. This class runs on the main
+ * thread only; decoding (VideoDecoderHaiku) and getting pictures ready for the screen (VideoPresenterHaiku) do not.
  *
- * Milestone 1: SourceBuffer parsing, buffered ranges, duration, remove() and eviction work; decoding and rendering
- * do not exist yet. play() therefore fails the element with a decode error ("not playable yet") instead of
- * pretending to play; readyState still follows the buffered data, and seeking within it completes.
+ * Playback: MediaSourcePrivateHaiku's MediaClockHaiku is the current time. update() decides whether it runs: while
+ * playing, not seeking, with data ahead, and once there is a picture to begin with. It shows the frame that is due and
+ * sets a timer for whichever comes first: the next frame, or the time at which the buffered data ends. There the clock
+ * holds, and WebCore has readyState lowered ("waiting") or, at the end of an ended MediaSource, playback ended. Everything
+ * that can change the decision calls update(); it can be called at any time. It never waits for another thread.
  *
- * Until playback works, isMediaSourceEnabledByDefault() turns MSE off: window.MediaSource does not exist and supportsType()
+ * Frames: the presenter gets the frame that is due, and, once that one is on the screen, the next one, to have it ready in
+ * time. So a frame that is late is dropped before anything is done to its pixels, except for that next one. A frame that is
+ * not ready when it is due is shown when it is, and then the one that is due by then: slow conversion lowers the frame rate
+ * and never stops the picture.
+ *
+ * Seeking: once the target is buffered, the SourceBuffers enqueue again from the sync frame before it. The seek
+ * completes with the first picture, or when there cannot be one yet; the old one stays until then.
+ *
+ * Audio is not decoded yet: its frames are dropped, and media with audio plays silently by the system's clock. A negative
+ * playback rate holds the clock.
+ *
+ * Until audio works, isMediaSourceEnabledByDefault() turns MSE off: window.MediaSource does not exist and supportsType()
  * answers IsNotSupported for everything, so that sites keep using their progressive fallback.
  */
 class MediaPlayerPrivateHaikuMSE final
@@ -51,7 +67,12 @@ public:
 
     // Called by MediaSourcePrivateHaiku.
     void updateDuration(const MediaTime&);
-    void setNaturalSize(const FloatSize&);
+    void bufferedChanged();
+    void videoTrackSizeChanged(const FloatSize&);
+    void videoDecoderChanged();
+    void videoDecoderDidFlush();
+    void videoDecoderDidSendEvent(VideoDecoderHaiku::Event);
+    bool isVisible() const { return m_isVisible; }
     void notifyActiveSourceBuffersChanged() final;
 
 #if !RELEASE_LOG_DISABLED
@@ -71,12 +92,14 @@ private:
     FloatSize naturalSize() const final { return m_naturalSize; }
     bool hasVideo() const final;
     bool hasAudio() const final;
-    void setPageIsVisible(bool) final { }
+    void setPageIsVisible(bool) final;
     MediaTime duration() const final;
     MediaTime currentTime() const final;
-    bool timeIsProgressing() const final { return false; }
+    bool timeIsProgressing() const final;
+    void setRateDouble(double) final;
+    double rate() const final { return m_rate; }
     Ref<MediaTimePromise> seekToTarget(const SeekTarget&) final;
-    bool paused() const final { return true; }
+    bool paused() const final { return !m_isPlaying; }
     MediaPlayer::NetworkState networkState() const final { return m_networkState; }
     MediaPlayer::ReadyState readyState() const final;
     void readyStateFromMediaSourceChanged() final;
@@ -86,15 +109,48 @@ private:
     MediaTime maxTimeSeekable() const final { return duration(); }
     const PlatformTimeRanges& buffered() const final;
     bool didLoadingProgress() const final { return false; }
-    void paint(GraphicsContext&, const FloatRect&) final { }
+    void paint(GraphicsContext&, const FloatRect&) final;
+    void paintCurrentFrameInContext(GraphicsContext&, const FloatRect&) final;
     ColorSpace colorSpace() final;
+    bool hasAvailableVideoFrame() const final { return m_hasPicture; }
+    std::optional<bool> isCrossOrigin(const SecurityOrigin&) const final { return false; } // Scripts supplied all the data.
+    std::optional<VideoPlaybackQualityMetrics> videoPlaybackQualityMetrics() final;
 
     void setNetworkState(MediaPlayer::NetworkState);
+    void setNaturalSize(const FloatSize&);
+    void update();
+    void showDueFrame();
+    void didShowFrame(const VideoFrameHaiku*);
+    bool isWaitingForFrame() const;
+    bool isWaitingForInput() const;
+    void logStatistics() const;
+    void rejectSeek(PlatformMediaError);
+    void notifyPlayerSoon(Function<void(MediaPlayer&)>&&);
 
     ThreadSafeWeakPtr<MediaPlayer> m_player;
     RefPtr<MediaSourcePrivateHaiku> m_mediaSourcePrivate;
-    MediaTime m_currentTime { MediaTime::zeroTime() };
-    std::optional<SeekTarget> m_lastSeekTarget;
+    RunLoop::Timer m_timer; /**< For the next time update() has something to do. */
+    double m_rate { 1 };
+    bool m_isPlaying { false }; /**< As the element wants it; the clock may hold. */
+    bool m_isVisible { false };
+    bool m_hasFailed { false };
+    MediaTime m_holdTime { MediaTime::positiveInfiniteTime() }; /**< The current time does not go past it: the end of the data. */
+    bool m_hasReportedEnd { false };
+
+    const Ref<VideoPresenterHaiku> m_presenter;
+    bool m_hasPicture { false };
+    bool m_needsFrame { true }; /**< Show the next frame even before its time: at the beginning and after a seek. */
+    bool m_isShowingFrame { false }; /**< The presenter has one to show that is not on the screen yet. */
+    bool m_isUpdating { false };
+    unsigned m_consecutiveShowErrors { 0 };
+    uint32_t m_shownFrames { 0 };
+    uint32_t m_showErrors { 0 };
+    MediaPlayer::ReadyState m_reportedReadyState { MediaPlayer::ReadyState::HaveNothing };
+    std::optional<int64_t> m_inputDeadline; /**< MediaClockHaiku::systemTime(); see isWaitingForInput(). Set while there is data for the current time. */
+
+    std::optional<SeekTarget> m_lastSeekTarget; /**< Set while seeking. */
+    bool m_isSeekEnqueued { false }; /**< The SourceBuffers go on from the target: its frame can come. */
+    uint64_t m_seekID { 0 };
     std::optional<MediaTimePromise::AutoRejectProducer> m_seekPromise;
     MediaPlayer::NetworkState m_networkState { MediaPlayer::NetworkState::Empty };
     FloatSize m_naturalSize;

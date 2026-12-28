@@ -8,7 +8,9 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "MediaClockHaiku.h"
 #include "MediaSourcePrivate.h"
+#include "VideoDecoderHaiku.h"
 #include <wtf/LoggerHelper.h>
 #include <wtf/WeakPtr.h>
 
@@ -18,9 +20,9 @@ class FloatSize;
 class MediaPlayerPrivateHaikuMSE;
 
 /**
- * @brief MediaSourcePrivate of the Haiku MSE engine: creates SourceBufferPrivateHaiku objects and forwards
- * duration and track changes to MediaPlayerPrivateHaikuMSE. Main thread only (the base class's dispatcher is the
- * main WorkQueue), as MockMediaSourcePrivate.
+ * @brief MediaSourcePrivate of the Haiku MSE engine: creates SourceBufferPrivateHaiku objects and connects them to
+ * MediaPlayerPrivateHaikuMSE. It has the playback clock, which the player controls and the decoders read. Main thread
+ * only (the base class's dispatcher is the main WorkQueue), as MockMediaSourcePrivate.
  */
 class MediaSourcePrivateHaiku final
     : public MediaSourcePrivate
@@ -37,8 +39,20 @@ public:
     RefPtr<MediaPlayerPrivateInterface> player() const final;
     void setPlayer(MediaPlayerPrivateInterface*) final;
 
-    /** @brief Called by a SourceBufferPrivateHaiku when an initialization segment has a video track. */
+    const std::shared_ptr<MediaClockHaiku>& clock() const LIFETIME_BOUND { return m_clock; }
+
+    /** @brief The decoder of the selected video track, if there is one. */
+    std::shared_ptr<VideoDecoderHaiku> videoDecoder() const { return m_videoDecoder.lock(); }
+
+    // Called by SourceBufferPrivateHaiku.
+    /** @brief An initialization segment has a video track. */
     void videoTrackSizeChanged(const FloatSize&);
+    /** @brief A video track was selected, or none is any more. The SourceBuffer owns the decoder. */
+    void setVideoDecoder(const std::shared_ptr<VideoDecoderHaiku>&);
+    void videoDecoderDidFlush();
+    void videoDecoderDidSendEvent(VideoDecoderHaiku::Event);
+    /** @brief False while the page is hidden: video is not decoded then. */
+    bool shouldDecodeVideo() const;
 
 #if !RELEASE_LOG_DISABLED
     const Logger& logger() const final { return m_logger.get(); }
@@ -54,9 +68,12 @@ private:
 
     AddStatus addSourceBuffer(const MIMEType&, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>&) final;
     void durationChanged(const MediaTime&) final;
+    void bufferedChanged(PlatformTimeRanges&&) final;
     void notifyActiveSourceBuffersChanged() final;
 
     WeakPtr<MediaPlayerPrivateHaikuMSE> m_player;
+    const std::shared_ptr<MediaClockHaiku> m_clock { std::make_shared<MediaClockHaiku>() };
+    std::weak_ptr<VideoDecoderHaiku> m_videoDecoder;
 #if !RELEASE_LOG_DISABLED
     const Ref<const Logger> m_logger;
     const uint64_t m_logIdentifier;

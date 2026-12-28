@@ -10,6 +10,7 @@
 
 #include "MediaSourceDemuxerHaiku.h"
 #include "SourceBufferPrivate.h"
+#include "VideoDecoderHaiku.h"
 
 namespace WebCore {
 
@@ -32,8 +33,12 @@ class MediaSourcePrivateHaiku;
  * and the demuxer goes back to its state before that append. The queue's tasks hold the Parser, never this object, so
  * this object can go away at any time and nothing waits for the queue.
  *
- * Milestone 1: enqueueSample() has no decoder to feed and drops the frames it is given; the player reports the
- * media as not playable. changeType() is supported within the same container only.
+ * The frames of the selected video track go to this object's VideoDecoderHaiku, which decodes them on its own thread;
+ * the player takes the pictures from there. The decoder's events come back here through the dispatcher, holding only a
+ * weak reference. While the page is hidden nothing is enqueued; when it is shown again, decoding starts at the current
+ * time. Frames of other tracks are dropped as if they had been played: audio output does not exist yet.
+ *
+ * changeType() is supported within the same container only.
  */
 class SourceBufferPrivateHaiku final
     : public SourceBufferPrivate {
@@ -42,6 +47,9 @@ public:
     virtual ~SourceBufferPrivateHaiku();
 
     constexpr MediaPlatformType platformType() const final { return MediaPlatformType::Haiku; }
+
+    /** @brief MediaSourcePrivateHaiku::shouldDecodeVideo() changed. */
+    void shouldDecodeVideoChanged();
 
 private:
     class ParsedAppend;
@@ -56,8 +64,18 @@ private:
     void removedFromMediaSource() final;
     void processInitializationSegment(std::optional<InitializationSegment>&&) final;
     bool canSwitchToType(const MIMEType&) final;
-    bool isReadyForMoreSamples(TrackID) final { return true; }
-    void enqueueSample(Ref<MediaSample>&&, TrackID) final { }
+    void flush(TrackID) final;
+    bool isReadyForMoreSamples(TrackID) final;
+    void notifyClientWhenReadyForMoreSamples(TrackID) final;
+    void enqueueSample(Ref<MediaSample>&&, TrackID) final;
+    void allSamplesInTrackEnqueued(TrackID) final;
+
+    RefPtr<MediaSourcePrivateHaiku> mediaSource() const;
+    bool isDecoded(TrackID trackID) const { return m_videoDecoder && trackID == m_videoTrackID; }
+    void flushVideo();
+    void videoTrackSelectedChanged(TrackID, bool isSelected);
+    void videoDecoderDidSendEvent(VideoDecoderHaiku::Event);
+    bool shouldDecodeVideo() const;
 
     Ref<MediaPromise> didParse(ParsedAppend&);
     void didParseInitializationSegment(MediaSourceDemuxerHaiku::InitializationSegment&&);
@@ -77,6 +95,8 @@ private:
     const MediaSourceDemuxerHaiku::Container m_container;
     const Ref<Parser> m_parser;
     RefPtr<ParsedAppend> m_append WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()); /**< The append being parsed. */
+    std::shared_ptr<VideoDecoderHaiku> m_videoDecoder WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()); /**< Made when a video track is first selected. */
+    std::optional<TrackID> m_videoTrackID WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()); /**< The selected video track. */
 
 #if !RELEASE_LOG_DISABLED
     const Ref<const Logger> m_logger;

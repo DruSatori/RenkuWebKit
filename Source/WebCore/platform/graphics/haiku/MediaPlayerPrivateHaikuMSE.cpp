@@ -11,6 +11,7 @@
 
 #include "AV1Utilities.h"
 #include "ColorSpace.h"
+#include "GraphicsContext.h"
 #include "HEVCUtilities.h"
 #include "Logging.h"
 #include "MediaPlayer.h"
@@ -18,10 +19,18 @@
 #include "MediaSourcePrivateHaiku.h"
 #include "MediaSourceSwitchHaiku.h"
 #include "PlatformTimeRanges.h"
+#include "SourceBufferPrivateHaiku.h"
 #include "VP9Utilities.h"
+#include "VideoPlaybackQualityMetrics.h"
+#include "VideoPresenterBitmapHaiku.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <wtf/MainThread.h>
 #include <wtf/RunLoop.h>
+#include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
 extern "C" {
@@ -64,6 +73,15 @@ bool isMediaSourceEnabledByDefault()
         return !string.isEmpty() && string != "0"_s;
     }();
     return enabled;
+}
+
+/** @brief @a time in the unit of MediaClockHaiku and VideoDecoderHaiku; infinite times become unreachable ones. */
+static int64_t toMicroseconds(const MediaTime& time)
+{
+    constexpr int64_t unreachable = std::numeric_limits<int64_t>::max() / 4;
+    if (!time.isFinite())
+        return time.isNegativeInfinite() ? -unreachable : unreachable;
+    return time.toTimeScale(1000000).timeValue();
 }
 
 /** @brief Whether this libavcodec has a software decoder for @a codecID. AV1 needs dav1d: libavcodec's own "av1"
@@ -139,10 +157,20 @@ MediaPlayer::SupportsType MediaPlayerPrivateHaikuMSE::supportsType(const MediaEn
 
 MediaPlayerPrivateHaikuMSE::MediaPlayerPrivateHaikuMSE(MediaPlayer& player)
     : m_player(player)
+    , m_timer(RunLoop::mainSingleton(), "MediaPlayerPrivateHaikuMSE::Timer"_s, this, &MediaPlayerPrivateHaikuMSE::update)
+    , m_presenter(VideoPresenterBitmapHaiku::create([this](auto* frame) {
+        didShowFrame(frame); // Only this object keeps the presenter, and cancels it when it goes away.
+    }, [player = m_player] {
+        if (RefPtr protectedPlayer = player)
+            protectedPlayer->repaint();
+    }))
 {
 }
 
-MediaPlayerPrivateHaikuMSE::~MediaPlayerPrivateHaikuMSE() = default;
+MediaPlayerPrivateHaikuMSE::~MediaPlayerPrivateHaikuMSE()
+{
+    cancelLoad();
+}
 
 #if !RELEASE_LOG_DISABLED
 uint64_t MediaPlayerPrivateHaikuMSE::mediaPlayerLogIdentifier()
@@ -173,6 +201,8 @@ void MediaPlayerPrivateHaikuMSE::load(const URL&, const LoadOptions&, MediaSourc
         client.reOpen();
     } else
         m_mediaSourcePrivate = MediaSourcePrivateHaiku::create(*this, client);
+    m_mediaSourcePrivate->clock()->setTime(0);
+    m_mediaSourcePrivate->clock()->setRate(std::max(m_rate, 0.0));
 }
 
 #if ENABLE(MEDIA_STREAM)
@@ -184,21 +214,272 @@ void MediaPlayerPrivateHaikuMSE::load(MediaStreamPrivate&)
 
 void MediaPlayerPrivateHaikuMSE::cancelLoad()
 {
+    m_isPlaying = false;
+    m_timer.stop();
+    m_presenter->cancel();
+    if (m_mediaSourcePrivate)
+        m_mediaSourcePrivate->clock()->setRunning(false);
 }
 
 void MediaPlayerPrivateHaikuMSE::play()
 {
-    // Milestone 1: frames are buffered but nothing decodes or renders them yet. Fail visibly (the element gets a
-    // MEDIA_ERR_DECODE "error" event) rather than sit in "playing" with a frozen clock.
-    RELEASE_LOG_ERROR(Media, "Haiku MSE: playback is not implemented yet (milestone 2); failing the media element");
-    callOnMainThread([weakThis = WeakPtr { *this }] {
-        if (RefPtr protectedThis = weakThis)
-            protectedThis->setNetworkState(MediaPlayer::NetworkState::DecodeError);
-    });
+    m_isPlaying = true;
+    update();
 }
 
 void MediaPlayerPrivateHaikuMSE::pause()
 {
+    m_isPlaying = false;
+    update();
+}
+
+void MediaPlayerPrivateHaikuMSE::setRateDouble(double rate)
+{
+    m_rate = rate;
+    if (m_mediaSourcePrivate)
+        m_mediaSourcePrivate->clock()->setRate(std::max(rate, 0.0));
+    update();
+}
+
+bool MediaPlayerPrivateHaikuMSE::timeIsProgressing() const
+{
+    return m_mediaSourcePrivate && m_mediaSourcePrivate->clock()->runningTime();
+}
+
+void MediaPlayerPrivateHaikuMSE::setPageIsVisible(bool isVisible)
+{
+    if (isVisible == m_isVisible)
+        return;
+    m_isVisible = isVisible;
+    m_presenter->setVisible(isVisible);
+    m_isShowingFrame = false;
+    if (RefPtr mediaSourcePrivate = m_mediaSourcePrivate) {
+        for (Ref sourceBuffer : mediaSourcePrivate->sourceBuffers())
+            downcast<SourceBufferPrivateHaiku>(sourceBuffer).shouldDecodeVideoChanged();
+    }
+    update();
+}
+
+/** @brief Whether playback, a seek or the first readyState above HaveMetadata has to wait for a picture that will come. */
+bool MediaPlayerPrivateHaikuMSE::isWaitingForFrame() const
+{
+    if (!m_needsFrame || !m_isVisible || m_hasFailed || !m_mediaSourcePrivate)
+        return false;
+    auto decoder = m_mediaSourcePrivate->videoDecoder();
+    return decoder && (m_isShowingFrame || !decoder->isIdle());
+}
+
+/**
+ * @brief Whether the first picture's frames are buffered but not enqueued yet.
+ *
+ * During an append WebCore raises readyState when the buffered ranges have changed, and enqueues some tasks later, when the
+ * append is complete. The decoder is idle in between, but not for lack of data. This ends with the first packet, or, if the
+ * video track has nothing for the current time after all (a gap that WebCore tolerates), after half a second.
+ */
+bool MediaPlayerPrivateHaikuMSE::isWaitingForInput() const
+{
+    if (m_hasPicture || !m_isVisible || m_hasFailed || !m_mediaSourcePrivate || !m_inputDeadline || MediaClockHaiku::systemTime() >= *m_inputDeadline)
+        return false;
+    auto decoder = m_mediaSourcePrivate->videoDecoder();
+    return decoder && !decoder->hasInput();
+}
+
+/** @brief Calls @a function later: WebCore reacts by calling this object, also while it is in a call to it. */
+void MediaPlayerPrivateHaikuMSE::notifyPlayerSoon(Function<void(MediaPlayer&)>&& function)
+{
+    callOnMainThread([weakThis = WeakPtr { *this }, function = WTF::move(function)] {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
+            return;
+        if (RefPtr player = protectedThis->m_player)
+            function(*player);
+    });
+}
+
+void MediaPlayerPrivateHaikuMSE::update()
+{
+    assertIsMainThread();
+    RefPtr mediaSourcePrivate = m_mediaSourcePrivate;
+    if (!mediaSourcePrivate || m_isUpdating)
+        return;
+    Ref protectedThis { *this };
+    SetForScope isUpdating { m_isUpdating, true };
+    auto& clock = *mediaSourcePrivate->clock();
+
+    if (clock.time() > toMicroseconds(m_holdTime))
+        clock.setTime(toMicroseconds(m_holdTime));
+    showDueFrame();
+    if (m_lastSeekTarget && m_isSeekEnqueued && !isWaitingForFrame()) {
+        MediaTime seekTime = std::exchange(m_lastSeekTarget, std::nullopt)->time;
+        if (auto seekPromise = std::exchange(m_seekPromise, std::nullopt))
+            seekPromise->resolve(seekTime);
+    }
+
+    MediaTime time = currentTime();
+    bool wasRunning = timeIsProgressing();
+    bool canRun = m_isPlaying && !m_hasFailed && m_rate > 0 && !m_lastSeekTarget && !isWaitingForFrame() && !isWaitingForInput();
+    bool shouldRun = canRun && mediaSourcePrivate->hasFutureTime();
+    if (shouldRun) {
+        m_holdTime = mediaSourcePrivate->nextStallTime(time);
+        MediaTime next = m_holdTime;
+        if (auto decoder = mediaSourcePrivate->videoDecoder(); decoder && m_isVisible && !m_isShowingFrame) {
+            if (auto frame = decoder->nextFrame())
+                next = std::min(next, MediaTime(frame->presentationTime, 1000000));
+        }
+        // At least now and then, for whatever does not call update(). In whole milliseconds, rounded up.
+        double delay = std::clamp((next - time).toDouble() / m_rate, 0.0, 0.25);
+        m_timer.startOneShot(Seconds::fromMilliseconds(std::ceil(delay * 1000)));
+    } else if (isWaitingForInput())
+        m_timer.startOneShot(Seconds::fromMicroseconds(std::max<int64_t>(*m_inputDeadline - MediaClockHaiku::systemTime(), 0) + 1000));
+    else
+        m_timer.stop();
+    clock.setRunning(shouldRun);
+
+    if (time < mediaSourcePrivate->duration())
+        m_hasReportedEnd = false;
+    else if (canRun && mediaSourcePrivate->isEnded() && !std::exchange(m_hasReportedEnd, true)) {
+        logStatistics();
+        notifyPlayerSoon([](auto& player) {
+            player.timeChanged();
+        });
+    }
+    if (wasRunning && canRun && !shouldRun && !m_hasReportedEnd) {
+        // Out of data: have readyState lowered.
+        callOnMainThread([mediaSourcePrivate] {
+            if (RefPtr client = mediaSourcePrivate->client())
+                client->monitorSourceBuffers();
+        });
+    }
+    if (auto readyState = this->readyState(); readyState != m_reportedReadyState) {
+        m_reportedReadyState = readyState;
+        notifyPlayerSoon([](auto& player) {
+            player.readyStateChanged();
+        });
+    }
+}
+
+/** @brief Has the presenter show the frame for the current time, if there is a new one, and get the one after it ready. */
+void MediaPlayerPrivateHaikuMSE::showDueFrame()
+{
+    if (!m_isVisible || m_hasFailed || (m_lastSeekTarget && !m_isSeekEnqueued))
+        return;
+    auto decoder = m_mediaSourcePrivate->videoDecoder();
+    if (!decoder)
+        return;
+    while (!m_isShowingFrame && !m_hasFailed) {
+        auto frame = decoder->takeFrame(toMicroseconds(currentTime()), m_needsFrame);
+        if (!frame)
+            break;
+        m_isShowingFrame = true;
+        m_presenter->show(WTF::move(frame)); // May call didShowFrame().
+    }
+    if (m_isShowingFrame || m_hasFailed)
+        return;
+    if (auto next = decoder->nextFrame())
+        m_presenter->prepare(WTF::move(next));
+}
+
+/** @brief The frame given to the presenter is on the screen; null: it cannot be shown. */
+void MediaPlayerPrivateHaikuMSE::didShowFrame(const VideoFrameHaiku* frame)
+{
+    Ref protectedThis { *this };
+    m_isShowingFrame = false;
+    if (frame) {
+        m_needsFrame = false;
+        m_consecutiveShowErrors = 0;
+        m_shownFrames++;
+        if (!std::exchange(m_hasPicture, true)) {
+            notifyPlayerSoon([](auto& player) {
+                player.firstVideoFrameAvailable();
+            });
+        }
+        setNaturalSize(FloatSize(frame->displayWidth, frame->displayHeight));
+    } else {
+        m_showErrors++;
+        if (++m_consecutiveShowErrors >= VideoDecoderHaiku::maximumConsecutiveErrors) {
+            RELEASE_LOG_ERROR(Media, "Haiku MSE: %u frames in a row cannot be shown", m_consecutiveShowErrors);
+            setNetworkState(MediaPlayer::NetworkState::DecodeError);
+        }
+    }
+    if (!m_isUpdating)
+        update();
+}
+
+void MediaPlayerPrivateHaikuMSE::paint(GraphicsContext& context, const FloatRect& rect)
+{
+    if (!context.paintingDisabled())
+        m_presenter->paint(context, rect, VideoPresenterHaiku::PaintTarget::Page);
+}
+
+void MediaPlayerPrivateHaikuMSE::paintCurrentFrameInContext(GraphicsContext& context, const FloatRect& rect)
+{
+    if (!context.paintingDisabled())
+        m_presenter->paint(context, rect, VideoPresenterHaiku::PaintTarget::Canvas);
+}
+
+std::optional<VideoPlaybackQualityMetrics> MediaPlayerPrivateHaikuMSE::videoPlaybackQualityMetrics()
+{
+    auto decoder = m_mediaSourcePrivate ? m_mediaSourcePrivate->videoDecoder() : nullptr;
+    if (!decoder)
+        return std::nullopt;
+    auto statistics = decoder->statistics();
+    // The decoder's drops were never shown, and the presenter's were: neither counts twice, and there are never more than in all.
+    return VideoPlaybackQualityMetrics { .totalVideoFrames = m_shownFrames + statistics.dropped, .droppedVideoFrames = statistics.dropped + m_presenter->missedFrames(), .corruptedVideoFrames = statistics.corrupted + m_showErrors };
+}
+
+/** @brief With WEBKIT_MEDIA_DEBUG=1, as for the progressive player: what the video cost so far, to standard error. */
+void MediaPlayerPrivateHaikuMSE::logStatistics() const
+{
+    static const bool isEnabled = [] {
+        const char* value = getenv("WEBKIT_MEDIA_DEBUG");
+        return value && *value && StringView::fromLatin1(value) != "0"_s;
+    }();
+    auto decoder = isEnabled ? m_mediaSourcePrivate->videoDecoder() : nullptr;
+    if (!decoder)
+        return;
+    auto statistics = decoder->statistics();
+    SAFE_FPRINTF(stderr, "[mse] %dx%d: decode %.2f ms (%u frames), %s; %u dropped, %u corrupted\n", static_cast<int>(m_naturalSize.width()), static_cast<int>(m_naturalSize.height()),
+        statistics.decoded ? statistics.decodeTime / 1000.0 / statistics.decoded : 0, statistics.decoded, makeUTF8CString(m_presenter->statistics()), statistics.dropped, statistics.corrupted + m_showErrors);
+}
+
+void MediaPlayerPrivateHaikuMSE::bufferedChanged()
+{
+    update();
+}
+
+void MediaPlayerPrivateHaikuMSE::videoDecoderChanged()
+{
+    m_needsFrame = true;
+    if (!m_mediaSourcePrivate || !m_mediaSourcePrivate->videoDecoder()) {
+        // No video track is selected any more.
+        m_presenter->show(nullptr);
+        m_isShowingFrame = false;
+        m_hasPicture = false;
+    }
+    update();
+}
+
+void MediaPlayerPrivateHaikuMSE::videoDecoderDidFlush()
+{
+    m_presenter->cancel();
+    m_isShowingFrame = false;
+}
+
+void MediaPlayerPrivateHaikuMSE::videoDecoderDidSendEvent(VideoDecoderHaiku::Event event)
+{
+    if (event == VideoDecoderHaiku::Event::Failed) {
+        if (auto decoder = m_mediaSourcePrivate->videoDecoder())
+            RELEASE_LOG_ERROR(Media, "Haiku MSE: %s", decoder->errorMessage().c_str());
+        setNetworkState(MediaPlayer::NetworkState::DecodeError);
+    }
+    update();
+}
+
+void MediaPlayerPrivateHaikuMSE::videoTrackSizeChanged(const FloatSize& size)
+{
+    // Afterwards the size is that of the frame on screen: this segment's frames may come much later.
+    if (!m_hasPicture)
+        setNaturalSize(size);
 }
 
 bool MediaPlayerPrivateHaikuMSE::hasVideo() const
@@ -218,57 +499,103 @@ MediaTime MediaPlayerPrivateHaikuMSE::duration() const
 
 MediaTime MediaPlayerPrivateHaikuMSE::currentTime() const
 {
-    return m_lastSeekTarget ? m_lastSeekTarget->time : m_currentTime;
+    if (m_lastSeekTarget)
+        return m_lastSeekTarget->time;
+    if (!m_mediaSourcePrivate)
+        return MediaTime::zeroTime();
+    int64_t time = m_mediaSourcePrivate->clock()->time();
+    // The clock may have gone on since the data ended. Its microseconds cannot express every end time either, and WebCore
+    // compares it with the duration.
+    return time >= toMicroseconds(m_holdTime) ? m_holdTime : MediaTime(time, 1000000);
 }
 
 Ref<MediaTimePromise> MediaPlayerPrivateHaikuMSE::seekToTarget(const SeekTarget& target)
 {
-    // As MockMediaPlayerMediaSource: wait until the target is buffered, then have the SourceBuffers re-enqueue
-    // from there (milestone 2 will flush the decoders at that point).
+    // Wait until the target is buffered, then have the SourceBuffers flush the decoder and enqueue from there. update()
+    // ends the seek.
     RefPtr mediaSourcePrivate = m_mediaSourcePrivate;
     if (!mediaSourcePrivate)
         return MediaTimePromise::createAndReject(PlatformMediaError::NotSupportedError);
     m_lastSeekTarget = target;
-    m_seekPromise.emplace(PlatformMediaError::Cancelled);
+    m_isSeekEnqueued = false;
+    m_hasReportedEnd = false;
+    m_seekPromise.emplace(PlatformMediaError::Cancelled); // Rejects that of a seek still going on.
     Ref<MediaTimePromise> promise = *m_seekPromise;
-    mediaSourcePrivate->waitForTarget(target)->whenSettled(RunLoop::currentSingleton(), [weakThis = WeakPtr { *this }](auto&& result) {
+    update(); // Holds the clock.
+    mediaSourcePrivate->waitForTarget(target)->whenSettled(RunLoop::currentSingleton(), [weakThis = WeakPtr { *this }, seekID = ++m_seekID](auto&& result) {
         RefPtr protectedThis = weakThis;
-        if (!protectedThis)
+        if (!protectedThis || seekID != protectedThis->m_seekID)
             return;
         if (!result) {
-            if (auto seekPromise = std::exchange(protectedThis->m_seekPromise, std::nullopt))
-                seekPromise->reject(result.error());
+            protectedThis->rejectSeek(result.error());
             return;
         }
         MediaTime seekTime = *result;
-        protect(protectedThis->m_mediaSourcePrivate)->reenqueueMediaForTime(seekTime)->whenSettled(RunLoop::currentSingleton(), [weakThis, seekTime](auto&& result) {
+        protect(protectedThis->m_mediaSourcePrivate)->reenqueueMediaForTime(seekTime)->whenSettled(RunLoop::currentSingleton(), [weakThis, seekID, seekTime](auto&& result) {
             RefPtr protectedThis = weakThis;
-            if (!protectedThis)
+            if (!protectedThis || seekID != protectedThis->m_seekID)
                 return;
             if (!result) {
                 // GenericPromise: no error value.
-                if (auto seekPromise = std::exchange(protectedThis->m_seekPromise, std::nullopt))
-                    seekPromise->reject(PlatformMediaError::Cancelled);
+                protectedThis->rejectSeek(PlatformMediaError::Cancelled);
                 return;
             }
-            protectedThis->m_lastSeekTarget.reset();
-            protectedThis->m_currentTime = seekTime;
-            if (auto seekPromise = std::exchange(protectedThis->m_seekPromise, std::nullopt))
-                seekPromise->resolve(seekTime);
+            protectedThis->m_lastSeekTarget = SeekTarget { seekTime };
+            protectedThis->m_isSeekEnqueued = true;
+            protectedThis->m_needsFrame = true;
+            protectedThis->m_holdTime = seekTime; // Until the clock runs: exactly the time that was asked for.
+            protectedThis->m_mediaSourcePrivate->clock()->setTime(toMicroseconds(seekTime));
+            protectedThis->update();
         });
     });
     return promise;
 }
 
+/**
+ * @brief Ends a seek that failed: the current time is again the one before it, where the clock holds, and playback can go on.
+ *
+ * That is when the MediaSource is detached while the seek waits for data. Mostly the element is going away or loads
+ * something else then. But the player lives on after a fatal error (HTMLMediaElement::mediaLoadingFailedFatally()), and when
+ * the MediaSource is from another document that goes away (MediaSource::stop()). There is no data to play in these cases, so
+ * it stays at that time; the SourceBuffers enqueue again in case there is.
+ */
+void MediaPlayerPrivateHaikuMSE::rejectSeek(PlatformMediaError error)
+{
+    m_lastSeekTarget.reset();
+    m_isSeekEnqueued = false;
+    if (auto seekPromise = std::exchange(m_seekPromise, std::nullopt))
+        seekPromise->reject(error);
+    // They ignored the decoder's requests for input while the seek was pending.
+    if (RefPtr mediaSourcePrivate = m_mediaSourcePrivate)
+        mediaSourcePrivate->reenqueueMediaForTime(currentTime());
+    update();
+}
+
 MediaPlayer::ReadyState MediaPlayerPrivateHaikuMSE::readyState() const
 {
-    return m_mediaSourcePrivate ? m_mediaSourcePrivate->mediaPlayerReadyState() : MediaPlayer::ReadyState::HaveNothing;
+    if (!m_mediaSourcePrivate)
+        return MediaPlayer::ReadyState::HaveNothing;
+    auto readyState = m_mediaSourcePrivate->mediaPlayerReadyState();
+    // After an error it does not rise any more: no "canplay", no "playing".
+    if (m_hasFailed)
+        return std::min(readyState, m_reportedReadyState);
+    // "loadeddata" says that there is a picture. This only delays it, and never takes back what was reported.
+    if (!m_hasPicture && m_reportedReadyState < MediaPlayer::ReadyState::HaveCurrentData && (isWaitingForFrame() || isWaitingForInput()))
+        readyState = std::min(readyState, MediaPlayer::ReadyState::HaveMetadata);
+    return readyState;
 }
 
 void MediaPlayerPrivateHaikuMSE::readyStateFromMediaSourceChanged()
 {
+    constexpr int64_t longestWaitForInput = 500000;
+    if (!m_mediaSourcePrivate || m_mediaSourcePrivate->mediaPlayerReadyState() < MediaPlayer::ReadyState::HaveCurrentData)
+        m_inputDeadline.reset();
+    else if (!m_inputDeadline)
+        m_inputDeadline = MediaClockHaiku::systemTime() + longestWaitForInput;
+    m_reportedReadyState = readyState();
     if (RefPtr player = m_player)
         player->readyStateChanged();
+    update();
 }
 
 void MediaPlayerPrivateHaikuMSE::characteristicsFromMediaSourceChanged()
@@ -292,6 +619,7 @@ void MediaPlayerPrivateHaikuMSE::notifyActiveSourceBuffersChanged()
 void MediaPlayerPrivateHaikuMSE::mediaSourceHasRetrievedAllData()
 {
     setNetworkState(MediaPlayer::NetworkState::Loaded);
+    update();
 }
 
 const PlatformTimeRanges& MediaPlayerPrivateHaikuMSE::buffered() const
@@ -309,6 +637,7 @@ void MediaPlayerPrivateHaikuMSE::updateDuration(const MediaTime&)
 {
     if (RefPtr player = m_player)
         player->durationChanged();
+    update();
 }
 
 void MediaPlayerPrivateHaikuMSE::setNaturalSize(const FloatSize& size)
@@ -322,11 +651,13 @@ void MediaPlayerPrivateHaikuMSE::setNaturalSize(const FloatSize& size)
 
 void MediaPlayerPrivateHaikuMSE::setNetworkState(MediaPlayer::NetworkState state)
 {
-    if (state == m_networkState)
+    if (state == m_networkState || m_hasFailed)
         return;
+    m_hasFailed = state >= MediaPlayer::NetworkState::FormatError;
     m_networkState = state;
-    if (RefPtr player = m_player)
-        player->networkStateChanged();
+    notifyPlayerSoon([](auto& player) {
+        player.networkStateChanged();
+    });
 }
 
 } // namespace WebCore

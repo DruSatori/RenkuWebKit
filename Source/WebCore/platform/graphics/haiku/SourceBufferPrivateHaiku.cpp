@@ -264,6 +264,9 @@ void SourceBufferPrivateHaiku::resetParserState()
 void SourceBufferPrivateHaiku::removedFromMediaSource()
 {
     abortParsing();
+    if (auto trackID = m_videoTrackID)
+        videoTrackSelectedChanged(*trackID, false);
+    m_videoDecoder.reset();
     SourceBufferPrivate::removedFromMediaSource();
 }
 
@@ -312,13 +315,139 @@ void SourceBufferPrivateHaiku::didParseInitializationSegment(MediaSourceDemuxerH
             FloatSize size(track.width, track.height);
             if (!firstVideoSize)
                 firstVideoSize = size;
-            segment.videoTracks.append({ MediaDescriptionHaiku::create(track), VideoTrackPrivateHaiku::create(track) });
+            Ref videoTrack = VideoTrackPrivateHaiku::create(track);
+            videoTrack->setSelectedChangedCallback([weakThis = ThreadSafeWeakPtr { *this }](auto& track, bool isSelected) {
+                if (RefPtr protectedThis = weakThis)
+                    protectedThis->videoTrackSelectedChanged(track.id(), isSelected);
+            });
+            segment.videoTracks.append({ MediaDescriptionHaiku::create(track), WTF::move(videoTrack) });
         } else if (track.kind == MediaSourceDemuxerHaiku::Track::Kind::Audio)
             segment.audioTracks.append({ MediaDescriptionHaiku::create(track), AudioTrackPrivateHaiku::create(track) });
     }
-    if (RefPtr mediaSource = m_mediaSource; mediaSource && firstVideoSize)
-        downcast<MediaSourcePrivateHaiku>(*mediaSource).videoTrackSizeChanged(*firstVideoSize);
+    if (RefPtr mediaSource = this->mediaSource(); mediaSource && firstVideoSize)
+        mediaSource->videoTrackSizeChanged(*firstVideoSize);
     didReceiveInitializationSegment(WTF::move(segment));
+}
+
+RefPtr<MediaSourcePrivateHaiku> SourceBufferPrivateHaiku::mediaSource() const
+{
+    RefPtr mediaSource = m_mediaSource;
+    return downcast<MediaSourcePrivateHaiku>(WTF::move(mediaSource));
+}
+
+/** @brief WebCore selected or deselected a video track, possibly of a new initialization segment. */
+void SourceBufferPrivateHaiku::videoTrackSelectedChanged(TrackID trackID, bool isSelected)
+{
+    assertIsCurrent(m_dispatcher.get());
+    // Each initialization segment has new track objects; WebCore selects the one that replaces the selected track.
+    if (isSelected == (m_videoTrackID == trackID))
+        return;
+    RefPtr mediaSource = this->mediaSource();
+    if (!mediaSource)
+        return;
+    if (!isSelected) {
+        m_videoTrackID.reset();
+        flushVideo();
+        if (mediaSource->videoDecoder() == m_videoDecoder)
+            mediaSource->setVideoDecoder(nullptr);
+        return;
+    }
+
+    m_videoTrackID = trackID;
+    if (!m_videoDecoder) {
+        m_videoDecoder = std::make_shared<VideoDecoderHaiku>(mediaSource->clock(), [weakThis = ThreadSafeWeakPtr { *this }, dispatcher = m_dispatcher](auto event) {
+            dispatcher->dispatch([weakThis, event] {
+                if (RefPtr protectedThis = weakThis)
+                    protectedThis->videoDecoderDidSendEvent(event);
+            });
+        });
+    }
+    if (mediaSource->videoDecoder() != m_videoDecoder)
+        mediaSource->setVideoDecoder(m_videoDecoder);
+    // Does nothing if this is the same track with another ID: the base class gets to know the new one next. Decoding goes
+    // on then.
+    reenqueSamples(trackID);
+}
+
+void SourceBufferPrivateHaiku::videoDecoderDidSendEvent(VideoDecoderHaiku::Event event)
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (!m_videoDecoder || !m_videoTrackID)
+        return;
+    if (event == VideoDecoderHaiku::Event::NeedsInput) {
+        provideMediaData(*m_videoTrackID);
+        return;
+    }
+    if (RefPtr mediaSource = this->mediaSource(); mediaSource && mediaSource->videoDecoder() == m_videoDecoder)
+        mediaSource->videoDecoderDidSendEvent(event);
+}
+
+bool SourceBufferPrivateHaiku::shouldDecodeVideo() const
+{
+    RefPtr mediaSource = this->mediaSource();
+    return mediaSource && mediaSource->shouldDecodeVideo();
+}
+
+void SourceBufferPrivateHaiku::shouldDecodeVideoChanged()
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (!m_videoDecoder || !m_videoTrackID)
+        return;
+    if (shouldDecodeVideo())
+        reenqueSamples(*m_videoTrackID);
+    else
+        flushVideo();
+}
+
+void SourceBufferPrivateHaiku::flush(TrackID trackID)
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (isDecoded(trackID))
+        flushVideo();
+}
+
+/** @brief Forgets every frame that was enqueued, up to those on their way to the screen. */
+void SourceBufferPrivateHaiku::flushVideo()
+{
+    assertIsCurrent(m_dispatcher.get());
+    m_videoDecoder->flush();
+    if (RefPtr mediaSource = this->mediaSource(); mediaSource && mediaSource->videoDecoder() == m_videoDecoder)
+        mediaSource->videoDecoderDidFlush();
+}
+
+bool SourceBufferPrivateHaiku::isReadyForMoreSamples(TrackID trackID)
+{
+    assertIsCurrent(m_dispatcher.get());
+    return !isDecoded(trackID) || (shouldDecodeVideo() && m_videoDecoder->accepts());
+}
+
+void SourceBufferPrivateHaiku::notifyClientWhenReadyForMoreSamples(TrackID trackID)
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (isDecoded(trackID) && shouldDecodeVideo()) // Else shouldDecodeVideoChanged() goes on.
+        m_videoDecoder->requestInput();
+}
+
+void SourceBufferPrivateHaiku::enqueueSample(Ref<MediaSample>&& sample, TrackID trackID)
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (!isDecoded(trackID))
+        return;
+    Ref haikuSample = downcast<MediaSampleHaiku>(sample);
+    std::unique_ptr<AVPacket, VideoDecoderHaiku::PacketDeleter> packet(av_packet_clone(&haikuSample->packet()));
+    RELEASE_ASSERT(packet); // Out of memory for a few bytes.
+    auto microseconds = [](const MediaTime& time) {
+        return time.toTimeScale(1000000).timeValue();
+    };
+    m_videoDecoder->enqueue({ WTF::move(packet), haikuSample->parameters(), microseconds(sample->presentationTime()), microseconds(sample->duration()),
+        sample->isSync(), !sample->isNonDisplaying() });
+}
+
+void SourceBufferPrivateHaiku::allSamplesInTrackEnqueued(TrackID trackID)
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (isDecoded(trackID) && shouldDecodeVideo())
+        m_videoDecoder->finish();
 }
 
 #if !RELEASE_LOG_DISABLED
