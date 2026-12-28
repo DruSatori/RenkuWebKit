@@ -266,10 +266,12 @@ if (ENABLE_VIDEO)
     )
 endif ()
 
-# Media Source Extensions: FFmpeg (ffmpeg6_devel) demuxes the appended fMP4/WebM and decodes the video; see
-# MediaSourceDemuxerHaiku.h and VideoDecoderHaiku.h.
+# Media Source Extensions: FFmpeg (ffmpeg6_devel) demuxes the appended fMP4/WebM and decodes audio and video;
+# see MediaSourceDemuxerHaiku.h, VideoDecoderHaiku.h and AudioRendererHaiku.h.
 if (ENABLE_MEDIA_SOURCE)
     list(APPEND WebCore_SOURCES
+        platform/graphics/haiku/AudioDecoderHaiku.cpp
+        platform/graphics/haiku/AudioRendererHaiku.cpp
         platform/graphics/haiku/MediaPlayerPrivateHaikuMSE.cpp
         platform/graphics/haiku/MediaSourceDemuxerHaiku.cpp
         platform/graphics/haiku/MediaSourcePrivateHaiku.cpp
@@ -279,7 +281,7 @@ if (ENABLE_MEDIA_SOURCE)
         platform/graphics/haiku/VideoPresenterBitmapHaiku.cpp
     )
     list(APPEND WebCore_LIBRARIES
-        avformat avcodec avutil swscale
+        avformat avcodec avutil swresample swscale
     )
 endif ()
 

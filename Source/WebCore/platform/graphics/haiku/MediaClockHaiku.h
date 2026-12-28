@@ -8,6 +8,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -20,8 +21,9 @@ namespace WebCore {
  * @brief The playback clock of the Haiku MSE player: media time as a function of a time source.
  *
  * Media time = anchor + (source time - source time at the anchor) * rate while running, else the anchor. The time source
- * is the system's monotonic clock; audio output can replace it, or correct the clock with setTime() while it runs.
- * Times are microseconds. Thread-safe: the player (main thread) controls it, the video decoder thread reads it.
+ * is the system's monotonic clock. Audio does not replace it, it corrects its speed a little (setTrim()), so the time only
+ * goes back when the player sets it. Times are microseconds. Thread-safe: the player (main thread) and the audio renderer
+ * control it, the video decoder thread reads it.
  */
 class MediaClockHaiku {
 public:
@@ -48,6 +50,31 @@ public:
     {
         std::lock_guard locker { m_lock };
         return m_isRunning ? std::make_optional(timeWithLock()) : std::nullopt;
+    }
+
+    /** @brief Starts it, but so that it only leaves its present time at @a sourceTime; or changes when that will be. */
+    void startAt(int64_t sourceTime)
+    {
+        std::lock_guard locker { m_lock };
+        m_anchor = timeWithLock();
+        m_sourceAnchor = std::max(sourceTime, m_source());
+        m_isRunning = true;
+    }
+
+    /** @brief A factor close to 1 for the rate, to follow another clock. */
+    void setTrim(double trim)
+    {
+        std::lock_guard locker { m_lock };
+        if (trim == m_trim)
+            return;
+        anchorWithLock(timeWithLock());
+        m_trim = trim;
+    }
+
+    int64_t sourceTime() const
+    {
+        std::lock_guard locker { m_lock };
+        return m_source();
     }
 
     void setTime(int64_t time)
@@ -77,19 +104,20 @@ public:
         std::lock_guard locker { m_lock };
         int64_t time = timeWithLock();
         m_source = static_cast<Source&&>(source);
-        anchorWithLock(time);
+        m_anchor = time;
+        m_sourceAnchor = m_source(); // The old one's times mean nothing here.
     }
 
 private:
     int64_t timeWithLock() const
     {
-        return m_isRunning ? m_anchor + static_cast<int64_t>((m_source() - m_sourceAnchor) * m_rate) : m_anchor;
+        return m_isRunning ? m_anchor + static_cast<int64_t>(std::max<int64_t>(m_source() - m_sourceAnchor, 0) * m_rate * m_trim) : m_anchor;
     }
 
     void anchorWithLock(int64_t time)
     {
         m_anchor = time;
-        m_sourceAnchor = m_source();
+        m_sourceAnchor = m_isRunning ? std::max(m_sourceAnchor, m_source()) : m_source(); // Not before startAt()'s time.
     }
 
     mutable std::mutex m_lock;
@@ -97,6 +125,7 @@ private:
     int64_t m_anchor { 0 };
     int64_t m_sourceAnchor { 0 };
     double m_rate { 1 };
+    double m_trim { 1 };
     bool m_isRunning { false };
 };
 

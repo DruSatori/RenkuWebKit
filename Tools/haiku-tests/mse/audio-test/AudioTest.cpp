@@ -1,0 +1,1317 @@
+/*
+ * Copyright (c) 2026 Dru Satori @ Druware Software Designs
+ * SPDX-License-Identifier: MIT
+ * License text: RENKU-LICENSE.md at the repository root.
+ */
+
+// Host test of WebCore::AudioRendererHaiku, AudioDecoderHaiku, AudioRingHaiku and MediaClockHaiku with a fake output: no sound.
+// See run.sh. AudioTest FIXTURES [TEST]
+
+#include "config.h"
+#include "AudioRendererHaiku.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/log.h>
+}
+
+using WebCore::AudioDecoderHaiku;
+using WebCore::AudioOutputHaiku;
+using WebCore::AudioRingHaiku;
+using WebCore::MediaClockHaiku;
+using Renderer = WebCore::AudioRendererHaiku;
+using Event = Renderer::Event;
+
+namespace {
+
+std::string fixtures;
+int failures = 0;
+
+void check(bool condition, const std::string& what)
+{
+    printf("  %s: %s\n", condition ? "ok" : "FAIL", what.c_str());
+    failures += !condition;
+}
+
+void sleepFor(int milliseconds) { std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds)); }
+
+template<typename Condition> bool until(Condition condition, int milliseconds = 10000)
+{
+    for (int64_t end = MediaClockHaiku::systemTime() + milliseconds * 1000ll; MediaClockHaiku::systemTime() < end; sleepFor(1)) {
+        if (condition())
+            return true;
+    }
+    return condition();
+}
+
+std::string text(double value)
+{
+    char buffer[32];
+    snprintf(buffer, sizeof(buffer), "%.1f", value);
+    return buffer;
+}
+
+using Parameters = std::shared_ptr<const AVCodecParameters>;
+
+Parameters share(AVCodecParameters* parameters)
+{
+    return { parameters, [](const AVCodecParameters* p) {
+        auto* owned = const_cast<AVCodecParameters*>(p);
+        avcodec_parameters_free(&owned);
+    } };
+}
+
+constexpr double indexScale = 1 << 20;
+
+Parameters pcm(int rate, int channels = 2)
+{
+    auto* parameters = avcodec_parameters_alloc();
+    parameters->codec_type = AVMEDIA_TYPE_AUDIO;
+    parameters->codec_id = AV_CODEC_ID_PCM_F32LE;
+    parameters->sample_rate = rate;
+    parameters->bits_per_coded_sample = 32;
+    parameters->format = AV_SAMPLE_FMT_FLT;
+    av_channel_layout_default(&parameters->ch_layout, channels);
+    return share(parameters);
+}
+
+/** @brief Uncompressed stereo whose every frame says which it is: left / right = number / indexScale. */
+AudioDecoderHaiku::Packet numbered(const Parameters& parameters, int64_t first, int frames, int64_t time)
+{
+    std::unique_ptr<AVPacket, AudioDecoderHaiku::PacketDeleter> packet(av_packet_alloc());
+    av_new_packet(packet.get(), frames * 8);
+    auto* samples = reinterpret_cast<float*>(packet->data);
+    for (int i = 0; i < frames; i++) {
+        samples[2 * i] = static_cast<float>((first + i) / indexScale);
+        samples[2 * i + 1] = 1;
+    }
+    return { std::move(packet), parameters, time, av_rescale(frames, 1000000, parameters->sample_rate) };
+}
+
+/** @brief A sound card that nobody hears: it asks for buffers in time, by a clock and with faults of its own. */
+class FakeOutput final : public AudioOutputHaiku {
+public:
+    struct Device {
+        std::atomic<double> speed { 1 };
+        std::atomic<int64_t> latency { 40000 };
+        std::atomic<int> jitter { 0 }; /**< Calls come up to this many microseconds late. */
+        std::atomic<int> skip { 0 }; /**< Buffers to leave out, without a call. */
+        std::atomic<bool> isDead { false };
+        std::atomic<bool> isMissing { false };
+        std::atomic<bool> doesNotStart { false };
+        std::atomic<int> timeToMake { 0 }; /**< Milliseconds. */
+        std::atomic<int> made { 0 };
+        std::atomic<int> alive { 0 };
+        std::atomic<int> starts { 0 };
+        std::atomic<int64_t> longestFill { 0 };
+
+        /** @brief A call: when, and the frames it got. */
+        struct Buffer {
+            int64_t due; /**< Its first frame is heard this plus latency, also if the call came late: as with a real card. */
+            int64_t latency;
+            std::vector<float> samples;
+        };
+        std::mutex lock;
+        std::vector<Buffer> buffers;
+        bool isRecording { true };
+        std::function<void(const Buffer&)> observer;
+        std::function<void()> beforeFill;
+    };
+
+    static constexpr int bufferFrames = 480;
+
+    static AudioOutputHaiku::Factory factory(std::shared_ptr<Device> device)
+    {
+        return [device](int rate, Fill&& fill) -> std::unique_ptr<AudioOutputHaiku> {
+            sleepFor(device->timeToMake);
+            if (device->isMissing)
+                return nullptr;
+            return std::make_unique<FakeOutput>(device, rate, std::move(fill));
+        };
+    }
+
+    FakeOutput(std::shared_ptr<Device> device, int rate, Fill&& fill)
+        : m_device(std::move(device))
+        , m_rate(rate)
+        , m_fill(std::move(fill))
+    {
+        m_device->made++;
+        m_device->alive++;
+    }
+
+    ~FakeOutput() final
+    {
+        stop();
+        m_device->alive--;
+    }
+
+    bool start() final
+    {
+        if (m_device->doesNotStart)
+            return false;
+        m_device->starts++;
+        m_isRunning = true;
+        m_thread = std::thread([this] { run(); });
+        return true;
+    }
+
+    void stop() final
+    {
+        m_isRunning = false;
+        if (m_thread.joinable())
+            m_thread.join();
+    }
+
+    int64_t latency() final { return m_device->latency; }
+
+private:
+    void run()
+    {
+        std::mt19937 random(7);
+        double due = MediaClockHaiku::systemTime();
+        while (m_isRunning) {
+            due += bufferFrames * 1000000. / m_rate / m_device->speed;
+            if (m_device->isDead) {
+                sleepFor(1);
+                continue;
+            }
+            if (m_device->skip > 0) {
+                m_device->skip--;
+                continue;
+            }
+            int64_t wait = due + (m_device->jitter ? random() % m_device->jitter : 0) - MediaClockHaiku::systemTime();
+            if (wait > 0)
+                std::this_thread::sleep_for(std::chrono::microseconds(wait));
+            const int64_t called = MediaClockHaiku::systemTime();
+            Device::Buffer buffer { static_cast<int64_t>(due), m_device->latency, std::vector<float>(bufferFrames * 2, 99) };
+            {
+                std::lock_guard locker { m_device->lock };
+                if (m_device->beforeFill)
+                    m_device->beforeFill();
+            }
+            m_fill(buffer.samples.data(), bufferFrames);
+            m_device->longestFill = std::max<int64_t>(m_device->longestFill, MediaClockHaiku::systemTime() - called);
+            std::lock_guard locker { m_device->lock };
+            if (m_device->observer)
+                m_device->observer(buffer);
+            if (m_device->isRecording)
+                m_device->buffers.push_back(std::move(buffer));
+        }
+    }
+
+    const std::shared_ptr<Device> m_device;
+    const int m_rate;
+    const Fill m_fill;
+    std::atomic<bool> m_isRunning { false };
+    std::thread m_thread;
+};
+
+using Device = FakeOutput::Device;
+
+/** @brief A renderer with a fake device, numbered audio, and a watch on the clock. */
+class Fixture {
+public:
+    explicit Fixture(bool isSilent = false, std::shared_ptr<Device> givenDevice = std::make_shared<Device>())
+        : device(std::move(givenDevice))
+        , clock(std::make_shared<MediaClockHaiku>())
+        , m_events(std::make_shared<Events>())
+    {
+        // How far each frame is from the clock when it is heard.
+        std::unique_lock locker { device->lock };
+        device->observer = [this](const Device::Buffer& buffer) {
+            auto index = firstIndex(buffer);
+            auto time = clock->runningTime();
+            if (!index || !time)
+                return;
+            // Between the first buffer and the moment it is heard the clock runs, but still stands.
+            std::this_thread::sleep_for(std::chrono::microseconds(20));
+            if (clock->time() == *time)
+                return;
+            time = clock->time();
+            const double heard = base + index->second * 1000000. / rate - index->first * 1000000. / rate;
+            const double error = heard - (*time + (buffer.due + buffer.latency - MediaClockHaiku::systemTime()));
+            errors.push_back(error);
+        };
+        locker.unlock();
+        renderer = std::make_unique<Renderer>(clock, FakeOutput::factory(device), [events = m_events](Event event) {
+            std::lock_guard locker { events->lock };
+            events->counts[event]++;
+        }, isSilent);
+        m_watch = std::thread([this] {
+            int64_t last = clock->time();
+            while (!m_isEnding) {
+                int64_t time = clock->time();
+                if (time < last && !mayJump)
+                    backwards++;
+                last = time;
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+        });
+    }
+
+    ~Fixture()
+    {
+        m_isEnding = true;
+        m_watch.join();
+        std::lock_guard locker { device->lock };
+        device->observer = nullptr;
+    }
+
+    int count(Event event)
+    {
+        std::lock_guard locker { m_events->lock };
+        return m_events->counts[event];
+    }
+
+    /** @brief Position in the buffer and number of its first frame that is not silence. */
+    static std::optional<std::pair<int, int64_t>> firstIndex(const Device::Buffer& buffer)
+    {
+        for (int i = 0; i < FakeOutput::bufferFrames; i++) {
+            if (buffer.samples[2 * i + 1] > .01)
+                return { { i, std::llround(buffer.samples[2 * i] / buffer.samples[2 * i + 1] * indexScale) } };
+        }
+        return std::nullopt;
+    }
+
+    /** @brief The numbers of all frames that were handed over, in order. Those at the quiet end of a fade are left out as -1. */
+    std::vector<int64_t> played()
+    {
+        std::lock_guard locker { device->lock };
+        std::vector<int64_t> result;
+        for (auto& buffer : device->buffers) {
+            for (int i = 0; i < FakeOutput::bufferFrames; i++) {
+                const float loudness = buffer.samples[2 * i + 1];
+                if (loudness)
+                    result.push_back(loudness < .002 ? -1 : std::llround(buffer.samples[2 * i] / loudness * indexScale));
+            }
+        }
+        return result;
+    }
+
+    void forget()
+    {
+        std::lock_guard locker { device->lock };
+        device->buffers.clear();
+        errors.clear();
+    }
+
+    /** @brief The largest of the errors since forget(), without the worst hundredth. */
+    double error()
+    {
+        std::lock_guard locker { device->lock };
+        std::vector<double> sorted;
+        for (double error : errors)
+            sorted.push_back(std::abs(error));
+        std::sort(sorted.begin(), sorted.end());
+        return sorted.empty() ? 1e9 : sorted[sorted.size() * 99 / 100] / 1000;
+    }
+
+    /** @brief Feeds numbered packets from @a first to @a last as WebCore does, on a thread, until stopFeeding(). */
+    void feed(int64_t first, int64_t last, bool finish = true, int packetFrames = 1024)
+    {
+        stopFeeding();
+        m_isFeeding = true;
+        m_feeder = std::thread([=, this] {
+            for (int64_t at = first; m_isFeeding && at < last; at += packetFrames) {
+                while (m_isFeeding && !renderer->decoder().accepts())
+                    sleepFor(1);
+                if (m_isFeeding)
+                    renderer->decoder().enqueue(numbered(parameters, at, static_cast<int>(std::min<int64_t>(packetFrames, last - at)), time(at)));
+            }
+            if (finish && m_isFeeding)
+                renderer->decoder().finish();
+        });
+    }
+
+    void stopFeeding()
+    {
+        m_isFeeding = false;
+        if (m_feeder.joinable())
+            m_feeder.join();
+    }
+
+    void seek(int64_t frame)
+    {
+        stopFeeding();
+        mayJump = true;
+        renderer->setRunning(false);
+        renderer->flush(time(frame));
+        clock->setTime(time(frame));
+        sleepFor(1);
+        mayJump = false;
+    }
+
+    int64_t time(int64_t frame) const { return base + av_rescale(frame, 1000000, rate); }
+
+    static constexpr int rate = 48000;
+    const Parameters parameters { pcm(rate) };
+    const std::shared_ptr<Device> device;
+    const std::shared_ptr<MediaClockHaiku> clock;
+    std::unique_ptr<Renderer> renderer;
+    int64_t base { 0 };
+    std::vector<double> errors;
+    std::atomic<bool> mayJump { false };
+    std::atomic<int> backwards { 0 };
+
+private:
+    struct Events {
+        std::mutex lock;
+        std::map<Event, int> counts;
+    };
+    const std::shared_ptr<Events> m_events;
+    std::atomic<bool> m_isEnding { false };
+    std::atomic<bool> m_isFeeding { false };
+    std::thread m_feeder;
+    std::thread m_watch;
+
+public:
+    /** @brief Before the members go away. */
+    void end()
+    {
+        stopFeeding();
+        renderer = nullptr;
+    }
+};
+
+/** @brief Whether the frames are first, first + 1, ... (fades aside). @return the first that is wrong, or -1. */
+int64_t firstWrong(const std::vector<int64_t>& played, int64_t first)
+{
+    for (size_t i = 0; i < played.size(); i++) {
+        if (played[i] != -1 && played[i] != first + static_cast<int64_t>(i))
+            return i;
+    }
+    return -1;
+}
+
+std::string describe(const std::vector<int64_t>& played, int64_t first)
+{
+    int64_t wrong = firstWrong(played, first);
+    return std::to_string(played.size()) + " frames" + (wrong < 0 ? "" : ", number " + std::to_string(wrong) + " is " + std::to_string(played[wrong]) + " instead of " + std::to_string(first + wrong));
+}
+
+void testClock()
+{
+    int64_t source = 1000;
+    MediaClockHaiku clock([&] { return source; });
+    clock.setTime(5000);
+    clock.startAt(1500);
+    check(clock.time() == 5000 && clock.runningTime(), "started for later: stands still, but runs");
+    source = 1499;
+    clock.setRate(2);
+    check(clock.time() == 5000, "a new rate does not start it early");
+    source = 1700;
+    check(clock.time() == 5400, "from then on it goes");
+    clock.setRate(1);
+    clock.setTrim(1.01);
+    source = 11700;
+    check(clock.time() == 5400 + 10100, "trimmed by 1 %");
+    clock.startAt(11600);
+    check(clock.time() == 15500, "starting it again does not move it");
+    clock.setRunning(false);
+    source = 20000;
+    check(clock.time() == 15500 && !clock.runningTime(), "held");
+}
+
+void testRing()
+{
+    AudioRingHaiku ring;
+    std::atomic<bool> isEnding { false };
+    std::atomic<int> wrong { 0 };
+    std::atomic<int> busy { 0 };
+    std::atomic<uint64_t> total { 0 };
+    std::thread reader([&] {
+        std::vector<float> buffer(512 * 2);
+        while (!isEnding) {
+            AudioRingHaiku::Reader access { ring };
+            if (!access) {
+                busy++;
+                continue;
+            }
+            int64_t position = access.position();
+            size_t got = access.read(buffer.data(), 512);
+            // Start times are whole seconds and say what the samples are.
+            for (size_t i = 0; i < got; i++)
+                wrong += buffer[2 * i] != static_cast<float>(position / 1000000) || buffer[2 * i + 1] != static_cast<float>(position % 1000000 * 8 / 1000 + i);
+            total += got;
+        }
+    });
+    std::thread flusher([&] {
+        while (!isEnding) {
+            sleepFor(2);
+            ring.invalidate();
+        }
+    });
+    std::mt19937 random(1);
+    std::vector<float> samples(700 * 2);
+    for (int start = 1; start < 2000; start++) {
+        uint32_t generation = ring.generation();
+        const int rate = 8000;
+        ring.restart(start * 1000000ll, start % 7 ? rate : rate * 2, generation);
+        if (!(start % 7))
+            ring.restart(start * 1000000ll, rate, generation);
+        for (int64_t at = 0; at < 7000 && ring.generation() == generation;) {
+            size_t frames = std::min<size_t>(1 + random() % 700, 7000 - at);
+            for (size_t i = 0; i < frames; i++) {
+                samples[2 * i] = start;
+                samples[2 * i + 1] = at + i;
+            }
+            at += ring.write(samples.data(), frames);
+        }
+    }
+    isEnding = true;
+    reader.join();
+    flusher.join();
+    check(!wrong && total > 1000000, "written, read, invalidated and started anew at once: " + std::to_string(total) + " frames read, " + std::to_string(wrong) + " wrong");
+}
+
+/** @brief One thread plays all the others, at the worst moments. */
+void testInterleavings()
+{
+    {
+        // While an observer is between the two positions, the other side goes on.
+        AudioRingHaiku ring;
+        const std::vector<float> samples(48000 * 2);
+        std::vector<float> buffer(48000 * 2);
+        ring.restart(0, 48000, ring.generation());
+        ring.write(samples.data(), 1000);
+        auto read = [&](size_t frames) {
+            AudioRingHaiku::Reader reader { ring };
+            return reader ? reader.read(buffer.data(), frames) : 0;
+        };
+        auto during = [&](std::function<void()> action) {
+            TestPoint::at("snapshot", std::move(action));
+            return ring.snapshot();
+        };
+        auto seen = during([&] { ring.write(samples.data(), 500); read(1200); });
+        check(seen.buffered <= 24000 && seen.buffered >= 300, "written and read meanwhile: " + std::to_string(seen.buffered) + " buffered");
+        seen = during([&] { read(300); });
+        check(seen.buffered <= 300, "read to the end meanwhile: " + std::to_string(seen.buffered));
+        seen = during([&] {
+            for (int i = 0; i < 10; i++) {
+                ring.write(samples.data(), 24000);
+                read(24000);
+            }
+        });
+        check(seen.buffered <= 24000, "ten times the capacity went through meanwhile: " + std::to_string(seen.buffered));
+        ring.write(samples.data(), 5000);
+        read(3000);
+        ring.setComplete(true);
+        seen = during([&] { ring.restart(7, 48000, ring.generation()); });
+        check(!seen.buffered && !seen.isComplete, "started anew meanwhile, for the same generation: nothing");
+        ring.write(samples.data(), 100);
+        ring.setComplete(true);
+        seen = during([&] { ring.invalidate(); });
+        check(!seen.buffered && !seen.isComplete, "invalidated meanwhile: nothing");
+        seen = during([&] { });
+        check(!seen.buffered && !seen.isComplete && !ring.buffered() && !ring.isComplete(), "invalid: nothing");
+        seen = { };
+        ring.restart(0, 48000, ring.generation());
+        ring.write(samples.data(), 100);
+        check(ring.buffered() == 100 && !ring.isComplete(), "and valid again: 100");
+    }
+    {
+        // The output's calls by hand.
+        auto clock = std::make_shared<MediaClockHaiku>();
+        AudioOutputHaiku::Fill fill;
+        std::atomic<bool> isMade { false };
+        struct Manual final : AudioOutputHaiku {
+            bool start() final { return true; }
+            void stop() final { }
+            int64_t latency() final { return 40000; }
+        };
+        Renderer renderer(clock, [&](int, AudioOutputHaiku::Fill&& given) {
+            fill = std::move(given);
+            isMade = true;
+            return std::make_unique<Manual>();
+        }, [](auto) { }, false);
+        auto parameters = pcm(48000);
+        for (int i = 0; i < 40; i++)
+            renderer.decoder().enqueue(numbered(parameters, i * 480, 480, i * 10000));
+        renderer.setRunning(true);
+        until([&] { return isMade.load(); });
+        std::vector<float> buffer(480 * 2);
+        fill(buffer.data(), 480);
+        check(renderer.handedOverUntil() == 10000, "handed over: 10 ms");
+        // A seek comes when the buffer has been read, but its end is not noted yet.
+        TestPoint::at("read", [&] { renderer.flush(5000000); });
+        fill(buffer.data(), 480);
+        check(renderer.handedOverUntil() == 5000000, "a flush in the middle of a call: from " + std::to_string(renderer.handedOverUntil()) + " us on, expected 5000000");
+        // The new content, from its beginning.
+        renderer.decoder().enqueue(numbered(parameters, 0, 4800, 5000000));
+        until([&] { fill(buffer.data(), 480); return renderer.handedOverUntil() > 5000000; }, 3000);
+        check(renderer.handedOverUntil() == 5010000, "then on from there: " + std::to_string(renderer.handedOverUntil()));
+    }
+    {
+        // A correction must not be ordered again while it is being carried out: by a renderer that runs meanwhile.
+        Fixture f;
+        f.feed(0, 100 * Fixture::rate);
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 1000000; });
+        std::atomic<int> moves { 0 };
+        std::unique_lock locker { f.device->lock };
+        f.device->beforeFill = [&] {
+            TestPoint::at("moved", [&] {
+                moves++;
+                sleepFor(45); // The renderer looks every 20 ms.
+            });
+        };
+        locker.unlock();
+        auto before = f.renderer->statistics();
+        f.device->latency = 300000;
+        sleepFor(1500);
+        auto after = f.renderer->statistics();
+        // 260 ms more latency: that much is skipped, once; the calls that were 45 ms late may take a little more.
+        const double skipped = (after.framesSkipped - before.framesSkipped) / 48.;
+        locker.lock();
+        f.device->beforeFill = nullptr;
+        locker.unlock();
+        f.forget();
+        sleepFor(500);
+        check(moves >= 1 && skipped > 200 && skipped < 320 && f.error() < 20, "a slow correction is carried out once: " + text(skipped) + " ms skipped, then " + text(f.error()) + " ms");
+        f.end();
+    }
+}
+
+void testPlaying()
+{
+    Fixture f;
+    constexpr int64_t length = 3 * Fixture::rate;
+    f.feed(0, length);
+    f.renderer->setRunning(true);
+    check(until([&] { return f.clock->time() > 0; }, 2000), "the clock starts");
+    check(until([&] { return f.clock->time() > f.time(length) + 200000; }, 8000), "and goes on after the end of the audio");
+    auto played = f.played();
+    check(static_cast<int64_t>(played.size()) >= length - 1 && firstWrong(played, 0) < 0, "every frame once, in order: " + describe(played, 0));
+    check(f.error() < 10, "heard within " + text(f.error()) + " ms of the clock");
+    check(!f.backwards, "the clock never went back");
+    auto statistics = f.renderer->statistics();
+    check(!statistics.underruns && !statistics.framesSkipped && !statistics.framesOfSilence, "nothing skipped or put in, " + std::to_string(statistics.underruns) + " underruns");
+    printf("  fill() took at most %lld us\n", static_cast<long long>(f.device->longestFill));
+    f.end();
+}
+
+void testPause()
+{
+    Fixture f;
+    constexpr int64_t length = 60 * Fixture::rate;
+    f.feed(0, length);
+    std::mt19937 random(3);
+    bool held = true;
+    for (int i = 0; i < 25; i++) {
+        f.renderer->setRunning(true);
+        sleepFor(30 + random() % 250);
+        f.renderer->setRunning(false);
+        int64_t time = f.clock->time();
+        sleepFor(1 + random() % 60);
+        held = held && f.clock->time() == time;
+    }
+    f.forget();
+    f.renderer->setRunning(true);
+    sleepFor(1500);
+    double error = f.error();
+    f.renderer->setRunning(false);
+    sleepFor(50);
+    f.stopFeeding();
+    check(held, "25 pauses: the clock is held at once");
+    check(error < 20, "still together after them: " + text(error) + " ms");
+    check(!f.backwards, "the clock never went back");
+    f.end();
+
+    Fixture g;
+    g.feed(0, length);
+    for (int i = 0; i < 25; i++) {
+        g.renderer->setRunning(true);
+        sleepFor(30 + random() % 250);
+        g.renderer->setRunning(false);
+        sleepFor(1 + random() % 60);
+    }
+    sleepFor(30);
+    auto played = g.played();
+    check(played.size() > 10000 && firstWrong(played, 0) < 0, "no frame lost or doubled by 25 pauses: " + describe(played, 0));
+    g.end();
+}
+
+void testSeek()
+{
+    Fixture f;
+    constexpr int64_t length = 100 * Fixture::rate;
+    std::mt19937 random(4);
+    int right = 0;
+    std::string wrong;
+    for (int i = 0; i < 30; i++) {
+        const int64_t target = random() % (length / 480) * 480 % (length - 480000);
+        f.seek(target);
+        sleepFor(25); // The fake device's last buffer from before.
+        f.forget();
+        // From a packet that begins before the target.
+        f.feed(target / 1024 * 1024, length);
+        f.renderer->setRunning(true);
+        sleepFor(i % 3 ? 5 + random() % 100 : 600);
+        auto played = f.played();
+        bool isRight = firstWrong(played, target) < 0 && (i % 3 || played.size() > 5000);
+        right += isRight;
+        if (!isRight && wrong.empty())
+            wrong = " to " + std::to_string(target) + ": " + describe(played, target);
+    }
+    check(right == 30, std::to_string(right) + " of 30 seeks begin exactly at their target and go on from there" + wrong);
+    f.end();
+
+    // Frames replaced while playing (an overlapping append): enqueued again from an earlier packet on.
+    Fixture g;
+    g.feed(0, length);
+    g.renderer->setRunning(true);
+    for (int i = 0; i < 8; i++) {
+        sleepFor(400);
+        g.stopFeeding();
+        int64_t until = g.renderer->handedOverUntil();
+        g.renderer->flush(until);
+        g.feed(std::max<int64_t>(until * Fixture::rate / 1000000 / 1024 - 3, 0) * 1024, length);
+    }
+    sleepFor(400);
+    auto played = g.played();
+    // Between reading handedOverUntil() and the flush the device may take a buffer: at most that much is heard twice.
+    int64_t doubled = 0;
+    size_t jumps = 0;
+    for (size_t i = 1; i < played.size(); i++) {
+        if (played[i] < 0 || played[i - 1] < 0)
+            continue;
+        if (int64_t step = played[i] - played[i - 1] - 1) {
+            jumps++;
+            doubled = std::max(doubled, std::abs(step));
+        }
+    }
+    check(jumps <= 8 && doubled <= FakeOutput::bufferFrames, "8 flushes while playing: at worst " + std::to_string(doubled) + " frames off, " + std::to_string(jumps) + " times");
+    check(!g.backwards && g.error() < 60, "the clock never went back; heard within " + text(g.error()) + " ms");
+    g.end();
+}
+
+void testJoins()
+{
+    constexpr int rate = Fixture::rate;
+    {
+        // Containers round times: WebM to milliseconds.
+        Fixture f;
+        for (int64_t at = 0; at < 2 * rate; at += 960 + at % 7)
+            f.renderer->decoder().enqueue(numbered(f.parameters, at, 960 + at % 7, (at * 1000 / rate) * 1000));
+        f.renderer->decoder().finish();
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 2200000; });
+        auto played = f.played();
+        check(firstWrong(played, 0) < 0 && played.size() > 90000, "times rounded to milliseconds: " + describe(played, 0));
+        f.end();
+    }
+    {
+        // Audio from 0.5 s on, then a hole of 0.25 s, then segments that overlap by 100 ms.
+        Fixture f;
+        auto put = [&](double from, double to) {
+            for (int64_t at = from * rate; at < to * rate; at += 480)
+                f.renderer->decoder().enqueue(numbered(f.parameters, at, 480, f.time(at)));
+        };
+        f.renderer->setRunning(true);
+        put(.5, 1);
+        put(1.25, 1.6);
+        put(1.5, 2);
+        f.renderer->decoder().finish();
+        until([&] { return f.clock->time() > 2200000; });
+        auto played = f.played();
+        std::vector<int64_t> expected;
+        for (int64_t i = .5 * rate; i < 1 * rate; i++)
+            expected.push_back(i);
+        for (int64_t i = 1.25 * rate; i < 2 * rate; i++)
+            expected.push_back(i);
+        // The gain does not change over a gap in the stream, so there is no fade, and all numbers can be read.
+        played.erase(std::remove(played.begin(), played.end(), -1), played.end());
+        size_t same = 0;
+        while (same < std::min(played.size(), expected.size()) && played[same] == expected[same])
+            same++;
+        check(played == expected, "late start, hole and overlap: " + std::to_string(played.size()) + " frames, " + std::to_string(same) + " as expected of " + std::to_string(expected.size()));
+        check(f.error() < 20, "in time: " + text(f.error()) + " ms");
+        auto statistics = f.renderer->statistics().decoder;
+        check(statistics.silence == .75 * rate && statistics.cut == .1 * rate, "silence " + std::to_string(statistics.silence) + ", cut " + std::to_string(statistics.cut));
+        f.end();
+    }
+}
+
+void testSync()
+{
+    struct Case {
+        const char* name;
+        double speed;
+        int jitter;
+        double allowed;
+    };
+    for (auto& one : { Case { "a device 0.3 % too fast", 1.003, 0, 20 }, { "0.3 % too slow", .997, 0, 20 }, { "calls up to 8 ms late", 1, 8000, 25 }, { "3 % too fast, more than the clock follows", 1.03, 0, 130 }, { "3 % too slow", .97, 0, 130 } }) {
+        Fixture f;
+        f.device->speed = one.speed;
+        f.device->jitter = one.jitter;
+        f.feed(0, 100 * Fixture::rate);
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 500000; });
+        f.forget();
+        int64_t start = MediaClockHaiku::systemTime(), from = f.clock->time();
+        sleepFor(6000);
+        double pace = static_cast<double>(f.clock->time() - from) / (MediaClockHaiku::systemTime() - start);
+        check(f.error() < one.allowed && !f.backwards && std::abs(pace - 1) < .0105, std::string(one.name) + ": within " + text(f.error()) + " ms, clock at " + text(pace * 1000) + " per mille, " + std::to_string(f.renderer->statistics().framesSkipped) + " skipped, "
+            + std::to_string(f.renderer->statistics().framesOfSilence) + " of silence");
+        f.end();
+    }
+    {
+        Fixture f;
+        f.feed(0, 100 * Fixture::rate);
+        f.renderer->setRunning(true);
+        auto settled = [&](const char* what, int milliseconds) {
+            sleepFor(milliseconds);
+            f.forget();
+            sleepFor(500);
+            check(f.error() < 20 && !f.backwards && f.clock->runningTime(), std::string(what) + ": " + text(f.error()) + " ms");
+        };
+        settled("at first", 1000);
+        f.device->latency = 300000;
+        settled("latency from 40 to 300 ms", 1500);
+        f.device->latency = 20000;
+        settled("and to 20 ms", 1500);
+        f.device->skip = 30;
+        settled("30 buffers left out", 2000);
+        f.device->latency = 60000;
+        settled("latency 40 ms more, by the clock alone", 6000);
+        f.end();
+    }
+}
+
+void testOutputs()
+{
+    /** How fast the clock went over some time, in per mille. */
+    auto pace = [](Fixture& f, int milliseconds) {
+        int64_t start = MediaClockHaiku::systemTime(), from = f.clock->time();
+        sleepFor(milliseconds);
+        return 1000. * (f.clock->time() - from) / (MediaClockHaiku::systemTime() - start);
+    };
+    {
+        Fixture f;
+        f.device->isMissing = true;
+        f.feed(0, 100 * Fixture::rate);
+        f.renderer->setRunning(true);
+        check(until([&] { return f.count(Event::OutputFailed); }, 2000) && !f.renderer->isUsable(), "no output: reported");
+        double speed = pace(f, 500);
+        check(std::abs(speed - 1000) < 5, "the clock runs without: " + text(speed) + " per mille");
+        f.renderer->setRunning(false);
+        int64_t time = f.clock->time();
+        sleepFor(50);
+        check(f.clock->time() == time, "and can be held");
+        f.renderer->setRunning(true);
+        // Now there is one: audio joins where the clock is.
+        f.device->isMissing = false;
+        check(f.renderer->retryOutput() && f.renderer->isUsable(), "tried again");
+        f.stopFeeding();
+        int64_t from = f.clock->time();
+        f.renderer->flush(from);
+        f.feed(from * Fixture::rate / 1000000 / 1024 * 1024, 100 * Fixture::rate);
+        check(until([&] { return f.renderer->statistics().framesPlayed > 10000; }, 3000), "audio joins");
+        sleepFor(1000);
+        f.forget();
+        sleepFor(500);
+        check(f.error() < 20 && !f.backwards && f.count(Event::OutputFailed) == 1, "where the clock is: " + text(f.error()) + " ms");
+        f.end();
+    }
+    {
+        Fixture f;
+        f.device->timeToMake = 2500;
+        f.feed(0, 100 * Fixture::rate);
+        int64_t start = MediaClockHaiku::systemTime();
+        f.renderer->setRunning(true);
+        int64_t call = MediaClockHaiku::systemTime() - start;
+        until([&] { return f.clock->time() > 0; });
+        int64_t waited = MediaClockHaiku::systemTime() - start;
+        check(call < 20000 && waited > 400000 && waited < 900000, "an output that takes 2.5 s: the clock starts after " + std::to_string(waited / 1000) + " ms");
+        check(std::abs(pace(f, 500) - 1000) < 5, "and runs");
+        until([&] { return f.renderer->statistics().framesPlayed > 10000; });
+        sleepFor(1500);
+        f.forget();
+        sleepFor(500);
+        check(f.error() < 20 && !f.backwards && !f.count(Event::OutputFailed), "the audio joins late: " + text(f.error()) + " ms");
+        f.end();
+    }
+    {
+        Fixture f;
+        f.device->doesNotStart = true;
+        f.feed(0, 100 * Fixture::rate);
+        f.renderer->setRunning(true);
+        check(until([&] { return f.count(Event::OutputFailed); }, 2000) && std::abs(pace(f, 300) - 1000) < 5, "an output that does not start");
+        f.end();
+    }
+    {
+        Fixture f;
+        f.feed(0, 100 * Fixture::rate);
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 500000; });
+        f.device->isDead = true;
+        double speed = pace(f, 2000);
+        check(std::abs(speed - 1000) < 11 && !f.backwards, "an output that dies while playing: the clock goes on, " + text(speed) + " per mille");
+        check(f.count(Event::OutputFailed) == 1 && !f.device->alive, "reported once, and destroyed");
+        f.end();
+    }
+    {
+        Fixture f;
+        f.device->isDead = true;
+        f.feed(0, 100 * Fixture::rate);
+        f.renderer->setRunning(true);
+        check(until([&] { return f.count(Event::OutputFailed); }, 4000) && f.clock->time() > 0, "an output that never asks for audio (a mixer without a card)");
+        f.end();
+    }
+}
+
+void testRunningOut()
+{
+    constexpr int rate = Fixture::rate;
+    {
+        Fixture f;
+        f.feed(0, rate, false); // One second, and more to come.
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 900000; });
+        sleepFor(250);
+        int64_t held = f.clock->time();
+        sleepFor(100);
+        check(f.clock->time() == held && held > 900000 && held < 1100000, "decoding falls behind: the clock is held at " + std::to_string(held / 1000) + " ms");
+        f.feed(rate, 3 * rate);
+        check(until([&] { return f.clock->time() > held + 500000; }, 2000), "and goes on with more");
+        until([&] { return f.clock->time() > 3200000; });
+        auto played = f.played();
+        check(firstWrong(played, 0) < 0 && static_cast<int>(played.size()) >= 3 * rate - 1, "nothing lost: " + describe(played, 0));
+        check(!f.backwards, "the clock never went back");
+        f.end();
+    }
+    {
+        Fixture f;
+        f.feed(0, rate, false);
+        f.renderer->setRunning(true);
+        check(until([&] { return f.clock->time() > 1500000; }, 4000), "a track that ends without saying so: the clock goes on after a while");
+        f.end();
+    }
+    {
+        Fixture f;
+        f.renderer->setRunning(true);
+        int64_t start = MediaClockHaiku::systemTime();
+        check(until([&] { return f.clock->time() > 0; }, 2000) && MediaClockHaiku::systemTime() - start > 400000, "a track without anything: as well");
+        f.end();
+    }
+    {
+        Fixture f;
+        f.renderer->decoder().finish();
+        int64_t start = MediaClockHaiku::systemTime();
+        f.renderer->setRunning(true);
+        check(until([&] { return f.clock->time() > 0; }, 2000) && MediaClockHaiku::systemTime() - start < 300000, "a track that is over (a seek behind its end): at once");
+        f.end();
+    }
+    {
+        // As for playback at another rate, and back.
+        Fixture f;
+        f.feed(0, 100 * rate);
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 500000; });
+        f.renderer->setActive(false);
+        f.clock->setRate(2);
+        sleepFor(100);
+        f.forget();
+        int64_t from = f.clock->time();
+        sleepFor(500);
+        check(f.clock->time() - from > 950000 && f.played().empty(), "at twice the speed: silent, the clock at " + std::to_string((f.clock->time() - from) / 500) + " per mille");
+        f.stopFeeding();
+        f.clock->setRate(1);
+        f.renderer->setActive(true);
+        from = f.clock->time();
+        f.renderer->flush(from);
+        f.feed(from * rate / 1000000 / 1024 * 1024, 100 * rate);
+        until([&] { return f.renderer->statistics().framesPlayed > 40000; });
+        sleepFor(1000);
+        f.forget();
+        sleepFor(500);
+        check(f.error() < 20 && !f.backwards, "back at normal speed: " + text(f.error()) + " ms");
+        f.end();
+    }
+}
+
+void testVolumeAndSilence()
+{
+    Fixture f;
+    f.feed(0, 100 * Fixture::rate);
+    f.renderer->setVolume(.25);
+    f.renderer->setRunning(true);
+    until([&] { return f.clock->time() > 300000; });
+    auto last = [](Fixture& f) {
+        std::lock_guard locker { f.device->lock };
+        return f.device->buffers.back().samples[1];
+    };
+    check(last(f) == .25f, "volume 0.25");
+    f.renderer->setVolume(0);
+    sleepFor(100);
+    int64_t time = f.clock->time();
+    sleepFor(200);
+    check(!last(f) && f.clock->time() > time + 150000, "volume 0: silent, and goes on");
+    f.forget();
+    f.renderer->setVolume(NAN);
+    f.renderer->setVolume(7);
+    sleepFor(100);
+    float steepest = 0, before = 0;
+    {
+        std::lock_guard locker { f.device->lock };
+        for (auto& buffer : f.device->buffers) {
+            for (int i = 0; i < FakeOutput::bufferFrames; i++) {
+                steepest = std::max(steepest, std::abs(buffer.samples[2 * i + 1] - before));
+                before = buffer.samples[2 * i + 1];
+            }
+        }
+    }
+    check(before == 1 && steepest < .003, "up to 1 without a jump: at most " + std::to_string(steepest) + " a frame");
+    f.end();
+
+    Fixture g(true);
+    g.feed(0, 2 * Fixture::rate);
+    g.renderer->setRunning(true);
+    check(until([&] { return g.clock->time() > 2200000; }, 6000), "WEBKIT_MEDIA_SILENT: plays as always");
+    bool isZero = true;
+    size_t buffers = 0;
+    {
+        std::lock_guard locker { g.device->lock };
+        for (auto& buffer : g.device->buffers) {
+            buffers++;
+            isZero = isZero && std::all_of(buffer.samples.begin(), buffer.samples.end(), [](float sample) { return !std::memcmp(&sample, "\0\0\0\0", 4); });
+        }
+    }
+    check(isZero && buffers > 150, "every sample of " + std::to_string(buffers) + " buffers is 0");
+    auto statistics = g.renderer->statistics();
+    check(statistics.peak > .9 && statistics.framesPlayed == 2 * Fixture::rate, "though " + std::to_string(statistics.framesPlayed) + " frames with a peak of " + text(statistics.peak) + " went through");
+    g.end();
+
+    check(!Renderer::isSilentByEnvironment() == !getenv("WEBKIT_MEDIA_SILENT"), "the environment decides by default");
+}
+
+struct Clip {
+    Parameters parameters;
+    std::vector<AudioDecoderHaiku::Packet> packets;
+    int64_t end { 0 };
+};
+
+Clip load(const std::string& name, int64_t offset = 0)
+{
+    Clip clip;
+    AVFormatContext* format = nullptr;
+    if (avformat_open_input(&format, (fixtures + "/" + name).c_str(), nullptr, nullptr) < 0) {
+        fprintf(stderr, "cannot open %s\n", name.c_str());
+        exit(2);
+    }
+    auto* parameters = avcodec_parameters_alloc();
+    avcodec_parameters_copy(parameters, format->streams[0]->codecpar);
+    clip.parameters = share(parameters);
+    AVPacket* packet = av_packet_alloc();
+    while (av_read_frame(format, packet) >= 0) {
+        auto base = format->streams[0]->time_base;
+        int64_t time = av_rescale_q(packet->pts, base, { 1, 1000000 }) + offset, duration = av_rescale_q(packet->duration, base, { 1, 1000000 });
+        clip.packets.push_back({ std::unique_ptr<AVPacket, AudioDecoderHaiku::PacketDeleter>(av_packet_clone(packet)), clip.parameters, time, duration });
+        clip.end = std::max(clip.end, time + duration);
+        av_packet_unref(packet);
+    }
+    av_packet_free(&packet);
+    avformat_close_input(&format);
+    return clip;
+}
+
+/** @brief Decodes without a renderer or waiting: all samples of the clips, from @a startTime on. */
+struct Decoded {
+    std::vector<float> samples;
+    int rate { 0 };
+    bool hasFailed { false };
+    std::string error;
+    AudioDecoderHaiku::Statistics statistics;
+    size_t mostPackets { 0 };
+};
+
+Decoded decode(std::vector<Clip>&& clips, int64_t startTime = 0)
+{
+    auto ring = std::make_shared<AudioRingHaiku>();
+    auto failed = std::make_shared<std::atomic<int>>(0);
+    AudioDecoderHaiku decoder(ring, [failed](auto event) { *failed += event == AudioDecoderHaiku::Event::Failed; });
+    decoder.flush(startTime);
+    Decoded result;
+    std::vector<float> buffer(4096 * 2);
+    auto take = [&] {
+        size_t got = 0;
+        if (AudioRingHaiku::Reader reader { *ring })
+            got = reader.read(buffer.data(), 4096);
+        result.samples.insert(result.samples.end(), buffer.begin(), buffer.begin() + got * 2);
+        return got;
+    };
+    for (auto& clip : clips) {
+        for (auto& packet : clip.packets) {
+            while (!decoder.accepts() && !*failed) {
+                if (!take())
+                    sleepFor(1);
+            }
+            decoder.enqueue(std::move(packet));
+            result.mostPackets = std::max(result.mostPackets, decoder.statistics().queuedPackets);
+        }
+    }
+    decoder.finish();
+    for (int idle = 0; idle < 20000 && !*failed && !(ring->isComplete() && !ring->buffered()); idle++) {
+        if (!take())
+            sleepFor(1);
+    }
+    while (take()) { }
+    result.rate = ring->rate();
+    result.hasFailed = *failed;
+    result.error = decoder.errorMessage();
+    result.statistics = decoder.statistics();
+    return result;
+}
+
+/** @brief The largest jump between two frames against that of a 440 Hz sine at half of full scale. */
+double steepness(const Decoded& decoded, size_t from, size_t to)
+{
+    double steepest = 0;
+    for (size_t i = std::max<size_t>(from, 1); i < std::min(to, decoded.samples.size() / 2); i++)
+        steepest = std::max<double>(steepest, std::abs(decoded.samples[2 * i] - decoded.samples[2 * i - 2]));
+    return steepest / (.5 * 2 * M_PI * 440 / decoded.rate);
+}
+
+double loudness(const Decoded& decoded, int channel)
+{
+    // Without the beginning, where encoders overshoot.
+    double loudest = 0;
+    for (size_t i = decoded.rate / 5 * 2 + channel; i < decoded.samples.size(); i += 2)
+        loudest = std::max<double>(loudest, std::abs(decoded.samples[i]));
+    return loudest;
+}
+
+void testCodecs()
+{
+    for (const char* name : { "aac-44100.mp4", "aac-48000.mp4", "aac-mono.mp4", "aac-51.mp4", "opus.webm", "vorbis.webm" }) {
+        std::vector<Clip> clips;
+        clips.push_back(load(name));
+        const int64_t start = clips[0].packets[0].presentationTime;
+        auto decoded = decode(std::move(clips));
+        const double seconds = decoded.samples.size() / 2. / decoded.rate;
+        check(!decoded.hasFailed && std::abs(seconds - 2) < .05, std::string(name) + ": " + std::to_string(seconds) + " s at " + std::to_string(decoded.rate) + " Hz, first packet at " + std::to_string(start) + " us, silence " + std::to_string(decoded.statistics.silence) + ", cut "
+            + std::to_string(decoded.statistics.cut) + " " + decoded.error);
+        double left = loudness(decoded, 0), right = loudness(decoded, 1);
+        check(std::abs(left - .5) < .06 && std::abs(right - .5) < .06, "  as loud as it should be on both sides: " + std::to_string(left) + ", " + std::to_string(right));
+        check(steepness(decoded, decoded.rate / 10, decoded.rate * 19 / 10) < 1.15, "  and smooth: " + text(steepness(decoded, decoded.rate / 10, decoded.rate * 19 / 10) * 100) + " %");
+    }
+    {
+        // Encoder delay in the container (Opus: 6.5 ms) is cut: the sound begins with the file, at time 0.
+        std::vector<Clip> clips;
+        clips.push_back(load("opus.webm"));
+        auto decoded = decode(std::move(clips));
+        // To the millisecond to which WebM rounds the time of the first packet.
+        double best = 1;
+        int bestShift = 0;
+        for (int shift = -48; shift <= 48; shift++) {
+            double early = 0;
+            for (int i = 0; i < 480; i++)
+                early = std::max<double>(early, std::abs(decoded.samples[2 * i] - (i + shift < 0 ? 0 : .5 * std::sin(2 * M_PI * 440 * (i + shift) / 48000))));
+            if (early < best) {
+                best = early;
+                bestShift = shift;
+            }
+        }
+        check(best < .1, "Opus: its delay of 312 samples is cut; it begins " + std::to_string(bestShift) + " samples late, then at most " + std::to_string(best) + " off");
+    }
+    {
+        // Two files as segments of one stream, at other rates and channel counts: the output keeps its rate.
+        for (auto [first, second] : { std::pair { "aac-48000.mp4", "aac-44100.mp4" }, { "opus.webm", "vorbis.webm" }, { "aac-44100.mp4", "aac-51.mp4" }, { "aac-mono.mp4", "aac-48000.mp4" } }) {
+            std::vector<Clip> clips;
+            clips.push_back(load(first));
+            clips.push_back(load(second, 2000000));
+            auto decoded = decode(std::move(clips));
+            const double seconds = decoded.samples.size() / 2. / decoded.rate;
+            double late = steepness(decoded, decoded.rate * 21 / 10, decoded.rate * 39 / 10);
+            check(!decoded.hasFailed && std::abs(seconds - 4) < .05 && late < 1.15 && loudness(decoded, 1) < .6, std::string(first) + ", then " + second + ": " + std::to_string(seconds) + " s at " + std::to_string(decoded.rate) + " Hz, smooth to " + text(late * 100) + " %");
+        }
+    }
+    {
+        // In the middle: what is before the start is cut.
+        std::vector<Clip> clips;
+        clips.push_back(load("aac-48000.mp4"));
+        auto decoded = decode(std::move(clips), 1000000);
+        check(std::abs(decoded.samples.size() / 2. / 48000 - 1) < .03, "from 1 s on: " + std::to_string(decoded.samples.size() / 2. / 48000) + " s, " + std::to_string(decoded.statistics.cut) + " cut");
+    }
+}
+
+void testBadData()
+{
+    std::mt19937 random(9);
+    auto withParameters = [&](const char* what, auto change) {
+        Clip clip = load("aac-48000.mp4");
+        auto* parameters = avcodec_parameters_alloc();
+        avcodec_parameters_copy(parameters, clip.parameters.get());
+        change(*parameters);
+        auto shared = share(parameters);
+        for (auto& packet : clip.packets)
+            packet.parameters = shared;
+        std::vector<Clip> clips;
+        clips.push_back(std::move(clip));
+        auto decoded = decode(std::move(clips));
+        check(decoded.hasFailed || decoded.samples.size() > 100000, std::string(what) + ": " + (decoded.hasFailed ? "fails (" + decoded.error + ")" : "plays"));
+        return decoded.hasFailed;
+    };
+    check(withParameters("1000 channels", [](auto& p) { p.ch_layout = AV_CHANNEL_LAYOUT_STEREO; p.ch_layout.nb_channels = 1000; }), "  refused");
+    check(withParameters("-1 channels", [](auto& p) { p.ch_layout.nb_channels = -1; }), "  refused");
+    check(withParameters("2 GHz", [](auto& p) { p.sample_rate = 2000000000; }), "  refused");
+    withParameters("-5 Hz", [](auto& p) { p.sample_rate = -5; });
+    withParameters("0 Hz and 0 channels: the decoder knows", [](auto& p) { p.sample_rate = 0; p.ch_layout.nb_channels = 0; });
+    withParameters("random extradata", [&](auto& p) { for (int i = 0; i < p.extradata_size; i++) p.extradata[i] = random(); });
+    withParameters("no extradata", [](auto& p) { p.extradata_size = 0; });
+    check(withParameters("video codec", [](auto& p) { p.codec_id = AV_CODEC_ID_H264; }), "  refused");
+    check(withParameters("no such decoder", [](auto& p) { p.codec_id = AV_CODEC_ID_NONE; }), "  refused");
+    {
+        // PCM can claim any rate and channel count, packet by packet.
+        for (auto [rate, channels] : { std::pair { 192000, 2 }, { 4000, 2 }, { 3000, 2 }, { 48000, 8 } }) {
+            Clip clip { pcm(rate, channels), { }, 0 };
+            for (int i = 0; i < 40; i++) {
+                auto packet = numbered(clip.parameters, 0, 1000, i * 1000000ll * 1000 * 2 / channels / rate);
+                clip.packets.push_back(std::move(packet));
+            }
+            std::vector<Clip> clips;
+            clips.push_back(std::move(clip));
+            auto decoded = decode(std::move(clips));
+            check(decoded.hasFailed == (rate < 4000), std::to_string(rate) + " Hz, " + std::to_string(channels) + " channels: " + (decoded.hasFailed ? decoded.error : std::to_string(decoded.samples.size() / 2) + " frames"));
+        }
+        Clip clip { pcm(48000), { }, 0 };
+        for (int i = 0; i < 12; i++)
+            clip.packets.push_back(numbered(clip.parameters, 0, 200000, i * 1000000));
+        std::vector<Clip> clips;
+        clips.push_back(std::move(clip));
+        auto decoded = decode(std::move(clips));
+        check(decoded.hasFailed, "200000 samples in a frame: " + decoded.error);
+    }
+    {
+        // Times from the far ends of the range: whatever comes out, it can be stopped.
+        auto ring = std::make_shared<AudioRingHaiku>();
+        AudioDecoderHaiku decoder(ring, [](auto) { });
+        auto parameters = pcm(48000);
+        for (int64_t time : { INT64_MIN, INT64_MAX, int64_t(0), INT64_MIN + 1, INT64_MAX - 1 }) {
+            decoder.flush(time);
+            for (int64_t other : { INT64_MAX, INT64_MIN, int64_t(5) })
+                decoder.enqueue(numbered(parameters, 0, 480, other));
+            sleepFor(5);
+        }
+        check(ring->buffered() <= 24000, "impossible times: " + std::to_string(ring->buffered()) + " frames in the ring");
+    }
+    {
+        bool ended = true;
+        int failed = 0;
+        size_t frames = 0;
+        const char* files[] = { "aac-44100.mp4", "opus.webm", "vorbis.webm", "aac-51.mp4" };
+        for (int round = 0; round < 60; round++) {
+            Clip clip = load(files[round % 4]);
+            for (auto& packet : clip.packets) {
+                if (random() % 3)
+                    continue;
+                av_packet_make_writable(packet.data.get());
+                for (int i = 1 + random() % 5; i && packet.data->size; i--)
+                    packet.data->data[random() % packet.data->size] = random();
+                if (!(random() % 4) && packet.data->size > 4)
+                    av_shrink_packet(packet.data.get(), 1 + random() % (packet.data->size - 1));
+            }
+            std::vector<Clip> clips;
+            clips.push_back(std::move(clip));
+            auto decoded = decode(std::move(clips));
+            failed += decoded.hasFailed;
+            frames += decoded.samples.size() / 2;
+            ended = ended && (decoded.hasFailed || decoded.samples.size() > 1000);
+        }
+        check(ended, "60 damaged streams: all end; " + std::to_string(frames) + " frames, " + std::to_string(failed) + " failures");
+    }
+    {
+        Clip clip = load("aac-48000.mp4");
+        for (auto& packet : clip.packets) {
+            av_packet_make_writable(packet.data.get());
+            for (int i = 0; i < packet.data->size; i++)
+                packet.data->data[i] = 0xFF;
+        }
+        std::vector<Clip> clips;
+        clips.push_back(std::move(clip));
+        auto decoded = decode(std::move(clips));
+        check(decoded.hasFailed, "only garbage: " + decoded.error);
+    }
+}
+
+void testLimitsAndTeardown()
+{
+    {
+        auto ring = std::make_shared<AudioRingHaiku>();
+        std::atomic<int> asked { 0 };
+        AudioDecoderHaiku decoder(ring, [&](auto event) { asked += event == AudioDecoderHaiku::Event::NeedsInput; });
+        auto parameters = pcm(48000);
+        size_t accepted = 0, most = 0;
+        for (int64_t end = MediaClockHaiku::systemTime() + 500000; MediaClockHaiku::systemTime() < end;) {
+            if (decoder.accepts())
+                decoder.enqueue(numbered(parameters, accepted * 480, 480, accepted * 10000)), accepted++;
+            most = std::max(most, decoder.statistics().queuedPackets);
+        }
+        check(most <= 101 && ring->buffered() == 24000, "nothing is taken: at most " + std::to_string(most) + " packets (1 s) queued, " + std::to_string(ring->buffered()) + " frames in the ring, " + std::to_string(accepted) + " packets accepted in all");
+        decoder.requestInput();
+        std::vector<float> buffer(4800 * 2);
+        for (int i = 0; i < 40 && !asked; i++) {
+            if (AudioRingHaiku::Reader reader { *ring })
+                reader.read(buffer.data(), 4800);
+            sleepFor(20);
+        }
+        check(asked == 1, "asks for input when half empty");
+    }
+    auto device = std::make_shared<Device>();
+    std::mt19937 random(5);
+    double longest = 0;
+    for (int i = 0; i < 60; i++) {
+        device->timeToMake = i % 5 ? 0 : 30;
+        Fixture f(false, device);
+        f.feed(0, 100 * Fixture::rate);
+        f.renderer->setRunning(true);
+        std::this_thread::sleep_for(std::chrono::microseconds(random() % 40000));
+        f.stopFeeding();
+        int64_t start = MediaClockHaiku::systemTime();
+        f.renderer = nullptr;
+        longest = std::max(longest, (MediaClockHaiku::systemTime() - start) / 1000.);
+        // The device's observer belongs to the fixture.
+    }
+    check(until([&] { return !device->alive; }), "60 renderers destroyed at random moments: " + std::to_string(device->made) + " outputs made, all destroyed");
+    printf("  destructor at most %.2f ms\n", longest);
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc < 2)
+        return 2;
+    fixtures = argv[1];
+    av_log_set_level(AV_LOG_QUIET);
+    const std::pair<const char*, void (*)()> tests[] = { { "clock", testClock }, { "ring", testRing }, { "interleavings", testInterleavings }, { "playing", testPlaying }, { "pause", testPause }, { "seek", testSeek }, { "joins", testJoins }, { "sync", testSync },
+        { "outputs", testOutputs }, { "running-out", testRunningOut }, { "volume", testVolumeAndSilence }, { "codecs", testCodecs }, { "bad-data", testBadData }, { "limits", testLimitsAndTeardown } };
+    int failed = 0;
+    for (auto& [name, test] : tests) {
+        if (argc > 2 && strcmp(argv[2], name))
+            continue;
+        printf("== %s\n", name);
+        failures = 0;
+        test();
+        printf("%s\n", failures ? "FAILED" : "PASSED");
+        failed += !!failures;
+        fflush(stdout);
+    }
+    return failed;
+}
