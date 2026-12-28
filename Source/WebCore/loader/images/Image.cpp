@@ -336,7 +336,8 @@ void Image::fillWithSolidColor(GraphicsContext& ctxt, const FloatRect& dstRect, 
         return;
 
     CompositeOperator previousOperator = ctxt.compositeOperation();
-    ctxt.setCompositeOperation(color.isOpaque() && op == CompositeOperator::SourceOver ? CompositeOperator::Copy : op);
+    // Copy is only the same as SourceOver when the context's alpha leaves the color opaque.
+    ctxt.setCompositeOperation(color.isOpaque() && ctxt.alpha() == 1 && op == CompositeOperator::SourceOver ? CompositeOperator::Copy : op);
     ctxt.fillRect(dstRect, color);
     ctxt.setCompositeOperation(previousOperator);
 }

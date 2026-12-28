@@ -30,7 +30,7 @@
 #include "FontCascade.h"
 #include "FontDescription.h"
 #include "FontSelector.h"
-#include "GraphicsContext.h"
+#include "GraphicsContextHaiku.h"
 #include "TextEncoding.h"
 #include "NotImplemented.h"
 #include <wtf/text/CString.h>
@@ -49,7 +49,7 @@ void FontCascade::drawGlyphs(GraphicsContext& graphicsContext, const FontBase& f
     BView* view = graphicsContext.platformContext();
     view->PushState();
 
-    rgb_color color = graphicsContext.fillColor();
+    rgb_color color = static_cast<GraphicsContextHaiku&>(graphicsContext).viewColor(graphicsContext.fillColor());
 
     if (color.alpha < 255 || graphicsContext.isInTransparencyLayer())
         view->SetDrawingMode(B_OP_ALPHA);

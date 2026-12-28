@@ -118,7 +118,7 @@ public:
 #endif
 
 #if USE(HAIKU)
-    const BGradient& getHaikuGradient() const;
+    const BGradient& getHaikuGradient(float globalAlpha, bool premultiplied) const;
 #endif
 
 #if USE(CG)
@@ -149,6 +149,8 @@ private:
 
 #if USE(HAIKU)
     mutable std::unique_ptr<BGradient> m_gradient;
+    mutable float m_gradientAlpha { 1 }; // the global alpha in m_gradient's colors
+    mutable bool m_gradientIsPremultiplied { false }; // by the global alpha, see colorWithGlobalAlpha
 #endif
 
     mutable WeakHashSet<RenderingResourceObserver> m_observers;
