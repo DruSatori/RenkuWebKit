@@ -33,6 +33,7 @@
 #include <WebCore/PlatformDisplayHaiku.h>
 #include <wtf/Language.h>
 #include <wtf/LogInitialization.h>
+#include <wtf/WTFProcess.h>
 
 namespace WebKit {
 
@@ -55,6 +56,15 @@ void WebProcess::platformInitializeProcess(const AuxiliaryProcessInitializationP
 void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParameters&&)
 {
     notImplemented();
+}
+
+void WebProcess::stopRunLoop()
+{
+    // The main RunLoop is only a handler in the looper of WebProcessApp. RunLoop::stop() removes it, but
+    // BApplication::Run() keeps waiting for messages, so the process would never end: its connection to the
+    // UI process is already closed, and nothing else would tell it to quit. Exit like callExit() does when
+    // the UI process closes the connection first, without running global destructors under the other threads.
+    terminateProcess(EXIT_SUCCESS);
 }
 
 void WebProcess::platformTerminate()
