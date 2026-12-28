@@ -704,14 +704,17 @@ async function benchmark() {
     log(`viewport ${innerWidth}x${innerHeight}`);
     for (const [height, rate] of [[480, 30], [720, 30], [1080, 30], [1080, 60]])
         await benchmarkRepaint(height, rate);
-    for (const name of ["480p30-h264.mp4", "480p30-vp9.webm", "720p30-h264.mp4", "720p30-vp9.webm", "1080p30-h264.mp4", "1080p30-vp9.webm", "1080p60-h264.mp4"]) {
+    // The last one is shown smaller than it is.
+    for (const [clip, width, height] of [["480p30-h264.mp4"], ["480p30-vp9.webm"], ["720p30-h264.mp4"], ["720p30-vp9.webm"], ["1080p30-h264.mp4"], ["1080p30-vp9.webm"], ["1080p60-h264.mp4"],
+        ["1080p30-h264.mp4", 1280, 720]]) {
+        const name = width ? `${clip} at ${width}x${height}` : clip;
         const mediaSource = await setUp();
-        const sourceBuffer = mediaSource.addSourceBuffer(name.endsWith("webm") ? vp9 : "video/mp4; codecs=\"avc1.64002a\"");
-        const data = new Uint8Array(await (await fetch(`clips/${name}`)).arrayBuffer());
+        const sourceBuffer = mediaSource.addSourceBuffer(clip.endsWith("webm") ? vp9 : "video/mp4; codecs=\"avc1.64002a\"");
+        const data = new Uint8Array(await (await fetch(`clips/${clip}`)).arrayBuffer());
         await appendBuffer(sourceBuffer, data.subarray(0, 1 << 20));
         await until(() => video.videoWidth);
-        video.width = video.videoWidth;
-        video.height = video.videoHeight;
+        video.width = width || video.videoWidth;
+        video.height = height || video.videoHeight;
         const box = video.getBoundingClientRect();
         log(`  ${name}: the video is at ${box.left},${box.top}, ${box.width}x${box.height}; ${Math.max(0, Math.min(box.right, innerWidth) - box.left)}x${Math.max(0, Math.min(box.bottom, innerHeight) - box.top)} of it is visible; ${box.width === video.videoWidth && box.height === video.videoHeight ? "not scaled" : "scaled"} (${video.videoWidth}x${video.videoHeight})`);
         for (let at = 1 << 20; at < data.length; at += 1 << 20)

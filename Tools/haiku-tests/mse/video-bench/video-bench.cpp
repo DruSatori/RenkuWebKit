@@ -31,6 +31,7 @@ extern "C" {
 
 #if defined(__HAIKU__)
 #include <Application.h>
+#include "VideoBitmapDrawingHaiku.h"
 #include <AffineTransform.h>
 #include <Bitmap.h>
 #include <View.h>
@@ -64,7 +65,7 @@ struct PageTimes {
     Times same, scaled, background, undone, undoneScaled;
 };
 
-/** @brief Draws as a WebKit page does: under a transform that moves by whole pixels. Then with that transform undone. */
+/** @brief Draws as a WebKit page does: under a transform that moves by whole pixels. Then as the player does. */
 static void paintAsPage(BView& view, BBitmap& bitmap, int width, int height, PageTimes& times)
 {
     const BRect scaled(0, 0, width - 1, height - 1);
@@ -95,13 +96,9 @@ static void paintAsPage(BView& view, BBitmap& bitmap, int width, int height, Pag
         view.SetHighColor(255, 255, 255, 255);
         view.FillRect(bitmap.Bounds());
     });
-    view.PushState();
-    BAffineTransform back;
-    back.TranslateBy(-13, -13);
-    view.SetTransform(back);
-    time(times.undone, [&] { draw(bitmap.Bounds().OffsetToCopy(13, 13)); });
-    time(times.undoneScaled, [&] { draw(scaled.OffsetToCopy(13, 13)); });
-    view.PopState();
+    // What the player does.
+    time(times.undone, [&] { WebCore::drawVideoBitmap(view, bitmap, bitmap.Bounds()); });
+    time(times.undoneScaled, [&] { WebCore::drawVideoBitmap(view, bitmap, scaled); });
     view.PopState();
 }
 
@@ -251,7 +248,7 @@ int main(int argc, char** argv)
         printf("%-18s %6zu %7.2f | %6.2f / %6.2f | %6.2f / %6.2f | %6.2f / %6.2f | %6.2f / %6.2f | mean %6.2f ms = %3.0f%% of the period; all %.0f ms\n", name, decode.values.size(), period,
             decode.at(.5), decode.at(.95), convert.at(.5), convert.at(.95), paint.at(.5), paint.at(.95), paintScaled.at(.5), paintScaled.at(.95), needed, needed / period * 100, total);
 #if defined(__HAIKU__)
-        printf("    under a moving transform: 1:1 %.2f, scaled %.2f, clear and white background %.2f; transform undone: 1:1 %.2f, scaled %.2f ms\n", page.same.at(.5), page.scaled.at(.5),
+        printf("    under a moving transform: 1:1 %.2f, scaled %.2f, clear and white background %.2f; as the player: 1:1 %.2f, scaled %.2f ms\n", page.same.at(.5), page.scaled.at(.5),
             page.background.at(.5), page.undone.at(.5), page.undoneScaled.at(.5));
 #endif
         fflush(stdout);

@@ -12,8 +12,8 @@
 #include "FloatRect.h"
 #include "GraphicsContext.h"
 #include "MediaClockHaiku.h"
+#include "VideoBitmapDrawingHaiku.h"
 #include <Bitmap.h>
-#include <View.h>
 #include <wtf/MainThread.h>
 #include <wtf/text/MakeString.h>
 
@@ -133,12 +133,8 @@ void VideoPresenterBitmapHaiku::paint(GraphicsContext& context, const FloatRect&
     if (target == PaintTarget::Page)
         m_paintCounter.pagePainted(start);
     auto& bitmap = static_cast<BitmapHaiku&>(*m_bitmap).bitmap();
-    BView* view = context.platformContext();
-    view->PushState(); // GraphicsContextHaiku relies on the view staying in B_OP_ALPHA
-    view->SetDrawingMode(B_OP_COPY);
     // Waits until app_server has drawn it, so the converter can have the bitmap again whenever the next frame is shown.
-    view->DrawBitmap(&bitmap, bitmap.Bounds(), rect, B_FILTER_BITMAP_BILINEAR);
-    view->PopState();
+    drawVideoBitmap(*context.platformContext(), bitmap, rect); // GraphicsContextHaiku relies on the view staying in B_OP_ALPHA
     m_paintTime += MediaClockHaiku::systemTime() - start;
     m_paints++;
 }
