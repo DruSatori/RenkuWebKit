@@ -13,8 +13,8 @@ ffmpeg; the second writes the expected values), copy this directory to the test 
 then start Kite with WEBKIT_MSE=1 in its environment (the MSE engine is off without it) and open
 http://localhost:8000/mse-append.html
 
-Unattended: ?auto=on runs every case and ?auto=off (for a browser without WEBKIT_MSE=1) checks that no type is
-supported. Every log line is then also POSTed to log on the same server; the last one starts with SUMMARY.
+Unattended: ?auto=on runs every case and ?auto=off (for a browser without WEBKIT_MSE=1) checks that the MSE
+interfaces do not exist: in the page, a worker and iframes, and again after navigating to the page a second time. Every log line is then also POSTed to log on the same server; the last one starts with SUMMARY.
 -->
 <html>
 <head>
@@ -164,7 +164,7 @@ function watch(target, name, events) {
 }
 
 for (const [type, expected] of typeChecks) {
-    const supported = window.MediaSource ? MediaSource.isTypeSupported(type) : "no MediaSource";
+    const supported = window.MediaSource ? MediaSource.isTypeSupported(type) : false;
     const row = document.getElementById("types").insertRow();
     row.insertCell().textContent = type;
     row.insertCell().textContent = supported;
@@ -309,28 +309,248 @@ async function testEviction() {
     check(false, `no eviction after 20000 appends: buffered ${ranges(sourceBuffer.buffered)}`);
 }
 
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const h264 = "video/mp4; codecs=\"avc1.64000d\"";
+
+async function load(file, copies = 1) {
+    const data = new Uint8Array(await (await fetch(`fixtures/${file}`)).arrayBuffer());
+    const result = new Uint8Array(data.length * copies);
+    for (let i = 0; i < copies; i++)
+        result.set(data, i * data.length);
+    return result;
+}
+
+// Aborts appends at different moments. bigAppend takes long enough to be parsed that some aborts come during it.
+async function testAbort() {
+    log("=== abort() during an append");
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer(h264);
+    const small = await load("avc.mp4");
+    const bigAppend = await load("avc.mp4", 200);
+    await appendBuffer(sourceBuffer, small);
+    let late = 0, stuck = 0, during = 0;
+    for (let i = 0; i < 40; i++) {
+        sourceBuffer.timestampOffset = 100;
+        let ends = 0, aborts = 0;
+        const count = event => { event.type === "abort" ? aborts++ : ends++; };
+        sourceBuffer.addEventListener("abort", count);
+        sourceBuffer.addEventListener("updateend", count);
+        sourceBuffer.appendBuffer(bigAppend);
+        const until = performance.now() + i;
+        while (sourceBuffer.updating && performance.now() < until)
+            await pause(0);
+        const wasUpdating = sourceBuffer.updating;
+        sourceBuffer.abort();
+        const atAbort = ranges(sourceBuffer.buffered);
+        await pause(60);
+        if (wasUpdating) {
+            during++;
+            // Nothing of the aborted append may show up later; exactly one abort and one updateend event.
+            late += ranges(sourceBuffer.buffered) !== atAbort;
+            stuck += sourceBuffer.updating || aborts !== 1 || ends !== 1;
+        }
+        sourceBuffer.removeEventListener("abort", count);
+        sourceBuffer.removeEventListener("updateend", count);
+        if (sourceBuffer.buffered.length > 1) {
+            sourceBuffer.remove(50, Infinity);
+            await waitFor(sourceBuffer, "updateend");
+        }
+    }
+    log(`  ${during} of 40 aborts came during the append`);
+    check(during >= 5, `at least 5 aborts came during the append (${during})`);
+    check(!late, `frames of an aborted append appeared after abort() ${late} times, expected 0`);
+    check(!stuck, `wrong events or updating after abort() ${stuck} times, expected 0`);
+    // Shows frames that got into the SourceBuffer unnoticed, at 100 s.
+    sourceBuffer.timestampOffset = 2;
+    await appendBuffer(sourceBuffer, small);
+    checkRanges(sourceBuffer.buffered, [[0.08, 4.08]], "appending after the aborts: buffered");
+
+    // An append that is aborted in the middle of a segment leaves no partial data behind.
+    sourceBuffer.timestampOffset = 4;
+    await appendBuffer(sourceBuffer, small.subarray(0, 40000));
+    sourceBuffer.abort();
+    await appendBuffer(sourceBuffer, small);
+    checkRanges(sourceBuffer.buffered, [[0.08, 6.08]], "abort() after part of a segment, then all of it: buffered");
+}
+
+async function testOperationsAroundAppends() {
+    log("=== remove(), changeType() and several SourceBuffers around appends");
+    const mediaSource = await setUp();
+    const [video1, audio1] = [mediaSource.addSourceBuffer(h264), mediaSource.addSourceBuffer("audio/mp4; codecs=\"mp4a.40.2\"")];
+    const videoData = await load("avc.mp4", 20);
+    const audioData = await load("aac.mp4", 20);
+
+    // Both at once, without waiting for one another.
+    await Promise.all([appendBuffer(video1, videoData), appendBuffer(audio1, audioData)]);
+    checkRanges(video1.buffered, [[0.08, 2.08]], "two SourceBuffers at once: video buffered");
+    checkRanges(audio1.buffered, [[0, 2.021]], "two SourceBuffers at once: audio buffered");
+
+    // remove() in the updateend handler of an append, i.e. as early as it is allowed; during it, it throws.
+    video1.timestampOffset = 10;
+    let thrown = "nothing";
+    const removed = new Promise(resolve => {
+        video1.addEventListener("updateend", () => {
+            video1.remove(10, 20);
+            video1.addEventListener("updateend", resolve, { once: true });
+        }, { once: true });
+    });
+    video1.appendBuffer(videoData);
+    try {
+        video1.remove(0, 1);
+    } catch (e) {
+        thrown = e.name;
+    }
+    check(thrown === "InvalidStateError", `remove() during an append threw ${thrown}, expected InvalidStateError`);
+    await removed;
+    checkRanges(video1.buffered, [[0.08, 2.08]], "remove() straight after an append: buffered");
+
+    // changeType() within the container, also straight after aborting an append.
+    if (video1.changeType) {
+        video1.changeType("video/mp4; codecs=\"av01.0.00M.08\"");
+        video1.timestampOffset = 4;
+        await appendBuffer(video1, await load("av1.mp4"));
+        checkRanges(video1.buffered, [[0.08, 2.08], [4, 6]], "changeType() to AV1 in MP4: buffered");
+        video1.appendBuffer(await load("av1.mp4", 20));
+        await pause(0);
+        video1.abort();
+        video1.changeType(h264);
+        video1.timestampOffset = 8;
+        await appendBuffer(video1, await load("avc.mp4"));
+        checkRanges(video1.buffered, [[0.08, 2.08], [4, 6], [8.08, 10.08]], "abort(), changeType() back: buffered");
+        thrown = "nothing";
+        try {
+            video1.changeType("video/webm; codecs=\"vp9\"");
+        } catch (e) {
+            thrown = e.name;
+        }
+        log(`  changeType() to another container: ${thrown}`);
+    } else
+        check(false, "changeType() exists");
+}
+
+async function testTeardown() {
+    log("=== removeSourceBuffer() and losing the player during an append");
+    // Below the 16 MB a SourceBuffer accepts before it knows its tracks.
+    const data = await load("avc.mp4", 150);
+    const small = await load("avc.mp4");
+    let removals = 0, teardowns = 0;
+    for (let i = 0; i < 15; i++) {
+        const mediaSource = await setUp();
+        const [a, b] = [mediaSource.addSourceBuffer(h264), mediaSource.addSourceBuffer(h264)];
+        a.appendBuffer(data);
+        b.appendBuffer(data);
+        for (const until = performance.now() + i * 2; performance.now() < until;)
+            await pause(0);
+        removals += a.updating;
+        mediaSource.removeSourceBuffer(a);
+        await pause(0);
+        teardowns += b.updating;
+        if (i % 3 === 0)
+            video.removeAttribute("src");
+        if (i % 3 !== 1)
+            video.load();
+    }
+    await pause(200);
+    check(removals >= 3 && teardowns >= 3, `${removals} removals and ${teardowns} teardowns came during an append, expected at least 3 each`);
+    // Everything still works afterwards.
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer(h264);
+    await appendBuffer(sourceBuffer, small);
+    checkRanges(sourceBuffer.buffered, [[0.08, 2.08]], "a new MediaSource afterwards: buffered");
+}
+
+async function testTooLarge() {
+    log("=== a fragment declared larger than the parser accepts");
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer(h264);
+    await appendBuffer(sourceBuffer, await load("dash-mp4/init-0.m4s"));
+    // An empty "moof" (8 bytes), then an "mdat" header declaring 1 GB.
+    const errored = new Promise(resolve => sourceBuffer.addEventListener("error", () => resolve(true), { once: true }));
+    sourceBuffer.appendBuffer(new Uint8Array([0, 0, 0, 8, 0x6D, 0x6F, 0x6F, 0x66, 0x40, 0, 0, 0, 0x6D, 0x64, 0x61, 0x74]));
+    check(await Promise.race([errored, pause(5000)]) === true, "the append fails with an error event");
+    check(mediaSource.readyState !== "open", `readyState ${mediaSource.readyState}, expected not open`);
+}
+
+const interfaces = ["MediaSource", "ManagedMediaSource", "SourceBuffer", "ManagedSourceBuffer", "SourceBufferList",
+    "BufferedChangeEvent", "MediaSourceHandle", "WebKitMediaSource"];
+
+const interfacesIn = global => interfaces.filter(name => name in global);
+
+/** The interfaces that exist in a same-origin iframe, before and after it has loaded a document. */
+async function interfacesInFrame() {
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    const initial = interfacesIn(frame.contentWindow);
+    const loaded = new Promise(resolve => { frame.onload = resolve; });
+    frame.src = "fixtures/expected.json";
+    await loaded;
+    if (!frame.contentWindow.location.href.endsWith("expected.json"))
+        throw new Error(`the iframe is at ${frame.contentWindow.location.href}`);
+    const result = [initial, interfacesIn(frame.contentWindow)];
+    frame.remove();
+    return result;
+}
+
+/** The interfaces that exist in a dedicated worker. */
+function interfacesInWorker() {
+    const source = `postMessage(${JSON.stringify(interfaces)}.filter(name => name in self))`;
+    const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+    return new Promise((resolve, reject) => {
+        worker.onmessage = event => resolve(event.data);
+        worker.onerror = () => reject(new Error("worker error"));
+    });
+}
+
 document.getElementById("play").onclick = () => guarded(testPlay);
 document.getElementById("evict").onclick = () => guarded(testEviction);
 document.getElementById("clear").onclick = () => { logElement.textContent = ""; };
 
 async function runUnattended() {
     log(`auto=${auto} ${navigator.userAgent}`);
-    log("=== types");
-    check(!!window.MediaSource, "window.MediaSource exists");
-    for (const [type, supported] of typeChecks) {
-        const expected = auto === "on" && supported;
-        const actual = MediaSource.isTypeSupported(type);
-        check(actual === expected, `isTypeSupported(${type}) ${actual}, expected ${expected}`);
-    }
     let cases = 1;
-    if (auto === "on") {
+    const query = new URLSearchParams(location.search);
+    if (auto === "off" && query.has("checks")) {
+        // The second load; the first one's counts are in the URL.
+        checks = Number(query.get("checks"));
+        failures = Number(query.get("failures"));
+        log("=== interfaces after a second navigation");
+        check(!interfacesIn(window).length, `in the page: ${interfacesIn(window).join(", ") || "none"}, expected none`);
+    } else if (auto === "off") {
+        log("=== interfaces");
+        for (const name of interfaces)
+            check(!(name in window), `${name} in window: ${name in window}, expected false`);
+        for (const [object, name] of [[TextTrack, "sourceBuffer"], [window.VideoTrack, "sourceBuffer"], [window.AudioTrack, "sourceBuffer"]])
+            check(!object || !(name in object.prototype), `${object && object.name}.${name} does not exist`);
+        const inWorker = await interfacesInWorker();
+        check(!inWorker.length, `in a worker: ${inWorker.join(", ") || "none"}, expected none`);
+        // The progressive player must not claim MediaSource playback either.
+        const info = navigator.mediaCapabilities && await navigator.mediaCapabilities.decodingInfo({ type: "media-source",
+            video: { contentType: "video/mp4; codecs=\"avc1.42E01E\"", width: 320, height: 240, bitrate: 100000, framerate: 25 } }).catch(() => null);
+        check(!info || !info.supported, `mediaCapabilities media-source supported: ${info ? info.supported : "(no answer)"}, expected not`);
+        const [initial, loaded] = await interfacesInFrame();
+        check(!initial.length, `in a new iframe: ${initial.join(", ") || "none"}, expected none`);
+        check(!loaded.length, `in a loaded iframe: ${loaded.join(", ") || "none"}, expected none`);
+        await posted;
+        location.search = `?auto=off&checks=${checks}&failures=${failures}`;
+        return;
+    } else {
+        log("=== types");
+        check(!!window.MediaSource, "window.MediaSource exists");
+        for (const [type, expected] of typeChecks) {
+            const actual = MediaSource.isTypeSupported(type);
+            check(actual === expected, `isTypeSupported(${type}) ${actual}, expected ${expected}`);
+        }
+        // MSE in workers and Managed Media Source are not part of this port.
+        const inWorker = await interfacesInWorker();
+        check(!inWorker.length, `in a worker: ${inWorker.join(", ") || "none"}, expected none`);
         for (const name of Object.keys(fixtures)) {
             await guarded(() => run(name), 60);
             cases++;
         }
-        await guarded(testPlay, 60);
-        await guarded(testEviction);
-        cases += 2;
+        for (const [test, seconds] of [[testPlay, 60], [testAbort, 120], [testOperationsAroundAppends, 60], [testTeardown, 120], [testTooLarge, 60], [testEviction, 1200]]) {
+            await guarded(test, seconds);
+            cases++;
+        }
     }
     log(`SUMMARY ${failures ? "FAIL" : "PASS"} auto=${auto} cases=${cases} checks=${checks} failures=${failures}`);
     await posted;

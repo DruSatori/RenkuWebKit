@@ -44,9 +44,16 @@ namespace WebCore {
  * it; the last such block of a Cluster gets the largest duration seen on its track, else the track's frame rate
  * (as Chromium's WebM parser does). So the frames reported do not depend on how the stream was split into appends.
  *
+ * Memory: a unit (initialization segment, "moof" with its "mdat", WebM element) is buffered until it is complete, so
+ * its declared size is limited (defaultMaximumUnitSize), together with what has been collected of an initialization
+ * segment; a larger one is a parse error as soon as its header is seen, and so is an unknown size, except of a WebM
+ * Segment or Cluster, whose children are read one by one. The same limit applies to the WebM blocks held back for a
+ * duration. append() also checks the outcome (isWithinLimit()). Boxes and elements that are only skipped are not
+ * buffered. An append to an incomplete unit costs its own size, not the unit's.
+ *
  * The class only uses FFmpeg and the C++ standard library (no WTF), so that it can be built and tested on the build
- * host (Tools/haiku-tests/mse/demuxer-test). It is not thread-safe; SourceBufferPrivateHaiku calls it on its
- * dispatcher only.
+ * host (Tools/haiku-tests/mse/demuxer-test). It is not thread-safe; SourceBufferPrivateHaiku
+ * calls it on one serial queue.
  */
 class MediaSourceDemuxerHaiku {
 public:
@@ -86,6 +93,8 @@ public:
         int64_t decodeTime { 0 };
         int64_t duration { 0 };
         bool isSync { false };
+        uint32_t width { 0 }; /**< Of its track in the current initialization segment; 0 unless it is video. */
+        uint32_t height { 0 };
         PacketPtr packet; /**< The coded frame, ready for libavcodec (milestone 2). */
     };
 
@@ -103,7 +112,13 @@ public:
         virtual void demuxerDidParseSample(Sample&&) = 0;
     };
 
-    explicit MediaSourceDemuxerHaiku(Container);
+    /**
+     * @brief Largest unit accepted: 128 MiB, a 10 s segment at 107 Mbit/s, above the peak rate of UHD Blu-ray over
+     * typical segment lengths and well below the 304 MB a whole SourceBuffer may hold.
+     */
+    static constexpr size_t defaultMaximumUnitSize = 128 * 1024 * 1024;
+
+    explicit MediaSourceDemuxerHaiku(Container, size_t maximumUnitSize = defaultMaximumUnitSize);
     ~MediaSourceDemuxerHaiku();
 
     /**
@@ -118,7 +133,14 @@ public:
      * initialization segment, as the MSE spec requires. */
     void resetParserState();
 
+    /** @brief resetParserState() for when the client ignored what the last append() reported: also goes back to the
+     * initialization segment from before that append, so that both sides agree on the tracks. */
+    void discardLastAppend();
+
     const std::string& errorMessage() const { return m_error; }
+
+    /** @brief Bytes kept for an incomplete unit or initialization segment: at most the limit and two headers. */
+    size_t bufferedSize() const { return m_buffer.size() + m_pendingInitializationSegment.size(); }
 
     /** @brief The four-character code used for @a codecID in Track::codec, or "" if it has none. */
     static std::string codecFourCC(int codecID);
@@ -137,15 +159,31 @@ private:
     bool deliverSamples(bool endsCluster, Client&);
     bool fail(std::string&& message);
 
+    struct InitializationState {
+        std::vector<uint8_t> data; /**< The initialization segment; prefix of every demuxed unit. */
+        std::vector<Track> tracks;
+        std::vector<uint64_t> streamTrackIDs; /**< Track ID of each libavformat stream of data. */
+        std::vector<TrackDefaults> trackDefaults; /**< MP4 only. */
+    };
+
+    /** @brief Whether a unit of @a size bytes, headers included, may be buffered now. */
+    bool canBuffer(uint64_t size) const;
+    bool isWithinLimit() const;
+    bool failUnitTooLarge();
+    /** @brief Consumes a box or element of @a size bytes at @a offset of m_buffer that need not be complete. */
+    void skip(size_t& offset, uint64_t size);
+
     const Container m_container;
+    const size_t m_maximumUnitSize;
     std::vector<uint8_t> m_buffer; /**< Unconsumed input. */
     std::vector<uint8_t> m_pendingInitializationSegment; /**< Initialization segment being collected. */
-    std::vector<uint8_t> m_initializationSegment; /**< Last complete one; prefix of every demuxed unit. */
-    std::vector<Track> m_tracks; /**< Tracks of m_initializationSegment. */
-    std::vector<uint64_t> m_streamTrackIDs; /**< Track ID of each libavformat stream of m_initializationSegment. */
-    std::vector<TrackDefaults> m_trackDefaults; /**< MP4 only. */
+    std::shared_ptr<const InitializationState> m_initialization; /**< Last complete one, or null. */
+    std::shared_ptr<const InitializationState> m_initializationBeforeLastAppend;
+    uint64_t m_skipRemaining { 0 }; /**< Bytes still to come of a box or element that is skipped. */
     std::vector<uint64_t> m_webmTrackNumbers; /**< TrackNumbers of the last WebM Tracks element, in stream order. */
-    std::vector<std::pair<uint64_t, int64_t>> m_maximumDurations; /**< Per track, for WebM blocks without one. */
+    /** Per track of m_initialization, in its time base: the longest duration seen, for WebM blocks without one. */
+    std::vector<std::pair<uint64_t, int64_t>> m_maximumDurations;
+    std::vector<std::pair<uint64_t, int64_t>> m_maximumDurationsBeforeLastAppend;
 
     struct HeldSample {
         Sample sample;

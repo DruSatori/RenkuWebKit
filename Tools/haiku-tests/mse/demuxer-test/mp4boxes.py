@@ -216,6 +216,9 @@ def variants(source, outdir):
     zeroed = retime(audio, [1024, 1024, 0, 1024, 0])
     write("good-zero-duration.mp4", audio_only, *(fragment([a([c])]) for c in chunks(zeroed, 10)))
 
+    # One frame of 48 MB, for ParserStateTest.
+    write("big-unit.mp4", audio_only, fragment([a([[(0, 0, 1024, 0, bytes(48 << 20))]])]))
+
     first, second = chunks(vfr, 12)[:2]
     good = fragment([v([first])])
 

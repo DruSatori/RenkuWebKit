@@ -53,6 +53,10 @@
 #include <pal/system/ios/Device.h>
 #endif
 
+#if PLATFORM(HAIKU)
+#include "MediaSourceSwitchHaiku.h"
+#endif
+
 #if __has_include(<WebKitAdditions/SettingsBaseAdditions.cpp>)
 #include <WebKitAdditions/SettingsBaseAdditions.cpp>
 #endif
@@ -98,7 +102,11 @@ void SettingsBase::initializeDefaultFontFamilies()
 #if ENABLE(MEDIA_SOURCE)
 bool SettingsBase::platformDefaultMediaSourceEnabled()
 {
+#if PLATFORM(HAIKU)
+    return isMediaSourceEnabledByDefault();
+#else
     return true;
+#endif
 }
 
 uint64_t SettingsBase::defaultMaximumSourceBufferSize()

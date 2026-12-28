@@ -30,8 +30,8 @@ class MediaSourcePrivateHaiku;
  * do not exist yet. play() therefore fails the element with a decode error ("not playable yet") instead of
  * pretending to play; readyState still follows the buffered data, and seeking within it completes.
  *
- * Until playback exists the engine is off unless WEBKIT_MSE=1 is set in the environment (supportsType() then
- * answers IsNotSupported for everything), so that sites keep using their progressive fallback.
+ * Until playback works, isMediaSourceEnabledByDefault() turns MSE off: window.MediaSource does not exist and supportsType()
+ * answers IsNotSupported for everything, so that sites keep using their progressive fallback.
  */
 class MediaPlayerPrivateHaikuMSE final
     : public MediaPlayerPrivateInterface

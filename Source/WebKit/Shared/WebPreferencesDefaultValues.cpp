@@ -49,6 +49,10 @@
 #import <wtf/cocoa/Entitlements.h>
 #endif
 
+#if PLATFORM(HAIKU)
+#include <WebCore/MediaSourceSwitchHaiku.h>
+#endif
+
 #if USE(LIBWEBRTC)
 #include <WebCore/LibWebRTCProvider.h>
 #endif
@@ -155,6 +159,13 @@ SUPPRESS_NODELETE double defaultInactiveMediaCaptureStreamRepromptWithoutUserGes
 #endif // ENABLE(MEDIA_STREAM)
 
 #if ENABLE(MEDIA_SOURCE)
+#if PLATFORM(HAIKU)
+bool defaultMediaSourceEnabled()
+{
+    return WebCore::isMediaSourceEnabledByDefault();
+}
+#endif
+
 bool defaultManagedMediaSourceEnabled()
 {
 #if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)

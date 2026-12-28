@@ -470,8 +470,9 @@ void MediaSourceDemuxerHaiku::PacketDeleter::operator()(AVPacket* packet) const
     av_packet_free(&packet);
 }
 
-MediaSourceDemuxerHaiku::MediaSourceDemuxerHaiku(Container container)
+MediaSourceDemuxerHaiku::MediaSourceDemuxerHaiku(Container container, size_t maximumUnitSize)
     : m_container(container)
+    , m_maximumUnitSize(maximumUnitSize)
 {
 }
 
@@ -515,8 +516,50 @@ bool MediaSourceDemuxerHaiku::append(std::span<const uint8_t> data, Client& clie
 {
     if (!m_error.empty())
         return false;
+    m_initializationBeforeLastAppend = m_initialization;
+    m_maximumDurationsBeforeLastAppend = m_maximumDurations;
+    if (m_skipRemaining) {
+        size_t skipped = std::min<uint64_t>(m_skipRemaining, data.size());
+        m_skipRemaining -= skipped;
+        data = data.subspan(skipped);
+    }
     appendBytes(m_buffer, data);
-    return m_container == Container::Mp4 ? parseMP4(client) : parseWebM(client);
+    bool ok = m_container == Container::Mp4 ? parseMP4(client) : parseWebM(client);
+    // Do not keep the memory of a large unit once it is done.
+    if (m_buffer.empty() && m_buffer.capacity() > 1024 * 1024)
+        m_buffer = { };
+    // Whatever the parsers wait for has been checked against the limit; this catches a place that forgets to.
+    if (ok && !isWithinLimit())
+        ok = failUnitTooLarge();
+    return ok;
+}
+
+bool MediaSourceDemuxerHaiku::canBuffer(uint64_t size) const
+{
+    return m_pendingInitializationSegment.size() <= m_maximumUnitSize && size <= m_maximumUnitSize - m_pendingInitializationSegment.size();
+}
+
+bool MediaSourceDemuxerHaiku::isWithinLimit() const
+{
+    // Beyond units that canBuffer() accepted: a WebM Segment's header, and an incomplete header.
+    constexpr size_t headers = 2 * 16;
+    size_t heldSize = 0;
+    for (auto& held : m_heldSamples)
+        heldSize += held.sample.packet->size;
+    return bufferedSize() <= m_maximumUnitSize + headers && heldSize <= m_maximumUnitSize;
+}
+
+bool MediaSourceDemuxerHaiku::failUnitTooLarge()
+{
+    return fail((m_container == Container::Mp4 ? "MP4 box or fragment" : "WebM element") + std::string(" larger than the limit of ")
+        + std::to_string(m_maximumUnitSize) + " bytes");
+}
+
+void MediaSourceDemuxerHaiku::skip(size_t& offset, uint64_t size)
+{
+    size_t available = std::min<uint64_t>(size, m_buffer.size() - offset);
+    offset += available;
+    m_skipRemaining = size - available;
 }
 
 void MediaSourceDemuxerHaiku::resetParserState()
@@ -524,12 +567,20 @@ void MediaSourceDemuxerHaiku::resetParserState()
     m_buffer.clear();
     m_pendingInitializationSegment.clear();
     // The next append may start with a media segment of the current initialization segment.
-    m_webmState = m_initializationSegment.empty() ? WebMState::Header : WebMState::InSegment;
+    m_webmState = !m_initialization ? WebMState::Header : WebMState::InSegment;
     m_clusterRemaining = 0;
     m_clusterSizeUnknown = false;
     m_clusterPrefix.clear();
     m_heldSamples.clear();
+    m_skipRemaining = 0;
     m_error.clear();
+}
+
+void MediaSourceDemuxerHaiku::discardLastAppend()
+{
+    m_initialization = m_initializationBeforeLastAppend;
+    m_maximumDurations = m_maximumDurationsBeforeLastAppend;
+    resetParserState();
 }
 
 bool MediaSourceDemuxerHaiku::parseMP4(Client& client)
@@ -565,6 +616,20 @@ bool MediaSourceDemuxerHaiku::parseMP4(Client& client)
         Box box;
         if (!readBox(offset, box))
             break;
+        bool isInitialization = box.type == fourCC("ftyp") || box.type == fourCC("moov");
+        if (!canBuffer(box.size)) {
+            ok = failUnitTooLarge();
+            break;
+        }
+        if (!isInitialization && box.type != fourCC("moof")) {
+            // "styp", "sidx", "emsg", "prft", "free", "skip", "uuid", a stray "mdat", ...: nothing to demux.
+            skip(offset, box.size);
+            continue;
+        }
+        if (box.type == fourCC("moof") && !m_initialization) {
+            ok = fail("MP4 media segment before an initialization segment");
+            break;
+        }
         if (m_buffer.size() - offset < box.size)
             break;
         std::span<const uint8_t> boxData(m_buffer.data() + offset, box.size);
@@ -576,11 +641,7 @@ bool MediaSourceDemuxerHaiku::parseMP4(Client& client)
             appendBytes(m_pendingInitializationSegment, boxData);
             offset += box.size;
             ok = demuxInitializationSegment(client);
-        } else if (box.type == fourCC("moof")) {
-            if (m_initializationSegment.empty()) {
-                ok = fail("MP4 media segment before an initialization segment");
-                break;
-            }
+        } else {
             Box mdat;
             size_t mdatOffset = offset + box.size;
             if (!readBox(mdatOffset, mdat))
@@ -589,13 +650,14 @@ bool MediaSourceDemuxerHaiku::parseMP4(Client& client)
                 ok = fail("MP4 \"moof\" box not followed by \"mdat\"");
                 break;
             }
+            if (mdat.size > m_maximumUnitSize || !canBuffer(box.size + mdat.size)) {
+                ok = failUnitTooLarge();
+                break;
+            }
             if (m_buffer.size() - mdatOffset < mdat.size)
                 break;
             ok = demuxMediaUnit({ m_buffer.data() + offset, box.size + mdat.size }, true, client);
             offset = mdatOffset + mdat.size;
-        } else {
-            // "styp", "sidx", "emsg", "prft", "free", "skip", "uuid", a stray "mdat", ...: nothing to demux.
-            offset += box.size;
         }
     }
     if (!m_error.empty())
@@ -654,18 +716,28 @@ bool MediaSourceDemuxerHaiku::parseWebM(Client& client)
                 ok = fail("WebM Cluster child larger than its Cluster");
                 break;
             }
-            if (!isComplete)
+            bool isBlock = element.id == simpleBlockID || element.id == blockGroupID;
+            if (!canBuffer(element.headerSize + element.size)) {
+                ok = failUnitTooLarge();
                 break;
-            if (element.id == clusterTimecodeID)
+            }
+            if (!isComplete && (isBlock || element.id == clusterTimecodeID))
+                break;
+            bool hasTimecode = m_clusterPrefix.size() > 12;
+            if (element.id == clusterTimecodeID) {
+                if (hasTimecode || element.size > 8) {
+                    ok = fail("malformed WebM Cluster Timecode");
+                    break;
+                }
                 appendBytes(m_clusterPrefix, wholeElement());
-            else if (element.id == simpleBlockID || element.id == blockGroupID) {
-                if (m_clusterPrefix.size() <= 12) {
+            } else if (isBlock) {
+                if (!hasTimecode) {
                     ok = fail("WebM block before its Cluster's Timecode");
                     break;
                 }
                 appendBytes(blocks, wholeElement());
             }
-            offset += element.headerSize + element.size;
+            skip(offset, element.headerSize + element.size);
             if (!m_clusterSizeUnknown) {
                 m_clusterRemaining -= element.headerSize + element.size;
                 if (!m_clusterRemaining) {
@@ -678,6 +750,14 @@ bool MediaSourceDemuxerHaiku::parseWebM(Client& client)
 
         if (element.id == ebmlHeaderID) {
             // A new initialization segment (also in the middle of a Segment of unknown size).
+            if (element.sizeIsUnknown) {
+                ok = fail("WebM EBML header of unknown size");
+                break;
+            }
+            if (!canBuffer(element.headerSize + element.size)) {
+                ok = failUnitTooLarge();
+                break;
+            }
             if (!isComplete)
                 break;
             m_pendingInitializationSegment.assign(wholeElement().begin(), wholeElement().end());
@@ -705,7 +785,7 @@ bool MediaSourceDemuxerHaiku::parseWebM(Client& client)
 
         // In a Segment: a level-1 element.
         if (element.id == clusterID) {
-            if (m_initializationSegment.empty() || !m_pendingInitializationSegment.empty()) {
+            if (!m_initialization || !m_pendingInitializationSegment.empty()) {
                 ok = fail("WebM Cluster before a complete initialization segment");
                 break;
             }
@@ -723,9 +803,14 @@ bool MediaSourceDemuxerHaiku::parseWebM(Client& client)
             ok = fail("WebM level-1 element of unknown size");
             break;
         }
-        if (!isComplete)
+        bool isInitialization = element.id == infoID || element.id == tracksID;
+        if (!canBuffer(element.headerSize + element.size)) {
+            ok = failUnitTooLarge();
             break;
-        if (element.id == infoID || element.id == tracksID) {
+        }
+        if (isInitialization) {
+            if (!isComplete)
+                break;
             if (m_pendingInitializationSegment.empty()) {
                 ok = fail("WebM Info or Tracks outside an initialization segment");
                 break;
@@ -745,7 +830,7 @@ bool MediaSourceDemuxerHaiku::parseWebM(Client& client)
         }
         // SeekHead, Cues, Tags, Chapters, Attachments, Void, CRC-32, ...: not needed (and their offsets would not
         // match the reassembled stream anyway).
-        offset += element.headerSize + element.size;
+        skip(offset, element.headerSize + element.size);
     }
     if (ok)
         ok = flushBlocks(false);
@@ -842,10 +927,9 @@ bool MediaSourceDemuxerHaiku::demuxInitializationSegment(Client& client)
     if (format->duration != AV_NOPTS_VALUE && format->duration > 0)
         segment.durationMicroseconds = format->duration;
 
-    m_initializationSegment = WTF::move(initializationSegment);
-    m_tracks = segment.tracks;
-    m_streamTrackIDs = WTF::move(streamTrackIDs);
-    m_trackDefaults = WTF::move(trackDefaults);
+    m_initialization = std::make_shared<const InitializationState>(InitializationState {
+        WTF::move(initializationSegment), segment.tracks, WTF::move(streamTrackIDs), WTF::move(trackDefaults) });
+    m_maximumDurations.clear();
     client.demuxerDidParseInitializationSegment(WTF::move(segment));
     return true;
 }
@@ -855,13 +939,13 @@ bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool
     std::vector<TrackRun> runs;
     std::vector<TrackRunCursor> cursors;
     if (m_container == Container::Mp4) {
-        if (auto message = readTrackRuns(unit, m_trackDefaults, runs); !message.empty())
+        if (auto message = readTrackRuns(unit, m_initialization->trackDefaults, runs); !message.empty())
             return fail(WTF::move(message));
-        for (auto& track : m_tracks)
+        for (auto& track : m_initialization->tracks)
             cursors.emplace_back(track.id, runs);
     }
 
-    DemuxSession session(m_container, m_initializationSegment, unit);
+    DemuxSession session(m_container, m_initialization->data, unit);
     if (int error = session.open(); error < 0)
         return fail("cannot read the initialization segment for a media segment: " + errorString(error));
     AVFormatContext* format = session.format();
@@ -875,17 +959,22 @@ bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool
             break;
         if (error < 0)
             return fail("cannot demux a media segment: " + errorString(error));
-        if (packet->stream_index < 0 || static_cast<size_t>(packet->stream_index) >= std::min<size_t>(format->nb_streams, m_streamTrackIDs.size()))
+        if (packet->stream_index < 0 || static_cast<size_t>(packet->stream_index) >= std::min<size_t>(format->nb_streams, m_initialization->streamTrackIDs.size()))
             continue;
         const AVStream* stream = format->streams[packet->stream_index];
-        uint64_t trackID = m_streamTrackIDs[packet->stream_index];
-        if (std::none_of(m_tracks.begin(), m_tracks.end(), [&](auto& track) { return track.id == trackID; }))
+        uint64_t trackID = m_initialization->streamTrackIDs[packet->stream_index];
+        auto track = std::find_if(m_initialization->tracks.begin(), m_initialization->tracks.end(), [&](auto& entry) {
+            return entry.id == trackID;
+        });
+        if (track == m_initialization->tracks.end())
             continue;
         if (packet->pts == AV_NOPTS_VALUE && packet->dts == AV_NOPTS_VALUE)
             return fail("coded frame without a timestamp");
 
         HeldSample held;
         held.sample.trackID = trackID;
+        held.sample.width = track->width;
+        held.sample.height = track->height;
         held.sample.timeBase = { stream->time_base.num, stream->time_base.den };
         held.sample.presentationTime = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
         held.sample.decodeTime = packet->dts != AV_NOPTS_VALUE ? packet->dts : held.sample.presentationTime;
@@ -897,7 +986,7 @@ bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool
                 return entry.trackID() == trackID;
             });
             if (cursor->atEnd() || packet->size < 0 || static_cast<uint32_t>(packet->size) != cursor->size()
-                || packet->pos < 0 || static_cast<uint64_t>(packet->pos) != m_initializationSegment.size() + cursor->position())
+                || packet->pos < 0 || static_cast<uint64_t>(packet->pos) != m_initialization->data.size() + cursor->position())
                 return fail("MP4 coded frame that does not match the fragment's sample table");
             held.sample.duration = cursor->duration();
             packet->duration = held.sample.duration;

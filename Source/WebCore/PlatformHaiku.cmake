@@ -327,6 +327,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     platform/graphics/haiku/GraphicsContextHaiku.h
     platform/graphics/haiku/ImageBufferDataHaiku.h
+    platform/graphics/haiku/MediaSourceSwitchHaiku.h
     platform/graphics/haiku/PlatformDisplayHaiku.h
     platform/graphics/Image.h
 

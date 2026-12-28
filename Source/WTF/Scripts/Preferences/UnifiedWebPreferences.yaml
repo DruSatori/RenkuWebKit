@@ -4377,8 +4377,8 @@ MediaSourceEnabled:
   humanReadableName: "Media Source API"
   humanReadableDescription: "Media Source API"
   defaultValue:
-    "ENABLE(MEDIA_SOURCE) && PLATFORM(IOS_FAMILY)": WebKit::defaultMediaSourceEnabled()
-    "ENABLE(MEDIA_SOURCE) && !PLATFORM(IOS_FAMILY)": true
+    "ENABLE(MEDIA_SOURCE) && (PLATFORM(IOS_FAMILY) || PLATFORM(HAIKU))": WebKit::defaultMediaSourceEnabled()
+    "ENABLE(MEDIA_SOURCE) && !PLATFORM(IOS_FAMILY) && !PLATFORM(HAIKU)": true
     default: false
     WebCore:
       "ENABLE(MEDIA_SOURCE)": true

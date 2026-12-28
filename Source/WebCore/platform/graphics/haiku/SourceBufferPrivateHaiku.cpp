@@ -14,103 +14,18 @@
 #include "MIMEType.h"
 #include "MediaDescription.h"
 #include "MediaPlayerPrivateHaikuMSE.h"
-#include "MediaSample.h"
+#include "MediaSampleHaiku.h"
 #include "MediaSourcePrivateHaiku.h"
 #include "SharedBuffer.h"
 #include "VideoTrackPrivate.h"
 #include <wtf/NativePromise.h>
 #include <wtf/TZoneMallocInlines.h>
-
-extern "C" {
-#include <libavcodec/packet.h>
-}
+#include <wtf/Variant.h>
+#include <wtf/WorkQueue.h>
 
 namespace WebCore {
 
 namespace {
-
-MediaTime toMediaTime(int64_t value, decltype(MediaSourceDemuxerHaiku::Sample::timeBase) timeBase)
-{
-    return MediaTime(value * timeBase.numerator, timeBase.denominator);
-}
-
-/**
- * @brief A coded frame from MediaSourceDemuxerHaiku: timestamps as MediaTime plus the AVPacket (shared with copies
- * through av_packet_clone(), which only takes a reference to the payload).
- */
-class MediaSampleHaiku final : public MediaSample {
-public:
-    static Ref<MediaSampleHaiku> create(MediaSourceDemuxerHaiku::Sample&& sample, const FloatSize& presentationSize)
-    {
-        return adoptRef(*new MediaSampleHaiku(sample.trackID, toMediaTime(sample.presentationTime, sample.timeBase), toMediaTime(sample.decodeTime, sample.timeBase),
-            toMediaTime(sample.duration, sample.timeBase), sample.isSync ? IsSync : None, presentationSize, WTF::move(sample.packet)));
-    }
-
-    /** @brief The coded frame, for the decoder (milestone 2). */
-    const AVPacket& packet() const { return *m_packet; }
-
-private:
-    MediaSampleHaiku(TrackID trackID, const MediaTime& presentationTime, const MediaTime& decodeTime, const MediaTime& duration, SampleFlags flags, const FloatSize& presentationSize, MediaSourceDemuxerHaiku::PacketPtr&& packet)
-        : m_trackID(trackID)
-        , m_presentationTime(presentationTime)
-        , m_decodeTime(decodeTime)
-        , m_duration(duration)
-        , m_flags(flags)
-        , m_presentationSize(presentationSize)
-        , m_packet(WTF::move(packet))
-    {
-    }
-
-    MediaTime presentationTime() const final { return m_presentationTime; }
-    MediaTime decodeTime() const final { return m_decodeTime; }
-    MediaTime duration() const final { return m_duration; }
-    TrackID trackID() const final { return m_trackID; }
-    size_t sizeInBytes() const final { return sizeof(*this) + m_packet->size; }
-    FloatSize presentationSize() const final { return m_presentationSize; }
-    SampleFlags flags() const final { return m_flags; }
-    Type type() const final { return Type::None; }
-
-    // There is no PlatformSample alternative for Haiku; nothing outside this file asks for one.
-    PlatformSample platformSample() const final { return PlatformSample { static_cast<const MockSampleBox*>(nullptr) }; }
-
-    void offsetTimestampsBy(const MediaTime& offset) final
-    {
-        m_presentationTime += offset;
-        m_decodeTime += offset;
-    }
-
-    void setTimestamps(const MediaTime& presentationTime, const MediaTime& decodeTime) final
-    {
-        m_presentationTime = presentationTime;
-        m_decodeTime = decodeTime;
-    }
-
-    Ref<MediaSample> createNonDisplayingCopy() const final
-    {
-        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime, m_decodeTime, m_duration, static_cast<SampleFlags>(m_flags | IsNonDisplaying), m_presentationSize, clonePacket()));
-    }
-
-    Ref<MediaSample> createCopyWithAdjustedStartTime(const MediaTime& offset) const final
-    {
-        MediaTime clampedOffset = std::max(MediaTime::zeroTime(), std::min(offset, m_duration));
-        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime + clampedOffset, m_decodeTime + clampedOffset, m_duration - clampedOffset, m_flags, m_presentationSize, clonePacket()));
-    }
-
-    MediaSourceDemuxerHaiku::PacketPtr clonePacket() const
-    {
-        MediaSourceDemuxerHaiku::PacketPtr packet(av_packet_clone(m_packet.get()));
-        RELEASE_ASSERT(packet);
-        return packet;
-    }
-
-    const TrackID m_trackID;
-    MediaTime m_presentationTime;
-    MediaTime m_decodeTime;
-    const MediaTime m_duration;
-    const SampleFlags m_flags;
-    const FloatSize m_presentationSize;
-    const MediaSourceDemuxerHaiku::PacketPtr m_packet;
-};
 
 class MediaDescriptionHaiku final : public MediaDescription {
 public:
@@ -180,6 +95,92 @@ private:
 
 } // namespace
 
+/**
+ * @brief What parsing one append produced, in stream order.
+ *
+ * Filled on the parse queue, read on the dispatcher once the parse has settled; isAborted belongs to the dispatcher.
+ */
+class SourceBufferPrivateHaiku::ParsedAppend final : public ThreadSafeRefCounted<ParsedAppend> {
+public:
+    static Ref<ParsedAppend> create() { return adoptRef(*new ParsedAppend); }
+
+    Vector<Variant<MediaSourceDemuxerHaiku::InitializationSegment, Ref<MediaSampleHaiku>>> events;
+    std::string error; // Empty if the append was parsed.
+    bool isAborted { false };
+
+private:
+    ParsedAppend() = default;
+};
+
+/**
+ * @brief Owns the demuxer. All of its state belongs to the parse queue; the reference count may drop anywhere.
+ */
+class SourceBufferPrivateHaiku::Parser final : public ThreadSafeRefCounted<Parser>, private MediaSourceDemuxerHaiku::Client {
+public:
+    static Ref<Parser> create(MediaSourceDemuxerHaiku::Container container) { return adoptRef(*new Parser(container)); }
+
+    /** @brief Runs @a function(parser) on the parse queue, after everything dispatched before. */
+    void dispatch(Function<void(Parser&)>&& function)
+    {
+        m_queue->dispatch([protectedThis = Ref { *this }, function = WTF::move(function)] {
+            function(protectedThis);
+        });
+    }
+
+    Ref<GenericPromise> parse(Ref<SharedBuffer>&& data, ParsedAppend& append)
+    {
+        return invokeAsync(m_queue, [protectedThis = Ref { *this }, data = WTF::move(data), append = Ref { append }] mutable {
+            Ref ensureDestroyedOnQueue = WTF::move(data);
+            protectedThis->parseOnQueue(ensureDestroyedOnQueue->span(), append);
+        });
+    }
+
+    void reset()
+    {
+        assertIsCurrent(m_queue.get());
+        m_demuxer.resetParserState();
+    }
+
+    void discardLastAppend()
+    {
+        assertIsCurrent(m_queue.get());
+        m_demuxer.discardLastAppend();
+    }
+
+private:
+    explicit Parser(MediaSourceDemuxerHaiku::Container container)
+        : m_queue(WorkQueue::create("MSE parser"_s))
+        , m_demuxer(container)
+    {
+    }
+
+    void parseOnQueue(std::span<const uint8_t> data, ParsedAppend& append)
+    {
+        assertIsCurrent(m_queue.get());
+        m_append = &append;
+        if (!m_demuxer.append(data, *this))
+            append.error = m_demuxer.errorMessage();
+        m_append = nullptr;
+    }
+
+    // MediaSourceDemuxerHaiku::Client, during parseOnQueue()
+    void demuxerDidParseInitializationSegment(MediaSourceDemuxerHaiku::InitializationSegment&& segment) final
+    {
+        assertIsCurrent(m_queue.get());
+        m_append->events.append(WTF::move(segment));
+    }
+
+    void demuxerDidParseSample(MediaSourceDemuxerHaiku::Sample&& sample) final
+    {
+        assertIsCurrent(m_queue.get());
+        m_append->events.append(MediaSampleHaiku::create(WTF::move(sample)));
+    }
+
+    const Ref<WorkQueue> m_queue;
+    MediaSourceDemuxerHaiku m_demuxer WTF_GUARDED_BY_CAPABILITY(m_queue.get());
+    ParsedAppend* m_append WTF_GUARDED_BY_CAPABILITY(m_queue.get()) { nullptr };
+};
+
 Ref<SourceBufferPrivateHaiku> SourceBufferPrivateHaiku::create(MediaSourcePrivateHaiku& mediaSource, MediaSourceDemuxerHaiku::Container container)
 {
     return adoptRef(*new SourceBufferPrivateHaiku(mediaSource, container));
@@ -188,7 +189,7 @@ Ref<SourceBufferPrivateHaiku> SourceBufferPrivateHaiku::create(MediaSourcePrivat
 SourceBufferPrivateHaiku::SourceBufferPrivateHaiku(MediaSourcePrivateHaiku& mediaSource, MediaSourceDemuxerHaiku::Container container)
     : SourceBufferPrivate(mediaSource)
     , m_container(container)
-    , m_demuxer(container)
+    , m_parser(Parser::create(container))
 #if !RELEASE_LOG_DISABLED
     , m_logger(mediaSource.logger())
     , m_logIdentifier(mediaSource.nextSourceBufferLogIdentifier())
@@ -200,16 +201,92 @@ SourceBufferPrivateHaiku::~SourceBufferPrivateHaiku() = default;
 
 Ref<MediaPromise> SourceBufferPrivateHaiku::appendInternal(Ref<SharedBuffer>&& data)
 {
-    if (!m_demuxer.append(data->span(), *this)) {
-        ERROR_LOG(LOGIDENTIFIER, "parse error: ", m_demuxer.errorMessage().c_str());
+    assertIsCurrent(m_dispatcher.get());
+    ASSERT(!m_append);
+    Ref append = ParsedAppend::create();
+    m_append = append.copyRef();
+    return m_parser->parse(WTF::move(data), append)->whenSettled(m_dispatcher, [weakThis = ThreadSafeWeakPtr { *this }, append](auto&&) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
+            return MediaPromise::createAndReject(PlatformMediaError::BufferRemoved);
+        return protectedThis->didParse(append);
+    });
+}
+
+/**
+ * @brief Hands a parsed append to SourceBufferPrivate, unless it was aborted meanwhile.
+ *
+ * The base class only drops what was aborted before or after this point: it takes the abort count for the samples
+ * reported here once they have been reported.
+ */
+Ref<MediaPromise> SourceBufferPrivateHaiku::didParse(ParsedAppend& append)
+{
+    assertIsCurrent(m_dispatcher.get());
+    m_append = nullptr;
+    if (append.isAborted) {
+        // Before the reset that the abort queued behind this append, and before the next append.
+        discardLastAppendInParser();
+        return MediaPromise::createAndResolve();
+    }
+
+    for (auto& event : append.events) {
+        WTF::switchOn(event,
+            [&](MediaSourceDemuxerHaiku::InitializationSegment& segment) {
+                didParseInitializationSegment(WTF::move(segment));
+            },
+            [&](Ref<MediaSampleHaiku>& sample) {
+                didReceiveSample(WTF::move(sample));
+            });
+    }
+    if (!append.error.empty()) {
+        ERROR_LOG(LOGIDENTIFIER, "parse error: ", append.error.c_str());
         return MediaPromise::createAndReject(PlatformMediaError::ParsingError);
     }
     return MediaPromise::createAndResolve();
 }
 
+/** @brief Marks the append being parsed, if any, so that didParse() drops its results. */
+void SourceBufferPrivateHaiku::abortParsing()
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (RefPtr append = std::exchange(m_append, nullptr))
+        append->isAborted = true;
+}
+
+void SourceBufferPrivateHaiku::resetParserState()
+{
+    // Called by SourceBuffer's abort(), changeType() and append error algorithm, at once; resetParserStateInternal()
+    // follows when the running append has settled.
+    abortParsing();
+    SourceBufferPrivate::resetParserState();
+}
+
+void SourceBufferPrivateHaiku::removedFromMediaSource()
+{
+    abortParsing();
+    SourceBufferPrivate::removedFromMediaSource();
+}
+
+/** @brief Called during an append for each initialization segment; without one if it was not accepted. */
+void SourceBufferPrivateHaiku::processInitializationSegment(std::optional<InitializationSegment>&& segment)
+{
+    // Aborted between didParse() and here, or invalid: the demuxer must not go on with tracks WebCore does not have.
+    if (!segment)
+        discardLastAppendInParser();
+}
+
+void SourceBufferPrivateHaiku::discardLastAppendInParser()
+{
+    m_parser->dispatch([](auto& parser) {
+        parser.discardLastAppend();
+    });
+}
+
 void SourceBufferPrivateHaiku::resetParserStateInternal()
 {
-    m_demuxer.resetParserState();
+    m_parser->dispatch([](auto& parser) {
+        parser.reset();
+    });
 }
 
 bool SourceBufferPrivateHaiku::canSwitchToType(const MIMEType& mimeType)
@@ -225,7 +302,7 @@ bool SourceBufferPrivateHaiku::canSwitchToType(const MIMEType& mimeType)
     return isWebM == (m_container == MediaSourceDemuxerHaiku::Container::WebM);
 }
 
-void SourceBufferPrivateHaiku::demuxerDidParseInitializationSegment(MediaSourceDemuxerHaiku::InitializationSegment&& demuxed)
+void SourceBufferPrivateHaiku::didParseInitializationSegment(MediaSourceDemuxerHaiku::InitializationSegment&& demuxed)
 {
     InitializationSegment segment;
     segment.duration = demuxed.durationMicroseconds >= 0 ? MediaTime(demuxed.durationMicroseconds, 1000000) : MediaTime::invalidTime();
@@ -233,7 +310,6 @@ void SourceBufferPrivateHaiku::demuxerDidParseInitializationSegment(MediaSourceD
     for (auto& track : demuxed.tracks) {
         if (track.kind == MediaSourceDemuxerHaiku::Track::Kind::Video) {
             FloatSize size(track.width, track.height);
-            m_videoTrackSizes[track.id] = size;
             if (!firstVideoSize)
                 firstVideoSize = size;
             segment.videoTracks.append({ MediaDescriptionHaiku::create(track), VideoTrackPrivateHaiku::create(track) });
@@ -243,13 +319,6 @@ void SourceBufferPrivateHaiku::demuxerDidParseInitializationSegment(MediaSourceD
     if (RefPtr mediaSource = m_mediaSource; mediaSource && firstVideoSize)
         downcast<MediaSourcePrivateHaiku>(*mediaSource).videoTrackSizeChanged(*firstVideoSize);
     didReceiveInitializationSegment(WTF::move(segment));
-}
-
-void SourceBufferPrivateHaiku::demuxerDidParseSample(MediaSourceDemuxerHaiku::Sample&& sample)
-{
-    // Video samples carry their track's size: the generic code uses a non-empty size to recognize video frames.
-    auto size = m_videoTrackSizes.find(sample.trackID);
-    didReceiveSample(MediaSampleHaiku::create(WTF::move(sample), size != m_videoTrackSizes.end() ? size->second : FloatSize()));
 }
 
 #if !RELEASE_LOG_DISABLED

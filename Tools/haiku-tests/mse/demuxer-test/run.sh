@@ -25,6 +25,11 @@ mkdir -p "$build"
 ${CXX:-c++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$here" -I"$source" $FFMPEG_CFLAGS \
 	"$here/DemuxerTest.cpp" "$source/MediaSourceDemuxerHaiku.cpp" $FFMPEG_LIBS -o "$build/DemuxerTest"
 
+for sanitizer in address,undefined thread; do
+	${CXX:-c++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=$sanitizer -I"$here" -I"$source" $FFMPEG_CFLAGS \
+		"$here/ParserStateTest.cpp" "$source/MediaSourceDemuxerHaiku.cpp" $FFMPEG_LIBS -o "$build/ParserStateTest-$sanitizer"
+done
+
 t=$build/DemuxerTest
 f=$fixtures
 status=0
@@ -61,5 +66,12 @@ rm -rf "$build/variants"
 python3 "$here/mp4boxes.py" variants "$f/avc-aac.mp4" "$build/variants"
 for file in "$build"/variants/good-*.mp4; do mp4 -- "$file"; done
 for file in "$build"/variants/bad-*.mp4; do run mp4 --expect-error "$file"; done
+# State between appends: memory limit, tiny appends, discarding an append, track changes, two parsers at once.
+for case in limits bounds appends discard tracks fuzz threads; do
+	t=$build/ParserStateTest-address,undefined
+	run $case "$f" "$build/variants/big-unit.mp4"
+done
+t=$build/ParserStateTest-thread
+run threads "$f" "$build/variants/big-unit.mp4"
 [ $status = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
 exit $status

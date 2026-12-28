@@ -16,6 +16,7 @@
 #include "MediaPlayer.h"
 #include "MediaSourcePrivateClient.h"
 #include "MediaSourcePrivateHaiku.h"
+#include "MediaSourceSwitchHaiku.h"
 #include "PlatformTimeRanges.h"
 #include "VP9Utilities.h"
 #include <cstdlib>
@@ -53,13 +54,12 @@ void MediaPlayerPrivateHaikuMSE::registerMediaEngine(MediaEngineRegistrar regist
     registrar(makeUnique<MediaPlayerFactoryHaikuMSE>());
 }
 
-/** @brief Whether WEBKIT_MSE is set to anything but "" or "0". Read once. Milestone 1 only (no playback yet). */
-static bool isMediaSourceEngineEnabled()
+bool isMediaSourceEnabledByDefault()
 {
     static const bool enabled = [] {
         const char* value = getenv("WEBKIT_MSE");
         if (!value)
-            return false;
+            return false; // The default.
         auto string = StringView::fromLatin1(value);
         return !string.isEmpty() && string != "0"_s;
     }();
@@ -112,7 +112,7 @@ static AVCodecID codecForCodecString(StringView codec, bool isWebM, bool isAudio
 
 MediaPlayer::SupportsType MediaPlayerPrivateHaikuMSE::supportsType(const MediaEngineSupportParameters& parameters)
 {
-    if (parameters.platformType != PlatformMediaDecodingType::MediaSource || !isMediaSourceEngineEnabled())
+    if (parameters.platformType != PlatformMediaDecodingType::MediaSource || !isMediaSourceEnabledByDefault())
         return MediaPlayer::SupportsType::IsNotSupported;
 
     // As GStreamerMSE: a MediaSource attached to an element has no type; be the engine for it.
