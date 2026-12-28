@@ -26,6 +26,7 @@
 #include "GraphicsContext.h"
 #include "HEVCUtilities.h"
 #include "NotImplemented.h"
+#include "SoundPlayerTeardownHaiku.h"
 #include "VP9Utilities.h"
 #include "wtf/text/CString.h"
 #include "wtf/NeverDestroyed.h"
@@ -50,9 +51,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
-#include <wtf/Condition.h>
 #include <wtf/Function.h>
-#include <wtf/Lock.h>
 #include <wtf/MainThread.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
@@ -124,40 +123,13 @@ static constexpr bigtime_t stallRetryInterval = 1000000;
 // spent paused (no attempts) does not count against it.
 static constexpr bigtime_t stallTimeout = 30000000;
 static constexpr int stallMinFailures = 3;
-// How long a new BSoundPlayer waits for those of aborted pipelines to be deleted (see waitForSoundPlayerTeardowns()).
-static constexpr Seconds soundPlayerTeardownWait = 2_s;
-
-// BSoundPlayers of aborted pipelines (in this process) that their teardown has not deleted yet.
-static Lock soundPlayerTeardownLock;
-static Condition soundPlayerTeardownDone;
-static int pendingSoundPlayerTeardowns WTF_GUARDED_BY_LOCK(soundPlayerTeardownLock) = 0;
-
-/**
- * @brief Waits up to soundPlayerTeardownWait until no BSoundPlayer of an aborted pipeline is left. Never the main thread.
- *
- * An old player stays connected to the system mixer until its teardown has deleted it, which can take as long as its
- * callback is stuck in a read (18 s seen, ADDON-SERVER-CRASH.md §2). Connecting a new player meanwhile is the overlap
- * seen before media_addon_server's `BTimeSource::GetTime: fBuf == NULL` crash, so a new player waits a little for it;
- * not longer, as audio should not stay out for as long as an old player is stuck. Mitigation, not a proven fix.
- */
+/** @brief waitForSoundPlayerTeardowns(), logged. */
 static void waitForSoundPlayerTeardowns(const void* pipeline)
 {
-    ASSERT(!isMainThread());
-    bigtime_t start = system_time();
-    int pending;
-    bool done;
-    {
-        Locker locker { soundPlayerTeardownLock };
-        pending = pendingSoundPlayerTeardowns;
-        if (!pending)
-            return;
-        done = soundPlayerTeardownDone.waitFor(soundPlayerTeardownLock, soundPlayerTeardownWait, [] {
-            assertIsHeld(soundPlayerTeardownLock);
-            return !pendingSoundPlayerTeardowns;
-        });
+    if (auto wait = waitForSoundPlayerTeardowns(); wait.pending) {
+        mediaLog(pipeline, "sound player: waited %.3f s for %d earlier sound player(s) to be deleted%s", wait.duration.seconds(),
+            wait.pending, wait.isDone ? "" : ", timed out, going ahead");
     }
-    mediaLog(pipeline, "sound player: waited %.3f s for %d earlier sound player(s) to be deleted%s", (system_time() - start) / 1000000.0,
-        pending, done ? "" : ", timed out, going ahead");
 }
 
 template<typename T>
@@ -277,7 +249,7 @@ public:
     BMediaTrack* audioTrack { nullptr };
     BMediaTrack* videoTrack { nullptr };
     BSoundPlayer* soundPlayer { nullptr };
-    bool soundPlayerCounted { false }; // controlLock; counted in pendingSoundPlayerTeardowns (see countAbortedSoundPlayer())
+    bool soundPlayerCounted { false }; // controlLock; counted with soundPlayerTeardownBegan() (see countAbortedSoundPlayer())
     // An audio track whose BSoundPlayer failed at load; controlLock. Not audioTrack (so the video plays on the system
     // clock) until "media audio" has created a player for it, once, on the first play() (see retryAudio()).
     BMediaTrack* pendingAudioTrack { nullptr };
@@ -596,8 +568,7 @@ void MediaPlayerPrivate::Pipeline::countAbortedSoundPlayer()
     if (!abort || !soundPlayer || soundPlayerCounted)
         return;
     soundPlayerCounted = true;
-    Locker locker { soundPlayerTeardownLock };
-    pendingSoundPlayerTeardowns++;
+    soundPlayerTeardownBegan();
 }
 
 /** @brief Stops all threads of an aborted pipeline and frees its Media Kit objects. Not on the main thread. */
@@ -632,11 +603,8 @@ void MediaPlayerPrivate::Pipeline::shutDown()
         sound->Stop();
         delete sound;
     }
-    if (counted) {
-        Locker locker { soundPlayerTeardownLock };
-        pendingSoundPlayerTeardowns--;
-        soundPlayerTeardownDone.notifyAll();
-    }
+    if (counted)
+        soundPlayerTeardownEnded();
     bigtime_t soundDeleted = system_time();
 
     if (videoThreadID >= 0)
