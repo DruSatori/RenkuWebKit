@@ -121,6 +121,31 @@ bool MediaSourcePrivateHaiku::shouldDecodeVideo() const
     return player && player->isVisible();
 }
 
+void MediaSourcePrivateHaiku::setAudioRenderer(const std::shared_ptr<AudioRendererHaiku>& renderer)
+{
+    m_audioRenderer = renderer;
+    if (RefPtr player = m_player)
+        player->audioRendererChanged();
+}
+
+void MediaSourcePrivateHaiku::audioRendererDidSendEvent(AudioRendererHaiku::Event event)
+{
+    if (RefPtr player = m_player)
+        player->audioRendererDidSendEvent(event);
+}
+
+bool MediaSourcePrivateHaiku::shouldPlayAudio() const
+{
+    RefPtr player = m_player;
+    return player && player->shouldPlayAudio();
+}
+
+int64_t MediaSourcePrivateHaiku::audioStartTime(const AudioRendererHaiku& renderer) const
+{
+    RefPtr player = m_player;
+    return player ? player->audioStartTime(renderer) : m_clock->time();
+}
+
 #if !RELEASE_LOG_DISABLED
 WTFLogChannel& MediaSourcePrivateHaiku::logChannel() const
 {

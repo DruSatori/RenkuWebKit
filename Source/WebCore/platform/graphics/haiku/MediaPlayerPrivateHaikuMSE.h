@@ -8,6 +8,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "AudioRendererHaiku.h"
 #include "MediaPlayerPrivate.h"
 #include "VideoDecoderHaiku.h"
 #include "VideoPresenterHaiku.h"
@@ -27,7 +28,8 @@ class MediaSourcePrivateHaiku;
  * (GStreamerMSE, AVFoundationMSE, MockMSE): that one is built around one BMediaFile and its reader threads, this
  * one around MediaSourcePrivateHaiku / SourceBufferPrivateHaiku, which demux appended fMP4 and WebM with FFmpeg
  * (MediaSourceDemuxerHaiku) into WebCore's generic SourceBufferPrivate sample store. This class runs on the main
- * thread only; decoding (VideoDecoderHaiku) and getting pictures ready for the screen (VideoPresenterHaiku) do not.
+ * thread only; decoding (VideoDecoderHaiku), getting pictures ready for the screen (VideoPresenterHaiku) and everything about
+ * sound (AudioRendererHaiku) do not.
  *
  * Playback: MediaSourcePrivateHaiku's MediaClockHaiku is the current time. update() decides whether it runs: while
  * playing, not seeking, with data ahead, and once there is a picture to begin with. It shows the frame that is due and
@@ -43,10 +45,13 @@ class MediaSourcePrivateHaiku;
  * Seeking: once the target is buffered, the SourceBuffers enqueue again from the sync frame before it. The seek
  * completes with the first picture, or when there cannot be one yet; the old one stays until then.
  *
- * Audio is not decoded yet: its frames are dropped, and media with audio plays silently by the system's clock. A negative
- * playback rate holds the clock.
+ * Audio: if a track is enabled, the renderer starts and holds the clock as update() wants it, but may let it wait: for the
+ * first sound, for half a second at the most, or for decoding that fell behind. It says so with an event. That is not
+ * "waiting" for WebCore, and timeIsProgressing() stays true. Without a usable output everything goes on silently by the
+ * system's clock, and play() tries again to get one. Rates other than 1 are silent; a negative one holds the clock.
+ * Volume and mute are applied to the samples.
  *
- * Until audio works, isMediaSourceEnabledByDefault() turns MSE off: window.MediaSource does not exist and supportsType()
+ * Until it was tried on real sites, isMediaSourceEnabledByDefault() turns MSE off: window.MediaSource does not exist and supportsType()
  * answers IsNotSupported for everything, so that sites keep using their progressive fallback.
  */
 class MediaPlayerPrivateHaikuMSE final
@@ -72,7 +77,11 @@ public:
     void videoDecoderChanged();
     void videoDecoderDidFlush();
     void videoDecoderDidSendEvent(VideoDecoderHaiku::Event);
+    void audioRendererChanged();
+    void audioRendererDidSendEvent(AudioRendererHaiku::Event);
     bool isVisible() const { return m_isVisible; }
+    bool shouldPlayAudio() const { return m_rate == 1; }
+    int64_t audioStartTime(const AudioRendererHaiku&) const;
     void notifyActiveSourceBuffersChanged() final;
 
 #if !RELEASE_LOG_DISABLED
@@ -98,6 +107,8 @@ private:
     bool timeIsProgressing() const final;
     void setRateDouble(double) final;
     double rate() const final { return m_rate; }
+    void setVolumeDouble(double) final { updateVolume(); }
+    void setMuted(bool) final { updateVolume(); }
     Ref<MediaTimePromise> seekToTarget(const SeekTarget&) final;
     bool paused() const final { return !m_isPlaying; }
     MediaPlayer::NetworkState networkState() const final { return m_networkState; }
@@ -125,6 +136,8 @@ private:
     bool isWaitingForInput() const;
     void logStatistics() const;
     void rejectSeek(PlatformMediaError);
+    void updateVolume();
+    void setClockRunning(bool);
     void notifyPlayerSoon(Function<void(MediaPlayer&)>&&);
 
     ThreadSafeWeakPtr<MediaPlayer> m_player;
@@ -132,6 +145,7 @@ private:
     RunLoop::Timer m_timer; /**< For the next time update() has something to do. */
     double m_rate { 1 };
     bool m_isPlaying { false }; /**< As the element wants it; the clock may hold. */
+    bool m_isRunning { false }; /**< As update() wants the clock; the audio renderer may let it wait a moment. */
     bool m_isVisible { false };
     bool m_hasFailed { false };
     MediaTime m_holdTime { MediaTime::positiveInfiniteTime() }; /**< The current time does not go past it: the end of the data. */

@@ -15,6 +15,7 @@
 #include "HEVCUtilities.h"
 #include "Logging.h"
 #include "MediaPlayer.h"
+#include "MediaSilenceHaiku.h"
 #include "MediaSourcePrivateClient.h"
 #include "MediaSourcePrivateHaiku.h"
 #include "MediaSourceSwitchHaiku.h"
@@ -218,11 +219,27 @@ void MediaPlayerPrivateHaikuMSE::cancelLoad()
     m_timer.stop();
     m_presenter->cancel();
     if (m_mediaSourcePrivate)
-        m_mediaSourcePrivate->clock()->setRunning(false);
+        setClockRunning(false);
+}
+
+/** @brief Runs or holds the clock, through the audio renderer if there is one. */
+void MediaPlayerPrivateHaikuMSE::setClockRunning(bool isRunning)
+{
+    m_isRunning = isRunning;
+    auto renderer = m_mediaSourcePrivate->audioRenderer();
+    if (renderer)
+        renderer->setRunning(isRunning);
+    // Also with a renderer, which does nothing if it is new and was never told to run.
+    if (!renderer || !isRunning)
+        m_mediaSourcePrivate->clock()->setRunning(isRunning);
 }
 
 void MediaPlayerPrivateHaikuMSE::play()
 {
+    if (RefPtr mediaSourcePrivate = m_mediaSourcePrivate) {
+        for (Ref sourceBuffer : mediaSourcePrivate->sourceBuffers())
+            downcast<SourceBufferPrivateHaiku>(sourceBuffer).retryAudioOutput();
+    }
     m_isPlaying = true;
     update();
 }
@@ -235,15 +252,21 @@ void MediaPlayerPrivateHaikuMSE::pause()
 
 void MediaPlayerPrivateHaikuMSE::setRateDouble(double rate)
 {
+    const bool didPlayAudio = shouldPlayAudio();
     m_rate = rate;
-    if (m_mediaSourcePrivate)
-        m_mediaSourcePrivate->clock()->setRate(std::max(rate, 0.0));
+    if (RefPtr mediaSourcePrivate = m_mediaSourcePrivate) {
+        mediaSourcePrivate->clock()->setRate(std::max(rate, 0.0));
+        if (shouldPlayAudio() != didPlayAudio) {
+            for (Ref sourceBuffer : mediaSourcePrivate->sourceBuffers())
+                downcast<SourceBufferPrivateHaiku>(sourceBuffer).shouldPlayAudioChanged();
+        }
+    }
     update();
 }
 
 bool MediaPlayerPrivateHaikuMSE::timeIsProgressing() const
 {
-    return m_mediaSourcePrivate && m_mediaSourcePrivate->clock()->runningTime();
+    return m_isRunning;
 }
 
 void MediaPlayerPrivateHaikuMSE::setPageIsVisible(bool isVisible)
@@ -316,9 +339,10 @@ void MediaPlayerPrivateHaikuMSE::update()
     }
 
     MediaTime time = currentTime();
-    bool wasRunning = timeIsProgressing();
+    bool wasRunning = m_isRunning;
     bool canRun = m_isPlaying && !m_hasFailed && m_rate > 0 && !m_lastSeekTarget && !isWaitingForFrame() && !isWaitingForInput();
     bool shouldRun = canRun && mediaSourcePrivate->hasFutureTime();
+    setClockRunning(shouldRun);
     if (shouldRun) {
         m_holdTime = mediaSourcePrivate->nextStallTime(time);
         MediaTime next = m_holdTime;
@@ -327,13 +351,13 @@ void MediaPlayerPrivateHaikuMSE::update()
                 next = std::min(next, MediaTime(frame->presentationTime, 1000000));
         }
         // At least now and then, for whatever does not call update(). In whole milliseconds, rounded up.
-        double delay = std::clamp((next - time).toDouble() / m_rate, 0.0, 0.25);
+        // If the audio renderer lets the clock wait, it says when that is over.
+        double delay = clock.runningTime() ? std::clamp((next - time).toDouble() / m_rate, 0.0, 0.25) : 0.25;
         m_timer.startOneShot(Seconds::fromMilliseconds(std::ceil(delay * 1000)));
     } else if (isWaitingForInput())
         m_timer.startOneShot(Seconds::fromMicroseconds(std::max<int64_t>(*m_inputDeadline - MediaClockHaiku::systemTime(), 0) + 1000));
     else
         m_timer.stop();
-    clock.setRunning(shouldRun);
 
     if (time < mediaSourcePrivate->duration())
         m_hasReportedEnd = false;
@@ -427,14 +451,23 @@ std::optional<VideoPlaybackQualityMetrics> MediaPlayerPrivateHaikuMSE::videoPlay
     return VideoPlaybackQualityMetrics { .totalVideoFrames = m_shownFrames + statistics.dropped, .droppedVideoFrames = statistics.dropped + m_presenter->missedFrames(), .corruptedVideoFrames = statistics.corrupted + m_showErrors };
 }
 
-/** @brief With WEBKIT_MEDIA_DEBUG=1, as for the progressive player: what the video cost so far, to standard error. */
+/** @brief With WEBKIT_MEDIA_DEBUG=1, as for the progressive player: what audio and video did so far, to standard error. */
 void MediaPlayerPrivateHaikuMSE::logStatistics() const
 {
     static const bool isEnabled = [] {
         const char* value = getenv("WEBKIT_MEDIA_DEBUG");
         return value && *value && StringView::fromLatin1(value) != "0"_s;
     }();
-    auto decoder = isEnabled ? m_mediaSourcePrivate->videoDecoder() : nullptr;
+    if (!isEnabled || !m_mediaSourcePrivate)
+        return;
+    if (auto renderer = m_mediaSourcePrivate->audioRenderer()) {
+        auto statistics = renderer->statistics();
+        SAFE_FPRINTF(stderr, "[mse] audio: %s%s; %llu frames played, %llu skipped, %llu of silence, %u underruns; latency %.1f ms, off by %.1f ms, at worst %.1f ms; peak %.3f; %u corrupted\n",
+            renderer->isUsable() ? "output works"_s : "no output, or not at this rate"_s, isMediaSilenced() ? ", silenced"_s : ""_s, static_cast<unsigned long long>(statistics.framesPlayed),
+            static_cast<unsigned long long>(statistics.framesSkipped), static_cast<unsigned long long>(statistics.framesOfSilence), statistics.underruns,
+            statistics.latency / 1000.0, statistics.error / 1000.0, statistics.worstError / 1000.0, statistics.peak, statistics.decoder.corrupted);
+    }
+    auto decoder = m_mediaSourcePrivate->videoDecoder();
     if (!decoder)
         return;
     auto statistics = decoder->statistics();
@@ -473,6 +506,41 @@ void MediaPlayerPrivateHaikuMSE::videoDecoderDidSendEvent(VideoDecoderHaiku::Eve
         setNetworkState(MediaPlayer::NetworkState::DecodeError);
     }
     update();
+}
+
+void MediaPlayerPrivateHaikuMSE::audioRendererChanged()
+{
+    if (auto renderer = m_mediaSourcePrivate ? m_mediaSourcePrivate->audioRenderer() : nullptr) {
+        renderer->setActive(shouldPlayAudio());
+        updateVolume();
+    }
+    update();
+}
+
+void MediaPlayerPrivateHaikuMSE::audioRendererDidSendEvent(AudioRendererHaiku::Event event)
+{
+    if (event == AudioRendererHaiku::Event::Failed) {
+        if (auto renderer = m_mediaSourcePrivate->audioRenderer())
+            RELEASE_LOG_ERROR(Media, "Haiku MSE: %s", renderer->decoder().errorMessage().c_str());
+        setNetworkState(MediaPlayer::NetworkState::DecodeError);
+    } else if (event == AudioRendererHaiku::Event::OutputFailed)
+        logStatistics();
+    update();
+}
+
+/** @brief After a flush: the target of a seek, else what follows on the audio that was handed to the output already. */
+int64_t MediaPlayerPrivateHaikuMSE::audioStartTime(const AudioRendererHaiku& renderer) const
+{
+    int64_t time = toMicroseconds(currentTime());
+    return m_lastSeekTarget ? time : std::max(time, renderer.handedOverUntil());
+}
+
+void MediaPlayerPrivateHaikuMSE::updateVolume()
+{
+    RefPtr player = m_player;
+    auto renderer = m_mediaSourcePrivate ? m_mediaSourcePrivate->audioRenderer() : nullptr;
+    if (player && renderer)
+        renderer->setVolume(player->muted() ? 0 : player->volume());
 }
 
 void MediaPlayerPrivateHaikuMSE::videoTrackSizeChanged(const FloatSize& size)
@@ -531,6 +599,7 @@ Ref<MediaTimePromise> MediaPlayerPrivateHaikuMSE::seekToTarget(const SeekTarget&
             return;
         }
         MediaTime seekTime = *result;
+        protectedThis->m_lastSeekTarget = SeekTarget { seekTime }; // Audio begins there: see audioStartTime().
         protect(protectedThis->m_mediaSourcePrivate)->reenqueueMediaForTime(seekTime)->whenSettled(RunLoop::currentSingleton(), [weakThis, seekID, seekTime](auto&& result) {
             RefPtr protectedThis = weakThis;
             if (!protectedThis || seekID != protectedThis->m_seekID)
@@ -540,7 +609,6 @@ Ref<MediaTimePromise> MediaPlayerPrivateHaikuMSE::seekToTarget(const SeekTarget&
                 protectedThis->rejectSeek(PlatformMediaError::Cancelled);
                 return;
             }
-            protectedThis->m_lastSeekTarget = SeekTarget { seekTime };
             protectedThis->m_isSeekEnqueued = true;
             protectedThis->m_needsFrame = true;
             protectedThis->m_holdTime = seekTime; // Until the clock runs: exactly the time that was asked for.

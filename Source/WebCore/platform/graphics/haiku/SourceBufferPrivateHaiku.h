@@ -8,6 +8,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "AudioRendererHaiku.h"
 #include "MediaSourceDemuxerHaiku.h"
 #include "SourceBufferPrivate.h"
 #include "VideoDecoderHaiku.h"
@@ -36,7 +37,12 @@ class MediaSourcePrivateHaiku;
  * The frames of the selected video track go to this object's VideoDecoderHaiku, which decodes them on its own thread;
  * the player takes the pictures from there. The decoder's events come back here through the dispatcher, holding only a
  * weak reference. While the page is hidden nothing is enqueued; when it is shown again, decoding starts at the current
- * time. Frames of other tracks are dropped as if they had been played: audio output does not exist yet.
+ * time.
+ *
+ * Those of the enabled audio track go to this object's AudioRendererHaiku in the same way, whether the page is hidden or not.
+ * While there is no sound, for lack of an output or because of the playback rate, they are dropped as if they had been
+ * played, and when there is some again it starts at the current time. One audio track plays at a time in the whole
+ * MediaSource: the one that was enabled last. Frames of all other tracks are dropped.
  *
  * changeType() is supported within the same container only.
  */
@@ -50,6 +56,10 @@ public:
 
     /** @brief MediaSourcePrivateHaiku::shouldDecodeVideo() changed. */
     void shouldDecodeVideoChanged();
+    /** @brief MediaSourcePrivateHaiku::shouldPlayAudio() changed. */
+    void shouldPlayAudioChanged();
+    /** @brief Tries again to get an audio output, if that failed. */
+    void retryAudioOutput();
 
 private:
     class ParsedAppend;
@@ -71,11 +81,16 @@ private:
     void allSamplesInTrackEnqueued(TrackID) final;
 
     RefPtr<MediaSourcePrivateHaiku> mediaSource() const;
-    bool isDecoded(TrackID trackID) const { return m_videoDecoder && trackID == m_videoTrackID; }
+    bool isDecodedVideo(TrackID trackID) const { return m_videoDecoder && trackID == m_videoTrackID; }
+    bool isDecodedAudio(TrackID trackID) const { return m_audioRenderer && trackID == m_audioTrackID; }
     void flushVideo();
     void videoTrackSelectedChanged(TrackID, bool isSelected);
     void videoDecoderDidSendEvent(VideoDecoderHaiku::Event);
     bool shouldDecodeVideo() const;
+    void flushAudio();
+    void stopAudio();
+    void audioTrackEnabledChanged(TrackID, bool isEnabled);
+    void audioRendererDidSendEvent(AudioRendererHaiku::Event);
 
     Ref<MediaPromise> didParse(ParsedAppend&);
     void didParseInitializationSegment(MediaSourceDemuxerHaiku::InitializationSegment&&);
@@ -97,6 +112,9 @@ private:
     RefPtr<ParsedAppend> m_append WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()); /**< The append being parsed. */
     std::shared_ptr<VideoDecoderHaiku> m_videoDecoder WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()); /**< Made when a video track is first selected. */
     std::optional<TrackID> m_videoTrackID WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()); /**< The selected video track. */
+    std::shared_ptr<AudioRendererHaiku> m_audioRenderer WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()); /**< While m_audioTrackID is set. */
+    std::optional<TrackID> m_audioTrackID WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()); /**< The audio track that plays. */
+    unsigned m_audioRendererID WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()) { 0 }; /**< Tells a former renderer's last events from the present one's. */
 
 #if !RELEASE_LOG_DISABLED
     const Ref<const Logger> m_logger;

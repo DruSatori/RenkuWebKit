@@ -9,6 +9,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "AudioOutputSoundPlayerHaiku.h"
 #include "AudioTrackPrivate.h"
 #include "Logging.h"
 #include "MIMEType.h"
@@ -267,6 +268,7 @@ void SourceBufferPrivateHaiku::removedFromMediaSource()
     if (auto trackID = m_videoTrackID)
         videoTrackSelectedChanged(*trackID, false);
     m_videoDecoder.reset();
+    stopAudio();
     SourceBufferPrivate::removedFromMediaSource();
 }
 
@@ -321,8 +323,14 @@ void SourceBufferPrivateHaiku::didParseInitializationSegment(MediaSourceDemuxerH
                     protectedThis->videoTrackSelectedChanged(track.id(), isSelected);
             });
             segment.videoTracks.append({ MediaDescriptionHaiku::create(track), WTF::move(videoTrack) });
-        } else if (track.kind == MediaSourceDemuxerHaiku::Track::Kind::Audio)
-            segment.audioTracks.append({ MediaDescriptionHaiku::create(track), AudioTrackPrivateHaiku::create(track) });
+        } else if (track.kind == MediaSourceDemuxerHaiku::Track::Kind::Audio) {
+            Ref audioTrack = AudioTrackPrivateHaiku::create(track);
+            audioTrack->setEnabledChangedCallback([weakThis = ThreadSafeWeakPtr { *this }](auto& track, bool isEnabled) {
+                if (RefPtr protectedThis = weakThis)
+                    protectedThis->audioTrackEnabledChanged(track.id(), isEnabled);
+            });
+            segment.audioTracks.append({ MediaDescriptionHaiku::create(track), WTF::move(audioTrack) });
+        }
     }
     if (RefPtr mediaSource = this->mediaSource(); mediaSource && firstVideoSize)
         mediaSource->videoTrackSizeChanged(*firstVideoSize);
@@ -399,11 +407,106 @@ void SourceBufferPrivateHaiku::shouldDecodeVideoChanged()
         flushVideo();
 }
 
+/** @brief WebCore enabled or disabled an audio track, possibly of a new initialization segment. */
+void SourceBufferPrivateHaiku::audioTrackEnabledChanged(TrackID trackID, bool isEnabled)
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (isEnabled == (m_audioTrackID == trackID))
+        return;
+    if (!isEnabled)
+        return stopAudio();
+    RefPtr mediaSource = this->mediaSource();
+    if (!mediaSource)
+        return;
+
+    m_audioTrackID = trackID;
+    if (!m_audioRenderer) {
+        for (Ref sourceBuffer : mediaSource->sourceBuffers()) {
+            if (sourceBuffer.ptr() != this)
+                downcast<SourceBufferPrivateHaiku>(sourceBuffer).stopAudio();
+        }
+        m_audioRenderer = std::make_shared<AudioRendererHaiku>(mediaSource->clock(), AudioOutputSoundPlayerHaiku::create, [weakThis = ThreadSafeWeakPtr { *this }, dispatcher = m_dispatcher, id = ++m_audioRendererID](auto event) {
+            dispatcher->dispatch([weakThis, id, event] {
+                RefPtr protectedThis = weakThis;
+                if (!protectedThis)
+                    return;
+                assertIsCurrent(protectedThis->m_dispatcher.get());
+                if (id == protectedThis->m_audioRendererID)
+                    protectedThis->audioRendererDidSendEvent(event);
+            });
+        });
+        flushAudio(); // To begin at the current time, also if there is no data yet.
+        mediaSource->setAudioRenderer(m_audioRenderer);
+    }
+    reenqueSamples(trackID); // As in videoTrackSelectedChanged().
+}
+
+void SourceBufferPrivateHaiku::stopAudio()
+{
+    assertIsCurrent(m_dispatcher.get());
+    m_audioTrackID.reset();
+    if (!m_audioRenderer)
+        return;
+    // First, so that it leaves the clock alone when the player takes that over.
+    m_audioRenderer.reset();
+    if (RefPtr mediaSource = this->mediaSource())
+        mediaSource->setAudioRenderer(nullptr);
+}
+
+void SourceBufferPrivateHaiku::audioRendererDidSendEvent(AudioRendererHaiku::Event event)
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (!m_audioRenderer || !m_audioTrackID)
+        return;
+    if (event == AudioRendererHaiku::Event::NeedsInput || event == AudioRendererHaiku::Event::OutputFailed)
+        provideMediaData(*m_audioTrackID); // In the second case they are dropped.
+    if (event == AudioRendererHaiku::Event::NeedsInput)
+        return;
+    if (RefPtr mediaSource = this->mediaSource())
+        mediaSource->audioRendererDidSendEvent(event);
+}
+
+void SourceBufferPrivateHaiku::shouldPlayAudioChanged()
+{
+    assertIsCurrent(m_dispatcher.get());
+    RefPtr mediaSource = this->mediaSource();
+    if (!m_audioRenderer || !m_audioTrackID || !mediaSource)
+        return;
+    if (mediaSource->shouldPlayAudio()) {
+        flushAudio(); // What is left from before must not be heard.
+        m_audioRenderer->setActive(true);
+        reenqueSamples(*m_audioTrackID);
+    } else {
+        m_audioRenderer->setActive(false);
+        provideMediaData(*m_audioTrackID); // Drops them.
+    }
+}
+
+void SourceBufferPrivateHaiku::retryAudioOutput()
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (!m_audioRenderer || !m_audioTrackID || m_audioRenderer->isUsable())
+        return;
+    flushAudio();
+    if (m_audioRenderer->retryOutput())
+        reenqueSamples(*m_audioTrackID);
+}
+
+/** @brief Forgets the audio that was not handed to the output yet; what comes next continues it, or begins at a seek's target. */
+void SourceBufferPrivateHaiku::flushAudio()
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (RefPtr mediaSource = this->mediaSource())
+        m_audioRenderer->flush(mediaSource->audioStartTime(*m_audioRenderer));
+}
+
 void SourceBufferPrivateHaiku::flush(TrackID trackID)
 {
     assertIsCurrent(m_dispatcher.get());
-    if (isDecoded(trackID))
+    if (isDecodedVideo(trackID))
         flushVideo();
+    else if (isDecodedAudio(trackID))
+        flushAudio();
 }
 
 /** @brief Forgets every frame that was enqueued, up to those on their way to the screen. */
@@ -418,36 +521,49 @@ void SourceBufferPrivateHaiku::flushVideo()
 bool SourceBufferPrivateHaiku::isReadyForMoreSamples(TrackID trackID)
 {
     assertIsCurrent(m_dispatcher.get());
-    return !isDecoded(trackID) || (shouldDecodeVideo() && m_videoDecoder->accepts());
+    if (isDecodedVideo(trackID))
+        return shouldDecodeVideo() && m_videoDecoder->accepts();
+    return !isDecodedAudio(trackID) || !m_audioRenderer->isUsable() || m_audioRenderer->decoder().accepts();
 }
 
 void SourceBufferPrivateHaiku::notifyClientWhenReadyForMoreSamples(TrackID trackID)
 {
     assertIsCurrent(m_dispatcher.get());
-    if (isDecoded(trackID) && shouldDecodeVideo()) // Else shouldDecodeVideoChanged() goes on.
-        m_videoDecoder->requestInput();
+    if (isDecodedVideo(trackID)) {
+        if (shouldDecodeVideo()) // Else shouldDecodeVideoChanged() goes on.
+            m_videoDecoder->requestInput();
+    } else if (isDecodedAudio(trackID))
+        m_audioRenderer->decoder().requestInput();
 }
 
 void SourceBufferPrivateHaiku::enqueueSample(Ref<MediaSample>&& sample, TrackID trackID)
 {
     assertIsCurrent(m_dispatcher.get());
-    if (!isDecoded(trackID))
+    const bool isAudio = isDecodedAudio(trackID) && m_audioRenderer->isUsable();
+    if (!isAudio && !isDecodedVideo(trackID))
         return;
     Ref haikuSample = downcast<MediaSampleHaiku>(sample);
-    std::unique_ptr<AVPacket, VideoDecoderHaiku::PacketDeleter> packet(av_packet_clone(&haikuSample->packet()));
+    auto* packet = av_packet_clone(&haikuSample->packet());
     RELEASE_ASSERT(packet); // Out of memory for a few bytes.
     auto microseconds = [](const MediaTime& time) {
         return time.toTimeScale(1000000).timeValue();
     };
-    m_videoDecoder->enqueue({ WTF::move(packet), haikuSample->parameters(), microseconds(sample->presentationTime()), microseconds(sample->duration()),
+    if (isAudio) {
+        m_audioRenderer->decoder().enqueue({ std::unique_ptr<AVPacket, AudioDecoderHaiku::PacketDeleter>(packet), haikuSample->parameters(), microseconds(sample->presentationTime()), microseconds(sample->duration()) });
+        return;
+    }
+    m_videoDecoder->enqueue({ std::unique_ptr<AVPacket, VideoDecoderHaiku::PacketDeleter>(packet), haikuSample->parameters(), microseconds(sample->presentationTime()), microseconds(sample->duration()),
         sample->isSync(), !sample->isNonDisplaying() });
 }
 
 void SourceBufferPrivateHaiku::allSamplesInTrackEnqueued(TrackID trackID)
 {
     assertIsCurrent(m_dispatcher.get());
-    if (isDecoded(trackID) && shouldDecodeVideo())
-        m_videoDecoder->finish();
+    if (isDecodedVideo(trackID)) {
+        if (shouldDecodeVideo())
+            m_videoDecoder->finish();
+    } else if (isDecodedAudio(trackID) && m_audioRenderer->isUsable())
+        m_audioRenderer->decoder().finish();
 }
 
 #if !RELEASE_LOG_DISABLED
