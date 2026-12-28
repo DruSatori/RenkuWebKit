@@ -25,6 +25,7 @@
 #include "AV1Utilities.h"
 #include "GraphicsContext.h"
 #include "HEVCUtilities.h"
+#include "MediaSilenceHaiku.h"
 #include "NotImplemented.h"
 #include "SoundPlayerTeardownHaiku.h"
 #include "VP9Utilities.h"
@@ -234,6 +235,7 @@ public:
     const WeakPtr<MediaPlayerPrivate> owner; // created on the main thread, dereferenced only there
     const String url;
     const bool isLocalFile; // a read error of a local file is always the end of the stream
+    const bool isSilenced { isMediaSilenced() }; // read here, as playCallback() runs in real time
     thread_id loaderThread { -1 }; // set by the main thread before the loader runs
     thread_id videoThreadID { -1 }; // set by the loader
 
@@ -653,7 +655,7 @@ void MediaPlayerPrivate::Pipeline::playCallback(void* cookie, void* buffer,
             filled = pipeline->readAudio(buffer, size, format);
         pipeline->mediaLock.Unlock();
     }
-    if (!filled)
+    if (!filled || pipeline->isSilenced)
         memset(buffer, format.format == media_raw_audio_format::B_AUDIO_UCHAR ? 128 : 0, size);
 }
 

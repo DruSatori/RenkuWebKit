@@ -9,6 +9,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "MediaSilenceHaiku.h"
 #include "VideoThreadHaiku.h"
 #include <algorithm>
 #include <array>
@@ -16,11 +17,9 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
-#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <optional>
-#include <string_view>
 #include <utility>
 #include <wtf/StdLibExtras.h>
 
@@ -442,11 +441,7 @@ void AudioRendererHaiku::State::run()
 
 bool AudioRendererHaiku::isSilentByEnvironment()
 {
-    static const bool isSilent = [] {
-        const char* value = getenv("WEBKIT_MEDIA_SILENT");
-        return value && *value && std::string_view(value) != "0";
-    }();
-    return isSilent;
+    return isMediaSilenced();
 }
 
 AudioRendererHaiku::AudioRendererHaiku(std::shared_ptr<MediaClockHaiku> clock, AudioOutputHaiku::Factory&& factory, EventHandler&& handler, bool isSilent)
