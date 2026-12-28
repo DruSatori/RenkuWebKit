@@ -271,6 +271,7 @@ endif ()
 if (ENABLE_MEDIA_SOURCE)
     list(APPEND WebCore_SOURCES
         platform/graphics/haiku/AudioDecoderHaiku.cpp
+        platform/graphics/haiku/AudioOutputSoundPlayerHaiku.cpp
         platform/graphics/haiku/AudioRendererHaiku.cpp
         platform/graphics/haiku/MediaPlayerPrivateHaikuMSE.cpp
         platform/graphics/haiku/MediaSourceDemuxerHaiku.cpp
