@@ -748,6 +748,7 @@ async function testUnequalAudio() {
     const stopCounting = countEvents("ended", "error");
     await video.play();
     check(await until(() => video.ended, 6) && video.currentTime > 2.9, `plays on without it: ended ${video.ended} at ${video.currentTime.toFixed(3)}`);
+    await until(() => video.paused, 2); // As in testPlay(): a seek before that would leave out the event.
     await seekTo(2.5);
     await video.play();
     check(await until(() => video.ended, 3), `from where there is no audio: ended ${video.ended} at ${video.currentTime.toFixed(3)}`);
