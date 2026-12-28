@@ -40,7 +40,7 @@ class MediaSourcePrivateHaiku;
  * time.
  *
  * Those of the enabled audio track go to this object's AudioRendererHaiku in the same way, whether the page is hidden or not.
- * While there is no sound, for lack of an output or because of the playback rate, they are dropped as if they had been
+ * While there is no sound, for lack of an output or because of an extreme playback rate, they are dropped as if they had been
  * played, and when there is some again it starts at the current time. One audio track plays at a time in the whole
  * MediaSource: the one that was enabled last. Frames of all other tracks are dropped.
  *
@@ -56,8 +56,8 @@ public:
 
     /** @brief MediaSourcePrivateHaiku::shouldDecodeVideo() changed. */
     void shouldDecodeVideoChanged();
-    /** @brief MediaSourcePrivateHaiku::shouldPlayAudio() changed. */
-    void shouldPlayAudioChanged();
+    /** @brief The playback rate changed, or whether the pitch is to stay. */
+    void playbackRateChanged(double rate, bool preservesPitch);
     /** @brief Tries again to get an audio output, if that failed. */
     void retryAudioOutput();
 

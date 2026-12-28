@@ -48,7 +48,7 @@ class MediaSourcePrivateHaiku;
  * Audio: if a track is enabled, the renderer starts and holds the clock as update() wants it, but may let it wait: for the
  * first sound, for half a second at the most, or for decoding that fell behind. It says so with an event. That is not
  * "waiting" for WebCore, and timeIsProgressing() stays true. Without a usable output everything goes on silently by the
- * system's clock, and play() tries again to get one. Rates other than 1 are silent; a negative one holds the clock.
+ * system's clock, and play() tries again to get one. Rates below 0.5 or above 4 are silent; a negative one holds the clock.
  * Volume and mute are applied to the samples.
  *
  * Until it was tried on real sites, isMediaSourceEnabledByDefault() turns MSE off: window.MediaSource does not exist and supportsType()
@@ -80,7 +80,6 @@ public:
     void audioRendererChanged();
     void audioRendererDidSendEvent(AudioRendererHaiku::Event);
     bool isVisible() const { return m_isVisible; }
-    bool shouldPlayAudio() const { return m_rate == 1; }
     int64_t audioStartTime(const AudioRendererHaiku&) const;
     void notifyActiveSourceBuffersChanged() final;
 
@@ -107,6 +106,7 @@ private:
     bool timeIsProgressing() const final;
     void setRateDouble(double) final;
     double rate() const final { return m_rate; }
+    void setPreservesPitch(bool) final { playbackRateChanged(); }
     void setVolumeDouble(double) final { updateVolume(); }
     void setMuted(bool) final { updateVolume(); }
     Ref<MediaTimePromise> seekToTarget(const SeekTarget&) final;
@@ -137,6 +137,7 @@ private:
     void logStatistics() const;
     void rejectSeek(PlatformMediaError);
     void updateVolume();
+    void playbackRateChanged();
     void setClockRunning(bool);
     void notifyPlayerSoon(Function<void(MediaPlayer&)>&&);
 

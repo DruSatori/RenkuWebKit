@@ -203,7 +203,7 @@ void MediaPlayerPrivateHaikuMSE::load(const URL&, const LoadOptions&, MediaSourc
     } else
         m_mediaSourcePrivate = MediaSourcePrivateHaiku::create(*this, client);
     m_mediaSourcePrivate->clock()->setTime(0);
-    m_mediaSourcePrivate->clock()->setRate(std::max(m_rate, 0.0));
+    m_mediaSourcePrivate->clock()->setRate(m_rate);
 }
 
 #if ENABLE(MEDIA_STREAM)
@@ -252,16 +252,22 @@ void MediaPlayerPrivateHaikuMSE::pause()
 
 void MediaPlayerPrivateHaikuMSE::setRateDouble(double rate)
 {
-    const bool didPlayAudio = shouldPlayAudio();
     m_rate = rate;
-    if (RefPtr mediaSourcePrivate = m_mediaSourcePrivate) {
-        mediaSourcePrivate->clock()->setRate(std::max(rate, 0.0));
-        if (shouldPlayAudio() != didPlayAudio) {
-            for (Ref sourceBuffer : mediaSourcePrivate->sourceBuffers())
-                downcast<SourceBufferPrivateHaiku>(sourceBuffer).shouldPlayAudioChanged();
-        }
-    }
+    if (m_mediaSourcePrivate)
+        m_mediaSourcePrivate->clock()->setRate(rate);
+    playbackRateChanged();
     update();
+}
+
+/** @brief Has the audio follow the clock's rate. */
+void MediaPlayerPrivateHaikuMSE::playbackRateChanged()
+{
+    RefPtr player = m_player;
+    RefPtr mediaSourcePrivate = m_mediaSourcePrivate;
+    if (!player || !mediaSourcePrivate)
+        return;
+    for (Ref sourceBuffer : mediaSourcePrivate->sourceBuffers())
+        downcast<SourceBufferPrivateHaiku>(sourceBuffer).playbackRateChanged(m_rate, player->preservesPitch());
 }
 
 bool MediaPlayerPrivateHaikuMSE::timeIsProgressing() const
@@ -511,7 +517,8 @@ void MediaPlayerPrivateHaikuMSE::videoDecoderDidSendEvent(VideoDecoderHaiku::Eve
 void MediaPlayerPrivateHaikuMSE::audioRendererChanged()
 {
     if (auto renderer = m_mediaSourcePrivate ? m_mediaSourcePrivate->audioRenderer() : nullptr) {
-        renderer->setActive(shouldPlayAudio());
+        if (RefPtr player = m_player)
+            renderer->setPlaybackRate(m_rate, player->preservesPitch()); // The SourceBuffer enqueues next.
         updateVolume();
     }
     update();

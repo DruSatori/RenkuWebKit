@@ -36,6 +36,13 @@ namespace WebCore {
  * Running out of decoded audio holds the clock once everything handed over has been heard, like at the start, unless the
  * decoder has nothing to do for startLimit: then the track has a hole, and the clock goes on without it.
  *
+ * Breaks: where the sound stops short (a flush, a hole, frames that are skipped), the last sample fades away in 10 ms while
+ * what follows fades in, so that nothing clicks.
+ *
+ * Other speeds: setPlaybackRate(). What was handed over is heard at the old speed, while the clock changes at once. So the
+ * audio of the new speed begins at the time that the clock will show when it is heard: a piece is left out when it gets
+ * faster, and heard again when it gets slower. In between there is silence for as long as decoding takes, some 20 ms.
+ *
  * No output: if none can be made, or it stops asking for audio for a second, that is reported once (Event::OutputFailed) and
  * the clock runs as if there were no audio, until retryOutput(). The owner should stop enqueueing then, and flush() before
  * it enqueues again. An output that is stuck in a call never holds the clock for longer than startLimit either.
@@ -53,6 +60,7 @@ public:
     static constexpr int64_t startLimit = 500000;
     static constexpr int64_t outputSilenceLimit = 1000000; /**< Without a call from the output it is taken for dead. */
     static constexpr int64_t enoughToStart = 200000;
+    static constexpr int64_t enoughToJoin = 100000; /**< A clock that runs already. */
 
     enum class Event : uint8_t {
         NeedsInput, /**< The decoder's. */
@@ -87,9 +95,14 @@ public:
 
     /** @brief Runs or holds the clock. If it runs already (this renderer is new), the audio joins it. */
     void setRunning(bool);
-    /** @brief False: the clock runs as if there were no audio, e.g. at other rates than 1. */
-    void setActive(bool);
-    /** @brief Whether audio should be enqueued: active, and there is or may be an output. */
+    enum class RateChange : uint8_t {
+        None, /**< Nothing to do: everything goes on. */
+        NeedsAudio, /**< Everything was flushed. Enqueue again from the clock's time on. */
+        Silent, /**< No sound at this rate: isUsable() is false. */
+    };
+    /** @brief The clock's new rate, which the owner has set there before. Outside AudioTempoHaiku's limits there is no sound. */
+    RateChange setPlaybackRate(double, bool preservesPitch);
+    /** @brief Whether audio should be enqueued: the rate allows it, and there is or may be an output. */
     bool isUsable() const;
     /** @brief Tries again to make an output, if that failed. @return whether it had. */
     bool retryOutput();

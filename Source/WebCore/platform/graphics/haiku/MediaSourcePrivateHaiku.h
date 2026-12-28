@@ -60,8 +60,6 @@ public:
     /** @brief An audio track was enabled, or none is any more. The SourceBuffer owns the renderer. */
     void setAudioRenderer(const std::shared_ptr<AudioRendererHaiku>&);
     void audioRendererDidSendEvent(AudioRendererHaiku::Event);
-    /** @brief False at other rates than 1: there is no sound then. */
-    bool shouldPlayAudio() const;
     /** @brief The media time in microseconds from which the renderer needs audio after a flush. */
     int64_t audioStartTime(const AudioRendererHaiku&) const;
 

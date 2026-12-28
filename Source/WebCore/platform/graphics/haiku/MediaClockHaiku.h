@@ -28,6 +28,7 @@ namespace WebCore {
 class MediaClockHaiku {
 public:
     using Source = std::function<int64_t()>;
+    static constexpr double maximumRate = 1000;
 
     explicit MediaClockHaiku(Source&& source = systemTime)
         : m_source(static_cast<Source&&>(source))
@@ -83,8 +84,10 @@ public:
         anchorWithLock(time);
     }
 
+    /** @brief 0 to maximumRate: a page can ask for anything. */
     void setRate(double rate)
     {
+        rate = rate > 0 ? std::min(rate, maximumRate) : 0; // NaN: 0.
         std::lock_guard locker { m_lock };
         anchorWithLock(timeWithLock());
         m_rate = rate;

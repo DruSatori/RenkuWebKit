@@ -24,8 +24,9 @@ namespace WebCore {
  * @brief Decoded audio on its way from AudioDecoderHaiku to the output's callback: stereo float at one rate, up to half a
  * second.
  *
- * What it holds is one uninterrupted stretch of media time: the writer fills gaps with silence and cuts overlaps. So the
- * media time of a frame follows from its number, and a frame is neither lost nor doubled unless the reader skips.
+ * What it holds is one uninterrupted stretch of media time, played at one speed: the writer fills gaps with silence and cuts
+ * overlaps. So the media time of a frame follows from its number, and a frame is neither lost nor doubled unless the reader
+ * skips.
  *
  * Threads: one writer (the decoder thread), one reader (the output's real-time callback), any number of observers.
  * The reader never waits, allocates or makes a system call. Reading and writing are only atomic operations on the two
@@ -50,6 +51,8 @@ public:
     struct Snapshot {
         size_t buffered { 0 }; /**< Frames; at most the capacity. */
         bool isComplete { false }; /**< The writer has written all there is. */
+        int64_t position { 0 }; /**< The media time of the next frame to be read. */
+        double speed { 1 };
     };
     /** @brief Nothing, if the content is not valid or changes at this moment. */
     Snapshot snapshot() const
@@ -63,9 +66,11 @@ public:
         const uint64_t written = m_written;
         const bool isComplete = m_isComplete;
         const uint64_t capacity = m_rate / 2;
+        const double speed = m_speed;
+        const int64_t position = mediaTime(read);
         if (m_version != version || !isValid())
             return { };
-        return { static_cast<size_t>(std::min(written - read, capacity)), isComplete };
+        return { static_cast<size_t>(std::min(written - read, capacity)), isComplete, position, speed };
     }
     size_t buffered() const { return snapshot().buffered; }
     bool isComplete() const { return snapshot().isComplete; }
@@ -74,8 +79,8 @@ public:
     /** @} */
 
     /** @name Writer @{ */
-    /** @brief Forgets everything; the next frame written is that of @a startTime (microseconds). */
-    void restart(int64_t startTime, int rate, uint32_t generation)
+    /** @brief Forgets everything; the next frame written is that of @a startTime (microseconds), each one after it @a speed / @a rate seconds of media later. */
+    void restart(int64_t startTime, int rate, uint32_t generation, double speed = 1)
     {
         std::vector<float> samples; // Allocated and freed while the reader is not kept out.
         if (rate != m_rate)
@@ -87,6 +92,7 @@ public:
             samples.swap(m_samples);
         m_rate = rate;
         m_startTime = startTime;
+        m_speed = speed;
         m_read = 0;
         m_written = 0;
         m_isComplete = false;
@@ -137,7 +143,8 @@ public:
         /** @brief Of what is read here. It can be outdated by now: generation() of the ring is the one that is wanted. */
         uint32_t generation() const { return m_ring.m_contentGeneration; }
         /** @brief The media time of the next frame, in microseconds. */
-        int64_t position() const { return m_ring.m_startTime + static_cast<int64_t>(m_ring.m_read * 1000000 / m_ring.m_rate); }
+        int64_t position() const { return m_ring.mediaTime(m_ring.m_read); }
+        double speed() const { return m_ring.m_speed; }
 
         size_t read(float* samples, size_t frames)
         {
@@ -171,9 +178,11 @@ public:
 private:
     bool isValid() const { return m_contentGeneration == m_wantedGeneration && m_rate; }
     static void yield();
+    int64_t mediaTime(uint64_t frame) const { return m_startTime + static_cast<int64_t>(frame * m_speed * 1000000 / m_rate); }
 
     std::vector<float> m_samples; // Changed only with m_isBusy.
-    int64_t m_startTime { 0 }; // Likewise.
+    std::atomic<int64_t> m_startTime { 0 }; // Likewise.
+    std::atomic<double> m_speed { 1 }; // Likewise.
     std::atomic<int> m_rate { 0 };
     std::atomic<uint64_t> m_read { 0 }; // Frames since restart(), as the next.
     std::atomic<uint64_t> m_written { 0 };

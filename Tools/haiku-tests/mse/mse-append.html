@@ -721,12 +721,16 @@ async function testAudioControls() {
     check(!counts.error && !counts.ended, `events: ${JSON.stringify(counts)}`);
 
     log("=== other rates with sound");
-    await seekTo(0.5);
-    for (const rate of [2, 1, 0.5, 1]) {
+    // 8 is silent in this port. Without preservesPitch the sound is resampled.
+    for (const [rate, preservesPitch] of [[2, true], [1, true], [0.5, true], [4, true], [8, true], [0.75, false], [1, true]]) {
+        await seekTo(0.5);
+        video.preservesPitch = preservesPitch;
         video.playbackRate = rate;
         await pause(300);
-        await checkPace(video, 1, rate, `playbackRate ${rate}`);
+        await checkPace(video, 1, rate, `playbackRate ${rate}${preservesPitch ? "" : ", not preserving the pitch"}`);
     }
+    await seekTo(0.5);
+    await pause(700); // The time waits for the first sound.
 
     log("=== the audio track is disabled and enabled again");
     const [track] = video.audioTracks || [{}];

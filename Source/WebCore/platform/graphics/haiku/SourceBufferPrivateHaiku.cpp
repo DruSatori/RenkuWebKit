@@ -466,19 +466,20 @@ void SourceBufferPrivateHaiku::audioRendererDidSendEvent(AudioRendererHaiku::Eve
         mediaSource->audioRendererDidSendEvent(event);
 }
 
-void SourceBufferPrivateHaiku::shouldPlayAudioChanged()
+void SourceBufferPrivateHaiku::playbackRateChanged(double rate, bool preservesPitch)
 {
     assertIsCurrent(m_dispatcher.get());
-    RefPtr mediaSource = this->mediaSource();
-    if (!m_audioRenderer || !m_audioTrackID || !mediaSource)
+    if (!m_audioRenderer || !m_audioTrackID)
         return;
-    if (mediaSource->shouldPlayAudio()) {
-        flushAudio(); // What is left from before must not be heard.
-        m_audioRenderer->setActive(true);
-        reenqueSamples(*m_audioTrackID);
-    } else {
-        m_audioRenderer->setActive(false);
+    switch (m_audioRenderer->setPlaybackRate(rate, preservesPitch)) {
+    case AudioRendererHaiku::RateChange::None:
+        break;
+    case AudioRendererHaiku::RateChange::NeedsAudio:
+        reenqueSamples(*m_audioTrackID, NeedsFlush::No); // It has flushed itself, to the right start time.
+        break;
+    case AudioRendererHaiku::RateChange::Silent:
         provideMediaData(*m_audioTrackID); // Drops them.
+        break;
     }
 }
 

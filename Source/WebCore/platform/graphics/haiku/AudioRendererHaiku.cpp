@@ -9,6 +9,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "AudioTempoHaiku.h"
 #include "MediaSilenceHaiku.h"
 #include "VideoThreadHaiku.h"
 #include <algorithm>
@@ -65,11 +66,12 @@ struct AudioRendererHaiku::State {
 
     // Facts from it.
     static constexpr size_t offsetCount = 16;
-    // Media time of a buffer's first frame less the time of the call, for the last buffers of offsetsEpoch. Calls are at
-    // times late but never early, so the largest is the best.
+    // Media time of a buffer's first frame less the time of the call times the speed, for the last buffers of offsetsEpoch.
+    // Calls are at times late but never early, so the largest is the best.
     std::array<std::atomic<int64_t>, offsetCount> offsets;
     std::atomic<uint32_t> offsetsEpoch { 0 };
     std::atomic<int64_t> lastCall { none };
+    std::atomic<int64_t> callInterval { 0 }; // How much sound a buffer is.
     std::atomic<int64_t> handedOverUntil { 0 };
     std::atomic<uint32_t> handedOverGeneration { 0 }; // The ring's.
     std::atomic<uint32_t> underruns { 0 };
@@ -83,6 +85,14 @@ struct AudioRendererHaiku::State {
     uint32_t playedEpoch { 0 };
     size_t nextOffset { 0 };
     uint64_t silenceLeft { 0 };
+    uint32_t playedGeneration { 0 };
+    int playedRate { 0 };
+    double playedSpeed { 0 };
+    int64_t playedUntil { 0 }; // Media time.
+    std::array<float, AudioRingHaiku::channels> lastFrame { }; // The last one handed over.
+    std::array<float, AudioRingHaiku::channels> tail { }; // What fades away after a break.
+    int tailLength { 0 };
+    int tailLeft { 0 };
 
     enum class Phase : uint8_t {
         Held,
@@ -98,13 +108,16 @@ struct AudioRendererHaiku::State {
     AudioDecoderHaiku* decoder { nullptr }; // Null before it is made and once the owner is gone.
     bool isEnding { false };
     bool shouldRun { false };
-    bool isActive { true };
+    bool isActive { true }; // The playback rate allows sound.
+    double speed { 1 };
+    bool preservesPitch { true };
     bool isOutputUsable { true };
     bool isBusy { false }; // The renderer's thread is in a call to the output or the handler, which may take long.
     AudioOutputHaiku* output { nullptr }; // The renderer's thread owns it, and alone may use it, except for willBeDestroyed().
     int64_t promisedStart { 0 }; // While Waiting: when the clock starts if the renderer's thread stays busy until then.
     // At a start the audio is moved if it is off, rather than the clock over some seconds: looked at after the first buffer,
-    // and once more after four, as a single call may have come late. How often still.
+    // and again after 4 and 16, as calls may have come late; the last time only if it is far off. How often still.
+    static constexpr int alignments = 3;
     int alignmentsLeft { 0 };
     bool isCorrecting { false }; // synchronize() trims the clock until the error is small.
     int64_t phaseSince { 0 };
@@ -119,6 +132,8 @@ struct AudioRendererHaiku::State {
     int64_t now() const { return clock->sourceTime(); }
 
     void fill(float*, size_t);
+    void breakOff();
+    void addTail(float*, size_t);
     void run();
 
     /** @name With the lock @{ */
@@ -137,18 +152,41 @@ struct AudioRendererHaiku::State {
         if (decoder)
             decoder->setIsBeingRead(next == Phase::Starting || next == Phase::Playing);
     }
-    void open()
+    void open(int64_t firstMove = 0)
     {
-        move = 0;
+        move = firstMove;
         epoch++;
         isOpen = true;
         seenUnderruns = underruns;
     }
     std::optional<int64_t> largestOffset(size_t atLeast) const;
+    int64_t framesToJoin(const AudioRingHaiku::Snapshot&) const;
     bool step();
     void synchronize();
     /** @} */
 };
+
+/** @brief The sound is about to stop short of what was handed over last. */
+void AudioRendererHaiku::State::breakOff()
+{
+    gain = 0;
+    if (!playedRate)
+        return;
+    tail = lastFrame;
+    tailLength = tailLeft = playedRate * rampTime / 1000000;
+}
+
+/** @brief Lets the tail fade away over these frames, and notes the last one. */
+void AudioRendererHaiku::State::addTail(float* samples, size_t frames)
+{
+    for (size_t i = 0; i < frames && tailLeft; i++) {
+        tailLeft--; // First: the sample itself was heard already.
+        for (int channel = 0; channel < AudioRingHaiku::channels; channel++)
+            samples[i * AudioRingHaiku::channels + channel] += tail[channel] * tailLeft / tailLength;
+    }
+    if (frames)
+        std::copy_n(samples + (frames - 1) * AudioRingHaiku::channels, AudioRingHaiku::channels, lastFrame.begin());
+}
 
 /**
  * @brief Fills one buffer. The output's real-time thread; the only place where samples leave for an output.
@@ -160,20 +198,30 @@ void AudioRendererHaiku::State::fill(float* samples, size_t frames)
     const int64_t called = MediaClockHaiku::systemTime();
     lastCall = called;
     size_t done = 0;
+    size_t withTail = 0; // Up to there the tail was added.
     if (AudioRingHaiku::Reader reader { *ring }) {
         const bool shouldPlay = isOpen;
         const uint32_t wantedEpoch = epoch;
         const int rate = ring->rate();
+        const double speed = reader.speed();
+        playedRate = rate;
+        callInterval = static_cast<int64_t>(frames) * 1000000 / rate;
+        // Flushed and filled again since the last call. It need not be a break: after an append it often goes on exactly there.
+        const bool isNew = std::exchange(playedGeneration, reader.generation()) != reader.generation();
+        if (isNew && gain && (speed != playedSpeed || std::abs(reader.position() - playedUntil) > 1000000 / rate))
+            breakOff();
+        playedSpeed = speed;
         if (shouldPlay && wantedEpoch != playedEpoch) {
             playedEpoch = wantedEpoch;
             for (auto& offset : offsets)
                 offset = none;
             offsetsEpoch = wantedEpoch;
             nextOffset = 0;
-            silenceLeft = 0;
-            gain = 0;
+            silenceLeft = 0; // If it was not silent yet, it goes on.
         }
         if (int64_t distance = shouldPlay ? move.load() : 0) {
+            if (gain)
+                breakOff();
             if (distance > 0)
                 framesSkipped += reader.skip(distance);
             else
@@ -195,7 +243,7 @@ void AudioRendererHaiku::State::fill(float* samples, size_t frames)
         const float step = 1000000.f / rampTime / rate;
         size_t wanted = frames - done;
         if (!shouldPlay)
-            wanted = std::min<size_t>(wanted, gain > step ? std::ceil(gain / step) - 1 : 0); // Up to the last audible one.
+            wanted = std::min<size_t>(wanted, gain > step ? std::ceil(gain / step - .1f) - 1 : 0); // Up to the last audible one, whatever the rounding.
         const int64_t position = reader.position();
         float* out = samples + done * AudioRingHaiku::channels;
         const size_t got = reader.read(out, wanted);
@@ -210,23 +258,31 @@ void AudioRendererHaiku::State::fill(float* samples, size_t frames)
         }
         peak = loudest;
         if (got < wanted) {
-            gain = 0; // Fade in after the hole.
+            if (gain) { // Fade in after the hole.
+                addTail(samples, done + got);
+                withTail = done + got;
+                breakOff();
+            }
             if (shouldPlay && !ring->isComplete())
                 underruns++;
         } else if (!shouldPlay)
             gain = 0;
+        // Also while there is only silence: it says when the next frame comes.
+        if (shouldPlay && (got || silenceLeft))
+            offsets[nextOffset++ % offsetCount] = position - std::llround(speed * (called + static_cast<int64_t>(done + (got ? 0 : silenceLeft)) * 1000000 / rate));
         if (got) {
             framesPlayed += got;
             // The generation of what was read; a flush may have come since. It is written last: who finds the present one
             // finds a position that belongs to it.
-            handedOverUntil = reader.position();
+            playedUntil = reader.position();
+            handedOverUntil = playedUntil;
             handedOverGeneration = reader.generation();
-            if (shouldPlay)
-                offsets[nextOffset++ % offsetCount] = position - called - static_cast<int64_t>(done) * 1000000 / rate;
         }
         done += got;
-    }
+    } else if (gain)
+        breakOff(); // Flushed, and nothing new yet.
     std::fill_n(samples + done * AudioRingHaiku::channels, (frames - done) * AudioRingHaiku::channels, 0.f);
+    addTail(samples + withTail * AudioRingHaiku::channels, frames - withTail);
 
     // The last thing that is done to any buffer: see WEBKIT_MEDIA_SILENT.
     if (isSilent)
@@ -247,19 +303,36 @@ std::optional<int64_t> AudioRendererHaiku::State::largestOffset(size_t atLeast) 
     return count >= atLeast ? std::make_optional(largest) : std::nullopt;
 }
 
+/**
+ * @brief How many frames to skip, or, if negative, of silence to put in, so that the ring's next frame is heard when the
+ * running clock is there. Only as good as the guess when the output will ask next; synchronize() does the rest.
+ */
+int64_t AudioRendererHaiku::State::framesToJoin(const AudioRingHaiku::Snapshot& content) const
+{
+    const int64_t time = now();
+    const int64_t call = lastCall;
+    if (call == none || time - call > 4 * callInterval)
+        return 0; // It does not ask at the moment.
+    const int64_t heard = std::max(time, call + callInterval) + latency;
+    const double ahead = (content.position - clock->time()) / content.speed - (heard - time);
+    return std::llround(-ahead * ring->rate() / 1000000);
+}
+
 /** @brief Compares the clock with what is heard, and corrects one of them. */
 void AudioRendererHaiku::State::synchronize()
 {
-    if (move || ring->isComplete())
+    const auto content = ring->snapshot();
+    if (move || content.isComplete)
         return clock->setTrim(1); // The last buffers say nothing: they were not full.
     const int64_t time = now();
-    auto offset = largestOffset(alignmentsLeft == 2 ? 1 : 4);
+    auto offset = largestOffset(alignmentsLeft == 3 ? 1 : alignmentsLeft == 1 ? offsetCount : 4);
     if (!offset || time < clockStart)
         return; // The clock still stands: nothing to compare.
-    error = *offset + time - latency - clock->time();
+    // In real time, at any speed: that is what one sees and hears.
+    error = std::llround((*offset + content.speed * (time - latency) - clock->time()) / content.speed);
     if (time - phaseSince > 1000000)
         worstError = std::max(worstError, std::abs(error));
-    if (std::abs(error) > (alignmentsLeft ? correctedAbove : movedAbove)) {
+    if (std::abs(error) > (!alignmentsLeft ? movedAbove : alignmentsLeft == 1 ? 2 * correctedAbove : correctedAbove)) {
         // Behind: skip. Ahead: wait.
         move = -error * ring->rate() / 1000000;
         clock->setTrim(1);
@@ -283,8 +356,10 @@ bool AudioRendererHaiku::State::step()
     if (!isUsable() || !shouldRun)
         return false;
     const int64_t time = now();
-    const auto [buffered, isComplete] = ring->snapshot();
-    const bool hasEnough = isComplete || (buffered && static_cast<int64_t>(buffered) * 1000000 / ring->rate() >= enoughToStart);
+    const auto content = ring->snapshot();
+    const auto buffered = content.buffered;
+    const bool isComplete = content.isComplete;
+    const bool hasEnough = isComplete || (buffered && static_cast<int64_t>(buffered) * 1000000 / ring->rate() >= (phase == Phase::Free ? enoughToJoin : enoughToStart));
     switch (phase) {
     case Phase::Held:
         return false;
@@ -298,7 +373,9 @@ bool AudioRendererHaiku::State::step()
         }
         if (hasEnough && buffered) {
             enter(Phase::Starting);
-            open();
+            // What was handed over before is ahead of the clock, by the latency after a pause. If it is by more, as the speed
+            // is lower now, the audio has to wait while the clock runs.
+            open(-std::max<int64_t>(std::llround(((content.position - clock->time()) / content.speed - latency) * ring->rate() / 1000000), 0));
             clock->startAt(time + startLimit);
             return true;
         }
@@ -310,18 +387,18 @@ bool AudioRendererHaiku::State::step()
         return false;
     case Phase::Starting:
         if (auto offset = largestOffset(1)) {
-            // The clock's time T, where it stands, is heard when offset + time - latency = T.
+            // The clock's time T, where it stands, is heard when offset + speed * (time - latency) = T.
             enter(Phase::Playing);
             // If that is over, because the last pause was too short for what had been handed over, the audio has to wait.
-            clockStart = clock->time() - *offset + latency;
+            clockStart = std::llround((clock->time() - *offset) / content.speed) + latency;
             clock->startAt(clockStart);
-            alignmentsLeft = 2;
+            alignmentsLeft = alignments;
             worstError = 0;
             return true;
         }
         if (time - phaseSince > startLimit) {
             enter(Phase::Playing); // The clock is running already.
-            alignmentsLeft = 2;
+            alignmentsLeft = alignments;
         }
         return false;
     case Phase::Playing:
@@ -348,8 +425,8 @@ bool AudioRendererHaiku::State::step()
     case Phase::Free:
         if (hasEnough && buffered) {
             enter(Phase::Playing);
-            open();
-            alignmentsLeft = 2;
+            open(framesToJoin(content));
+            alignmentsLeft = alignments;
         }
         return false;
     }
@@ -459,7 +536,8 @@ void AudioRendererHaiku::State::run()
             changed.wait_for(locker, std::chrono::milliseconds(hasRunDry ? 2 : 20));
             break;
         case Phase::Free:
-            changed.wait_for(locker, std::chrono::milliseconds(50));
+            // The audio of a new speed should not be late.
+            changed.wait_for(locker, std::chrono::milliseconds(decoder && !decoder->isIdle() ? 3 : 50));
             break;
         }
     }
@@ -531,22 +609,49 @@ void AudioRendererHaiku::setRunning(bool shouldRun)
     m_state->changed.notify_all();
 }
 
-void AudioRendererHaiku::setActive(bool isActive)
+AudioRendererHaiku::RateChange AudioRendererHaiku::setPlaybackRate(double rate, bool preservesPitch)
 {
+    const bool isActive = rate >= AudioTempoHaiku::minimumSpeed && rate <= AudioTempoHaiku::maximumSpeed; // Not with NaN.
+    const int64_t handedOver = handedOverUntil();
+    int64_t startTime = 0;
     {
         std::lock_guard locker { m_state->lock };
-        if (m_state->isActive == isActive)
-            return;
-        m_state->isActive = isActive;
-        if (m_state->isUsable())
-            m_state->enter(m_state->shouldRun ? State::Phase::Free : State::Phase::Held); // Audio joins the running clock.
-        else {
-            m_state->enter(State::Phase::Held);
-            if (m_state->shouldRun)
-                m_state->clock->startAt(m_state->now());
+        if (!isActive) {
+            if (std::exchange(m_state->isActive, false)) {
+                m_state->enter(State::Phase::Held);
+                if (m_state->shouldRun)
+                    m_state->clock->startAt(m_state->now());
+            }
+        } else {
+            const bool isSame = rate == m_state->speed && (preservesPitch == m_state->preservesPitch || rate == 1);
+            m_state->preservesPitch = preservesPitch;
+            if (isSame && m_state->isActive)
+                return RateChange::None;
+            m_state->speed = rate;
+            m_state->isActive = true;
+
+            // Started, but the clock still stands: as before the start.
+            const bool isStanding = m_state->phase == State::Phase::Waiting || m_state->phase == State::Phase::Starting;
+            if (!m_state->isOutputUsable)
+                startTime = m_state->clock->time();
+            else if (m_state->shouldRun && !isStanding) {
+                // Where the clock will be when it is heard: after some ms for decoding, and the output's latency.
+                constexpr int64_t timeToDecode = 30000;
+                startTime = m_state->clock->time() + std::llround(rate * (m_state->latency + timeToDecode));
+                m_state->enter(State::Phase::Free);
+            } else {
+                startTime = std::max(m_state->clock->time(), handedOver);
+                if (isStanding)
+                    m_state->clock->setRunning(false);
+                m_state->enter(m_state->shouldRun ? State::Phase::Waiting : State::Phase::Held);
+            }
+            m_state->startTime = startTime;
         }
     }
+    if (isActive)
+        m_decoder->flush(startTime, rate, preservesPitch);
     m_state->changed.notify_all();
+    return isActive ? RateChange::NeedsAudio : RateChange::Silent;
 }
 
 bool AudioRendererHaiku::isUsable() const

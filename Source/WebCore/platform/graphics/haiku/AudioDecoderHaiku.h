@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 struct AVCodecParameters;
@@ -34,6 +35,9 @@ namespace WebCore {
  * there: what is before it is cut, what is missing is silence. After that the frames simply follow one another while their
  * times agree to timestampTolerance (containers round them); if they do not, the gap is filled with silence or the overlap is
  * cut. What the container says is encoder delay or padding is cut by libavcodec, in the middle of the stream too.
+ *
+ * Speed: at another speed than 1 the samples go through AudioTempoHaiku on their way into the ring; everything before that
+ * counts in frames of media. A new speed begins with a flush, like a new start time.
  *
  * Limits: accepts() is false once a second or 200 coded frames are queued; decoded audio waits in the ring, which holds half
  * a second. Sample rates outside 4 to 192 kHz, more than 8 channels, frames of more than maximumFrameSamples and more than a
@@ -93,6 +97,8 @@ public:
     void finish();
     /** @brief Forgets the queue and the ring's content. What is decoded from now on begins at @a startTime. */
     void flush(int64_t startTime);
+    /** @brief As above, and what follows is made to be played at that speed, within AudioTempoHaiku's limits. */
+    void flush(int64_t startTime, double speed, bool preservesPitch);
     /** @brief Whether something reads from the ring. If not, the thread sleeps while it is full, rather than look now and then. */
     void setIsBeingRead(bool);
     /** @brief Nothing is queued or being decoded: no more audio comes without more packets. */
@@ -105,6 +111,7 @@ private:
     struct State;
     class Worker;
     static void* threadMain(void*);
+    void flush(int64_t startTime, std::optional<double> speed, bool preservesPitch);
 
     std::shared_ptr<State> m_state;
 };

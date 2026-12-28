@@ -9,6 +9,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "AudioTempoHaiku.h"
 #include "VideoThreadHaiku.h"
 #include <algorithm>
 #include <chrono>
@@ -87,6 +88,8 @@ struct AudioDecoderHaiku::State {
     std::deque<Packet> packets; // One without data stands for finish().
     int64_t queuedDuration { 0 };
     int64_t startTime { 0 };
+    double speed { 1 };
+    bool preservesPitch { true };
     uint32_t generation { 0 }; // The ring's, of the last flush.
     bool isEnding { false };
     bool isDecoding { false };
@@ -120,6 +123,8 @@ public:
             if (m_generation != m_state->generation) {
                 m_generation = m_state->generation;
                 m_startTime = m_state->startTime;
+                m_speed = m_state->speed;
+                m_preservesPitch = m_state->preservesPitch;
                 locker.unlock();
                 reset();
                 locker.lock();
@@ -159,7 +164,23 @@ private:
         m_next = 0;
         m_isAnchored = false;
         if (m_rate)
-            m_ring.restart(m_startTime, m_rate, m_generation);
+            restartRing();
+    }
+
+    void openTempo()
+    {
+        m_tempo.reset();
+        if (m_speed == 1)
+            return;
+        m_tempo = AudioTempoHaiku::create(m_rate, m_speed, m_preservesPitch);
+        if (!m_tempo)
+            m_tempo = AudioTempoHaiku::create(m_rate, m_speed, false); // Better than nothing.
+    }
+
+    void restartRing()
+    {
+        openTempo();
+        m_ring.restart(m_startTime, m_rate, m_generation, m_tempo ? m_tempo->speed() : m_speed);
     }
 
     void fail(std::string&& message)
@@ -257,7 +278,7 @@ private:
         if (m_context && !m_needsFlush)
             drainDecoder();
         drainResampler();
-        if (!isCurrent())
+        if (!isCurrent() || !drainTempo())
             return;
         if (m_packetsSinceReset && !m_framesSinceReset) {
             fail("audio: no frame could be decoded");
@@ -302,7 +323,7 @@ private:
         }
         if (!m_rate) {
             m_rate = frame.sample_rate;
-            m_ring.restart(m_startTime, m_rate, m_generation);
+            restartRing();
         }
         if (!m_resampler || m_inputRate != frame.sample_rate || m_inputFormat != frame.format || m_inputChannels != channels) {
             drainResampler();
@@ -402,12 +423,48 @@ private:
         return writeToRing(m_samples.data() + cut * AudioRingHaiku::channels, frames - cut);
     }
 
-    /** @brief Waits for room as needed. @return false if flushed or ended meanwhile. */
+    /** @brief Writes frames of media, silence if @a samples is null. @return false if flushed or ended meanwhile. */
     bool writeToRing(const float* samples, int64_t frames)
+    {
+        if (m_speed == 1) {
+            m_next += frames;
+            return waitAndWrite(samples, frames);
+        }
+        // In small parts: a gap can be long.
+        while (frames) {
+            const int64_t part = std::min<int64_t>(frames, m_rate / 10);
+            m_next += part;
+            frames -= part;
+            m_stretched.clear();
+            if (m_tempo && !m_tempo->process(samples, part, m_stretched)) {
+                countError("cannot change the speed");
+                m_stretched.clear();
+            }
+            if (samples)
+                samples += part * AudioRingHaiku::channels;
+            if (!waitAndWrite(m_stretched.data(), m_stretched.size() / AudioRingHaiku::channels))
+                return false;
+        }
+        return true;
+    }
+
+    /** @brief Before the end: writes what is left in there. If more follows after all, a new one goes on exactly from here. */
+    bool drainTempo()
+    {
+        if (!m_tempo)
+            return true;
+        m_stretched.clear();
+        m_tempo->finish(m_stretched);
+        const bool isGood = waitAndWrite(m_stretched.data(), m_stretched.size() / AudioRingHaiku::channels);
+        openTempo();
+        return isGood;
+    }
+
+    /** @brief Waits for room as needed. @return false if flushed or ended meanwhile. */
+    bool waitAndWrite(const float* samples, int64_t frames)
     {
         while (frames) {
             size_t written = m_ring.write(samples, static_cast<size_t>(std::min<int64_t>(frames, m_rate)));
-            m_next += written;
             frames -= written;
             if (samples)
                 samples += written * AudioRingHaiku::channels;
@@ -447,9 +504,13 @@ private:
     int m_inputFormat { 0 };
     int m_inputChannels { 0 };
     std::vector<float> m_samples;
+    std::unique_ptr<AudioTempoHaiku> m_tempo; // Between m_samples and the ring; none at speed 1.
+    std::vector<float> m_stretched; // What comes out of it.
+    double m_speed { 1 };
+    bool m_preservesPitch { true };
     int m_rate { 0 }; // The ring's; of the first frame, for good.
     int64_t m_startTime { 0 };
-    int64_t m_next { 0 }; // Frames written since m_startTime.
+    int64_t m_next { 0 }; // Frames of media written since m_startTime.
     bool m_isAnchored { false }; // A frame was written since the flush.
     uint32_t m_generation { 0 };
     bool m_needsFlush { false };
@@ -539,12 +600,26 @@ void AudioDecoderHaiku::finish()
 
 void AudioDecoderHaiku::flush(int64_t startTime)
 {
+    flush(startTime, std::nullopt, true);
+}
+
+void AudioDecoderHaiku::flush(int64_t startTime, double speed, bool preservesPitch)
+{
+    flush(startTime, std::make_optional(std::clamp(speed, AudioTempoHaiku::minimumSpeed, AudioTempoHaiku::maximumSpeed)), preservesPitch);
+}
+
+void AudioDecoderHaiku::flush(int64_t startTime, std::optional<double> speed, bool preservesPitch)
+{
     std::deque<Packet> packets; // Freed without the lock.
     {
         std::lock_guard locker { m_state->lock };
         packets.swap(m_state->packets);
         m_state->queuedDuration = 0;
         m_state->startTime = startTime;
+        if (speed) {
+            m_state->speed = *speed;
+            m_state->preservesPitch = preservesPitch;
+        }
         m_state->generation = m_state->ring->invalidate();
         m_state->inputRequested = false;
     }

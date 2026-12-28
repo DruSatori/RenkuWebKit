@@ -134,12 +134,6 @@ void MediaSourcePrivateHaiku::audioRendererDidSendEvent(AudioRendererHaiku::Even
         player->audioRendererDidSendEvent(event);
 }
 
-bool MediaSourcePrivateHaiku::shouldPlayAudio() const
-{
-    RefPtr player = m_player;
-    return player && player->shouldPlayAudio();
-}
-
 int64_t MediaSourcePrivateHaiku::audioStartTime(const AudioRendererHaiku& renderer) const
 {
     RefPtr player = m_player;

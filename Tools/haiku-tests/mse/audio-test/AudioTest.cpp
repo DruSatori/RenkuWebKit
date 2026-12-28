@@ -9,6 +9,7 @@
 
 #include "config.h"
 #include "AudioRendererHaiku.h"
+#include "AudioTempoHaiku.h"
 
 #include <algorithm>
 #include <atomic>
@@ -34,6 +35,7 @@ extern "C" {
 using WebCore::AudioDecoderHaiku;
 using WebCore::AudioOutputHaiku;
 using WebCore::AudioRingHaiku;
+using WebCore::AudioTempoHaiku;
 using WebCore::MediaClockHaiku;
 using Renderer = WebCore::AudioRendererHaiku;
 using Event = Renderer::Event;
@@ -103,6 +105,9 @@ AudioDecoderHaiku::Packet numbered(const Parameters& parameters, int64_t first, 
     }
     return { std::move(packet), parameters, time, av_rescale(frames, 1000000, parameters->sample_rate) };
 }
+
+/** How late the operating system was at worst with a call of the fake device, in microseconds. */
+std::atomic<int64_t> machineWasLate { 0 };
 
 /** @brief A sound card that nobody hears: it asks for buffers in time, by a clock and with faults of its own. */
 class FakeOutput final : public AudioOutputHaiku {
@@ -211,6 +216,7 @@ private:
             if (wait > 0)
                 std::this_thread::sleep_for(std::chrono::microseconds(wait));
             const int64_t called = MediaClockHaiku::systemTime();
+            machineWasLate = std::max<int64_t>(machineWasLate, called - due - (m_device->jitter ? m_device->jitter.load() : 0));
             Device::Buffer buffer { static_cast<int64_t>(due), m_device->latency, std::vector<float>(bufferFrames * 2, 99) };
             {
                 std::lock_guard locker { m_device->lock };
@@ -256,9 +262,9 @@ public:
             if (clock->time() == *time)
                 return;
             time = clock->time();
-            const double heard = base + index->second * 1000000. / rate - index->first * 1000000. / rate;
-            const double error = heard - (*time + (buffer.due + buffer.latency - MediaClockHaiku::systemTime()));
-            errors.push_back(error);
+            // In real time.
+            const double heard = (base + index->second * 1000000. / rate) / speed - index->first * 1000000. / rate;
+            errors.push_back(heard - (*time / speed + (buffer.due + buffer.latency - MediaClockHaiku::systemTime())));
         };
         locker.unlock();
         renderer = std::make_unique<Renderer>(clock, FakeOutput::factory(device), [events = m_events](Event event) {
@@ -291,27 +297,75 @@ public:
         return m_events->counts[event];
     }
 
-    /** @brief Position in the buffer and number of its first frame that is not silence. */
-    static std::optional<std::pair<int, int64_t>> firstIndex(const Device::Buffer& buffer)
+    static double indexAt(const Device::Buffer& buffer, int i) { return buffer.samples[2 * i] / buffer.samples[2 * i + 1] * indexScale; }
+
+    /** @brief Position in the buffer and number of its first frame that is neither silence nor the last sample fading away. */
+    static std::optional<std::pair<int, double>> firstIndex(const Device::Buffer& buffer)
     {
-        for (int i = 0; i < FakeOutput::bufferFrames; i++) {
-            if (buffer.samples[2 * i + 1] > .01)
-                return { { i, std::llround(buffer.samples[2 * i] / buffer.samples[2 * i + 1] * indexScale) } };
+        for (int i = 0; i + 1 < FakeOutput::bufferFrames; i++) {
+            if (buffer.samples[2 * i + 1] > .01 && buffer.samples[2 * i + 3] > .01 && indexAt(buffer, i + 1) - indexAt(buffer, i) > .25)
+                return { { i, indexAt(buffer, i) } };
         }
         return std::nullopt;
     }
 
-    /** @brief The numbers of all frames that were handed over, in order. Those at the quiet end of a fade are left out as -1. */
+    /** @brief The largest step of the constant channel from one sample to the next, since forget(). A fade takes 480 frames. */
+    double largestStep()
+    {
+        std::lock_guard locker { device->lock };
+        double largest = 0;
+        std::optional<float> last;
+        for (auto& buffer : device->buffers) {
+            for (int i = 0; i < FakeOutput::bufferFrames; i++) {
+                const float value = buffer.samples[2 * i + 1];
+                largest = std::max<double>(largest, std::abs(value - last.value_or(value)));
+                last = value;
+            }
+        }
+        return largest;
+    }
+    bool isSmooth() { return largestStep() < .01; }
+
+    /** @brief Changes the rate as the player and the SourceBuffer do. */
+    Renderer::RateChange changeRate(double rate, bool preservesPitch, int64_t last = 100 * Fixture::rate)
+    {
+        stopFeeding();
+        speed = rate;
+        clock->setRate(rate);
+        auto change = renderer->setPlaybackRate(rate, preservesPitch);
+        if (change == Renderer::RateChange::NeedsAudio)
+            feed(std::max<int64_t>((clock->time() - base) * Fixture::rate / 1000000, 0) / 1024 * 1024, last);
+        return change;
+    }
+
+    /** @brief The numbers of all frames that were handed over, in order. -1: it cannot be told. */
     std::vector<int64_t> played()
     {
         std::lock_guard locker { device->lock };
-        std::vector<int64_t> result;
+        std::vector<double> indexes;
+        std::vector<double> levels;
+        double last = -1, lastLoudness = 0;
         for (auto& buffer : device->buffers) {
             for (int i = 0; i < FakeOutput::bufferFrames; i++) {
-                const float loudness = buffer.samples[2 * i + 1];
-                if (loudness)
-                    result.push_back(loudness < .002 ? -1 : std::llround(buffer.samples[2 * i] / loudness * indexScale));
+                const double loudness = std::exchange(lastLoudness, buffer.samples[2 * i + 1]);
+                if (!lastLoudness)
+                    continue;
+                const double index = indexAt(buffer, i);
+                // The last sample fading away, alone. Together with what follows it gets less quiet, or not at all.
+                if (last > 0 && std::abs(index - last) < .25 && lastLoudness < loudness - .00001)
+                    continue;
+                last = index;
+                indexes.push_back(index);
+                levels.push_back(lastLoudness);
             }
+        }
+        // Mixed with that it does not say which it is. At normal speed only those at full level count, and only if the one
+        // before or after is its neighbour; the others still count as one frame each, so those after them show if one is missing.
+        std::vector<int64_t> result;
+        auto follow = [&](size_t i) { return i < indexes.size() && i && std::abs(indexes[i] - indexes[i - 1] - 1) < .02; };
+        for (size_t i = 0; i < indexes.size(); i++) {
+            const bool isClear = speed == 1 ? std::abs(levels[i] - 1) < .0005 && (follow(i) || follow(i + 1)) : levels[i] >= .002;
+            result.push_back(isClear ? std::llround(indexes[i]) : -1);
         }
         return result;
     }
@@ -378,6 +432,7 @@ public:
     std::unique_ptr<Renderer> renderer;
     int64_t base { 0 };
     std::vector<double> errors;
+    std::atomic<double> speed { 1 };
     std::atomic<bool> mayJump { false };
     std::atomic<int> backwards { 0 };
 
@@ -700,13 +755,15 @@ void testSeek()
     // Between reading handedOverUntil() and the flush the device may take a buffer: at most that much is heard twice.
     int64_t doubled = 0;
     size_t jumps = 0;
-    for (size_t i = 1; i < played.size(); i++) {
-        if (played[i] < 0 || played[i - 1] < 0)
+    for (size_t i = 0, before = 0; i < played.size(); i++) {
+        // In a mixture some follow on each other by chance.
+        if (played[i] < 0 || i + 1 == played.size() || played[i + 1] != played[i] + 1)
             continue;
-        if (int64_t step = played[i] - played[i - 1] - 1) {
+        if (int64_t step = played[i] - played[before] - static_cast<int64_t>(i - before); step && played[before] >= 0) {
             jumps++;
             doubled = std::max(doubled, std::abs(step));
         }
+        before = i;
     }
     check(jumps <= 8 && doubled <= FakeOutput::bufferFrames, "8 flushes while playing: at worst " + std::to_string(doubled) + " frames off, " + std::to_string(jumps) + " times");
     check(!g.backwards && g.error() < 60, "the clock never went back; heard within " + text(g.error()) + " ms");
@@ -999,19 +1056,13 @@ void testRunningOut()
         f.feed(0, 100 * rate);
         f.renderer->setRunning(true);
         until([&] { return f.clock->time() > 500000; });
-        f.renderer->setActive(false);
-        f.clock->setRate(2);
+        check(f.changeRate(8, true) == Renderer::RateChange::Silent && !f.renderer->isUsable(), "at 8 times the speed: silent");
         sleepFor(100);
         f.forget();
         int64_t from = f.clock->time();
         sleepFor(500);
-        check(f.clock->time() - from > 950000 && f.played().empty(), "at twice the speed: silent, the clock at " + std::to_string((f.clock->time() - from) / 500) + " per mille");
-        f.stopFeeding();
-        f.clock->setRate(1);
-        f.renderer->setActive(true);
-        from = f.clock->time();
-        f.renderer->flush(from);
-        f.feed(from * rate / 1000000 / 1024 * 1024, 100 * rate);
+        check(f.clock->time() - from > 3800000 && f.played().empty(), "nothing is heard, the clock at " + std::to_string((f.clock->time() - from) / 500) + " per mille");
+        f.changeRate(1, true);
         until([&] { return f.renderer->statistics().framesPlayed > 40000; });
         sleepFor(1000);
         f.forget();
@@ -1114,15 +1165,16 @@ struct Decoded {
     std::string error;
     AudioDecoderHaiku::Statistics statistics;
     size_t mostPackets { 0 };
+    int64_t end { 0 }; /**< The media time after the last frame. */
 };
 
-Decoded decode(std::vector<Clip>&& clips, int64_t startTime = 0)
+Decoded decode(std::vector<Clip>&& clips, int64_t startTime = 0, double speed = 1, bool preservesPitch = true)
 {
     auto ring = std::make_shared<AudioRingHaiku>();
     auto failed = std::make_shared<std::atomic<int>>(0);
     AudioDecoderHaiku decoder(ring, [failed](auto event) { *failed += event == AudioDecoderHaiku::Event::Failed; });
     decoder.setIsBeingRead(true); // Else it sleeps once the ring is full.
-    decoder.flush(startTime);
+    decoder.flush(startTime, speed, preservesPitch);
     Decoded result;
     std::vector<float> buffer(4096 * 2);
     auto take = [&] {
@@ -1149,6 +1201,7 @@ Decoded decode(std::vector<Clip>&& clips, int64_t startTime = 0)
     }
     while (take()) { }
     result.rate = ring->rate();
+    result.end = ring->snapshot().position;
     result.hasFailed = *failed;
     result.error = decoder.errorMessage();
     result.statistics = decoder.statistics();
@@ -1225,6 +1278,274 @@ void testCodecs()
         auto decoded = decode(std::move(clips), 1000000);
         check(std::abs(decoded.samples.size() / 2. / 48000 - 1) < .03, "from 1 s on: " + std::to_string(decoded.samples.size() / 2. / 48000) + " s, " + std::to_string(decoded.statistics.cut) + " cut");
     }
+}
+
+/** @brief The frequency of the left channel in the middle half, by its zero crossings. */
+double pitch(const std::vector<float>& samples, int rate)
+{
+    const size_t frames = samples.size() / 2;
+    int crossings = 0;
+    for (size_t i = frames / 4; i < frames * 3 / 4; i++)
+        crossings += (samples[2 * i] < 0) != (samples[2 * i + 2] < 0);
+    return crossings / 2. / (frames / 2. / rate);
+}
+
+void testTempo()
+{
+    for (double speed : { std::nan(""), HUGE_VAL, -HUGE_VAL, 0., -1., .49, 4.01, 1e308 })
+        check(!AudioTempoHaiku::create(48000, speed, true) && !AudioTempoHaiku::create(48000, speed, false), "speed " + std::to_string(speed).substr(0, 12) + " is refused");
+    for (int rate : { 4000, 44100, 48000, 192000 }) {
+        for (bool preservesPitch : { true, false }) {
+            std::string wrong;
+            int cases = 0;
+            for (double speed : { .5, .51, .75, .9999, 1.0001, 1.07, 1.25, 1.5, 2., 2.01, 3., 4. }) {
+                for (int64_t frames : { int64_t(0), int64_t(1), int64_t(777), int64_t(rate) * 3 + 17 }) {
+                    auto tempo = AudioTempoHaiku::create(rate, speed, preservesPitch);
+                    std::vector<float> in(frames * 2), out;
+                    for (int64_t i = 0; i < frames; i++)
+                        in[2 * i] = in[2 * i + 1] = .5 * std::sin(2 * M_PI * 440 * i / rate);
+                    // In pieces of all sizes.
+                    bool isGood = true;
+                    for (int64_t at = 0, part = 1; at < frames; at += part, part = part * 3 % 10007 + 1) {
+                        part = std::min(part, frames - at);
+                        isGood &= tempo->process(&in[at * 2], part, out);
+                    }
+                    isGood &= tempo->finish(out);
+                    cases++;
+                    if (!isGood || std::abs(tempo->speed() - speed) > .5 / rate + 1e-6 || static_cast<int64_t>(out.size() / 2) != std::llround(frames / tempo->speed()))
+                        wrong += " " + std::to_string(speed) + "/" + std::to_string(frames) + "->" + std::to_string(out.size() / 2);
+                    if (frames > rate) {
+                        const double heard = pitch(out, rate), expected = 440 * (preservesPitch ? 1 : speed);
+                        const float loudest = *std::max_element(out.begin(), out.end());
+                        if (expected < rate / 2.5 && (std::abs(heard / expected - 1) > .03 || loudest > .6 || loudest < .4))
+                            wrong += " " + std::to_string(speed) + ": " + text(heard) + " Hz, " + text(loudest);
+                    }
+                }
+            }
+            check(wrong.empty(), std::to_string(rate) + " Hz, " + (preservesPitch ? "same pitch" : "resampled") + ": exact lengths and the right pitch in " + std::to_string(cases) + " cases" + wrong);
+        }
+    }
+    for (const char* name : { "aac-44100.mp4", "opus.webm", "vorbis.webm" }) {
+        for (double speed : { .5, 1.5, 4. }) {
+            for (bool preservesPitch : { true, false }) {
+                std::vector<Clip> clips;
+                clips.push_back(load(name));
+                auto plain = decode(std::move(clips));
+                clips.clear();
+                clips.push_back(load(name));
+                auto decoded = decode(std::move(clips), 0, speed, preservesPitch);
+                const int64_t frames = decoded.samples.size() / 2, expected = std::llround(plain.samples.size() / 2 / speed);
+                check(!decoded.hasFailed && std::abs(frames - expected) <= 1 && std::abs(decoded.end - plain.end) < 100, std::string(name) + " at " + text(speed) + (preservesPitch ? ", same pitch: " : ", resampled: ") + std::to_string(frames) + " frames, expected " + std::to_string(expected)
+                    + "; ends at " + std::to_string(decoded.end) + " us of " + std::to_string(plain.end));
+            }
+        }
+    }
+}
+
+void testRates()
+{
+    constexpr int rate = Fixture::rate;
+    for (bool preservesPitch : { false, true }) {
+        const std::string how = preservesPitch ? ", same pitch" : ", resampled";
+        // atempo itself moves the sound by some 30 ms of media.
+        auto limit = [&](double speed) { return preservesPitch ? 12 + 40 / speed : 12.; };
+        for (double speed : { .5, .75, 1.25, 2., 3., 4. }) {
+            Fixture f;
+            f.changeRate(speed, preservesPitch, 400 * rate);
+            f.renderer->setRunning(true);
+            until([&] { return f.clock->time() > 300000 * speed; });
+            const int64_t start = MediaClockHaiku::systemTime(), from = f.clock->time();
+            f.forget();
+            sleepFor(1000);
+            const double pace = (f.clock->time() - from) * 1. / (MediaClockHaiku::systemTime() - start);
+            auto statistics = f.renderer->statistics();
+            check(std::abs(pace / speed - 1) < .012 && f.error() < limit(speed) && !f.backwards && !statistics.framesSkipped && !statistics.underruns, text(speed) + " times" + how + ": the clock at " + std::to_string(pace) + ", heard within " + text(f.error()) + " ms");
+
+            // Pauses.
+            f.forget();
+            for (int i = 0; i < 8; i++) {
+                f.renderer->setRunning(false);
+                sleepFor(20 + i * 7);
+                f.renderer->setRunning(true);
+                sleepFor(150);
+            }
+            auto played = f.played();
+            if (!preservesPitch) {
+                int64_t wrong = -1;
+                for (size_t i = 1; i < played.size() && wrong < 0; i++) {
+                    if (played[i] >= 0 && played[i - 1] >= 0 && std::abs(played[i] - played[i - 1] - speed) > 1.01)
+                        wrong = i;
+                }
+                check(wrong < 0 && played.size() > rate / 2, "  8 pauses: nothing lost or doubled in " + std::to_string(played.size()) + " frames" + (wrong < 0 ? "" : ", but at " + std::to_string(wrong) + ": " + std::to_string(played[wrong - 1]) + ", " + std::to_string(played[wrong])));
+            }
+            check(f.isSmooth() && !f.backwards, "  no clicks: " + std::to_string(f.largestStep()));
+
+            // Seeks.
+            std::string wrong;
+            for (int i = 0; i < 6; i++) {
+                const int64_t frame = (i * 37 % 50 + 1) * rate / 7;
+                f.seek(frame);
+                until([&] { // The sound before it has faded away.
+                    std::lock_guard locker { f.device->lock };
+                    return !f.device->buffers.empty() && std::ranges::all_of(f.device->buffers.back().samples, [](float sample) { return !sample; });
+                }, 1000);
+                f.forget();
+                f.feed(frame / 1024 * 1024, 400 * rate);
+                f.renderer->setRunning(true);
+                until([&] { return f.clock->time() > f.time(frame) + 200000 * speed; }, 3000);
+                auto heard = f.played();
+                auto first = std::find_if(heard.begin(), heard.end(), [](int64_t index) { return index >= 0; });
+                if (first == heard.end() || std::abs(*first - frame) > (preservesPitch ? 2500 : 30))
+                    wrong += " " + std::to_string(first == heard.end() ? -1 : *first - frame);
+            }
+            check(wrong.empty() && f.error() < limit(speed), "  6 seeks: begin at the target, then within " + text(f.error()) + " ms" + wrong);
+            f.end();
+        }
+    }
+    {
+        // To the end: exactly as many frames as the media has.
+        for (double speed : { .75, 1.5, 4. }) {
+            Fixture f;
+            f.changeRate(speed, true, 3 * rate);
+            f.renderer->setRunning(true);
+            until([&] { return f.clock->time() > 3300000; }, 8000);
+            const auto played = f.renderer->statistics().framesPlayed;
+            check(played == static_cast<uint64_t>(std::llround(3 * rate / speed)) && !f.renderer->statistics().underruns, "3 s at " + text(speed) + ": " + std::to_string(played) + " frames played, expected " + std::to_string(std::llround(3 * rate / speed)));
+            f.end();
+        }
+    }
+    for (bool preservesPitch : { false, true }) {
+        // While playing. The output is as far behind as a real one.
+        Fixture f;
+        f.device->latency = 200000;
+        f.feed(0, 100 * rate);
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 700000; });
+        double last = 1;
+        int late = 0; // Over 100 ms: may happen once, on a build machine with other things to do.
+        for (double speed : { 2., .5, 1.25, 4., 1., .75, 1. }) {
+            f.forget();
+            const int64_t changed = MediaClockHaiku::systemTime();
+            f.changeRate(speed, preservesPitch);
+            sleepFor(700);
+            // The old sound stops, there is silence, and the first buffer after that has the new speed.
+            double after = -1;
+            double silence = 0;
+            {
+                std::lock_guard locker { f.device->lock };
+                for (auto& buffer : f.device->buffers) {
+                    int quiet = 0;
+                    for (int i = 0; i < FakeOutput::bufferFrames; i++)
+                        quiet += buffer.samples[2 * i + 1] < .5;
+                    if (silence && quiet < FakeOutput::bufferFrames) {
+                        after = (buffer.due - changed) / 1000.;
+                        break;
+                    }
+                    silence += quiet;
+                }
+            }
+            late += after >= 100;
+            check(after > 0 && after < 150 && f.isSmooth() && !f.backwards, "from " + text(last) + " to " + text(speed) + (preservesPitch ? ", same pitch" : ", resampled") + ": handed over after " + text(after) + " ms, quiet for " + text(silence / 48) + " ms, step " + std::to_string(f.largestStep()));
+            f.forget();
+            sleepFor(500);
+            check(f.error() < (preservesPitch ? 12 + 40 / speed : 12), "  then within " + text(f.error()) + " ms");
+            last = speed;
+        }
+        check(late <= 1 && !f.renderer->statistics().underruns, "7 changes: " + std::to_string(late) + " took 100 ms or more; no underruns");
+        f.end();
+    }
+    {
+        // A slider that is dragged, with hostile values in between.
+        Fixture f;
+        f.feed(0, 100 * rate);
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 300000; });
+        std::mt19937 random(5);
+        const double hostile[] = { std::nan(""), HUGE_VAL, -HUGE_VAL, -3, 0, 1e308, 1e-308, .4999, 4.0001 };
+        for (int i = 0; i < 120; i++) {
+            const double speed = i % 5 == 4 ? hostile[random() % 9] : .5 + random() % 350 / 100.;
+            // Not for long at 1000 times.
+            f.changeRate(speed, random() % 2);
+            sleepFor(speed > 4 ? 0 : random() % 20);
+        }
+        check(f.clock->time() > 0 && f.clock->time() < 100ll * 1000000 && !f.backwards, "120 changes in a second or two, some of them hostile: the clock is at " + text(f.clock->time() / 1e6) + " s and never went back");
+        f.seek(rate);
+        f.changeRate(1, true);
+        f.renderer->setRunning(true);
+        until([&] { return f.clock->time() > 2000000; }, 4000);
+        f.forget();
+        sleepFor(500);
+        check(f.error() < 12, "and all is well afterwards: " + text(f.error()) + " ms");
+        f.end();
+    }
+    {
+        // Before the start, while held, and without an output.
+        Fixture f;
+        f.renderer->setRunning(true);
+        sleepFor(50);
+        f.changeRate(2, false);
+        check(until([&] { return f.clock->time() > 1000000; }, 3000), "changed while it waits for the first audio");
+        f.renderer->setRunning(false);
+        const int64_t held = f.clock->time();
+        sleepFor(400);
+        f.forget();
+        f.changeRate(.5, false);
+        sleepFor(100);
+        check(f.clock->time() == held, "changed during a pause: the clock stays");
+        f.renderer->setRunning(true);
+        sleepFor(800);
+        auto played = f.played();
+        // It goes on after what had been handed over by then, 40 ms ahead.
+        const double first = played.size() > 500 ? (played[499] - 250) * 1000. / rate - held / 1000. : -1000;
+        check(first > -5 && first < 130 && f.error() < 12, "  goes on " + text(first) + " ms of media after it, within " + text(f.error()) + " ms");
+        f.device->isDead = true;
+        until([&] { return f.count(Event::OutputFailed); }, 3000);
+        check(f.changeRate(3, true) == Renderer::RateChange::NeedsAudio && !f.renderer->isUsable(), "changed without an output");
+        const int64_t start = MediaClockHaiku::systemTime(), from = f.clock->time();
+        sleepFor(300);
+        check(std::abs((f.clock->time() - from) / 3. / (MediaClockHaiku::systemTime() - start) - 1) < .01, "  the clock runs at 3");
+        f.device->isDead = false;
+        f.stopFeeding();
+        f.renderer->flush(f.clock->time());
+        f.renderer->retryOutput();
+        f.feed(f.clock->time() * rate / 1000000 / 1024 * 1024, 100 * rate);
+        sleepFor(1500);
+        f.forget();
+        sleepFor(500);
+        check(f.error() < 26 && !f.backwards, "  and the audio joins when there is one again: " + text(f.error()) + " ms");
+        f.end();
+    }
+}
+
+/** @brief Every way in which sound can stop short. */
+void testBreaks()
+{
+    Fixture f;
+    f.feed(0, 100 * Fixture::rate);
+    f.renderer->setRunning(true);
+    until([&] { return f.clock->time() > 500000; });
+    f.forget();
+    f.stopFeeding();
+    const int64_t next = (f.clock->time() + 300000) * 48 / 1000 / 1024 * 1024;
+    f.renderer->flush(f.time(next));
+    sleepFor(100);
+    check(f.isSmooth(), "flushed in the middle: fades away, " + std::to_string(f.largestStep()));
+    f.feed(next, 100 * Fixture::rate);
+    sleepFor(700);
+    check(f.isSmooth(), "and what follows fades in: " + std::to_string(f.largestStep()));
+    f.forget();
+    f.device->latency = 300000;
+    sleepFor(1500);
+    check(f.isSmooth() && f.renderer->statistics().framesSkipped, "frames skipped: " + std::to_string(f.largestStep()));
+    f.forget();
+    f.device->latency = 40000;
+    sleepFor(1500);
+    check(f.isSmooth() && f.renderer->statistics().framesOfSilence, "silence put in: " + std::to_string(f.largestStep()));
+    f.forget();
+    f.stopFeeding();
+    sleepFor(2500);
+    check(f.isSmooth() && f.renderer->statistics().underruns, "nothing left: " + std::to_string(f.largestStep()));
+    f.end();
 }
 
 void testBadData()
@@ -1379,14 +1700,22 @@ int main(int argc, char** argv)
     fixtures = argv[1];
     av_log_set_level(AV_LOG_QUIET);
     const std::pair<const char*, void (*)()> tests[] = { { "clock", testClock }, { "ring", testRing }, { "interleavings", testInterleavings }, { "playing", testPlaying }, { "pause", testPause }, { "seek", testSeek }, { "joins", testJoins }, { "sync", testSync },
-        { "outputs", testOutputs }, { "running-out", testRunningOut }, { "volume", testVolumeAndSilence }, { "codecs", testCodecs }, { "bad-data", testBadData }, { "limits", testLimitsAndTeardown } };
+        { "outputs", testOutputs }, { "running-out", testRunningOut }, { "volume", testVolumeAndSilence }, { "codecs", testCodecs }, { "tempo", testTempo }, { "rates", testRates }, { "breaks", testBreaks }, { "bad-data", testBadData }, { "limits", testLimitsAndTeardown } };
     int failed = 0;
     for (auto& [name, test] : tests) {
         if (argc > 2 && strcmp(argv[2], name))
             continue;
         printf("== %s\n", name);
-        failures = 0;
-        test();
+        // Many limits here are a few ms. If the build machine itself did not run the fake device in time, a failure says
+        // nothing about the code: then it is tried again, at most twice.
+        for (int attempt = 1; ; attempt++) {
+            failures = 0;
+            machineWasLate = 0;
+            test();
+            if (!failures || machineWasLate < 8000 || attempt == 3)
+                break;
+            printf("AGAIN: the machine called up to %s ms late\n", text(machineWasLate / 1000.).c_str());
+        }
         printf("%s\n", failures ? "FAILED" : "PASSED");
         failed += !!failures;
         fflush(stdout);
