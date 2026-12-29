@@ -78,6 +78,24 @@ async function testAnswers() {
         check((await ask(type, vp9, { transferFunction: "srgb", colorGamut: "srgb" })).supported, `${type} VP9 with srgb: supported`);
         check(await ask(type, h264, { framerate: 0 }) === "TypeError" && await ask(type, "video/mp4") === "TypeError" && await ask(type, "video/mp4; codecs=\"avc1.42001e, mp4a.40.2\"") === "TypeError", `${type}: no frame rate, no codec and two codecs are TypeErrors`);
     }
+    // There is no EME, so whatever the key system, it is not supported.
+    const encrypted = async (type, keySystemConfiguration) => {
+        const video = { contentType: h264, width: 1280, height: 720, bitrate: 1, framerate: 30 };
+        return text(await navigator.mediaCapabilities.decodingInfo({ type, video, keySystemConfiguration }).catch(error => error.name));
+    };
+    for (const type of ["file", "media-source"]) {
+        for (const keySystem of ["org.w3.clearkey", "com.widevine.alpha", "nonsense", ""])
+            check(await encrypted(type, { keySystem }) === (isSecureContext ? "not supported" : "SecurityError"), `${type} encrypted with "${keySystem}": ${await encrypted(type, { keySystem })}`);
+        check(await encrypted(type, { }) === "TypeError" && await encrypted(type, null) === await encrypted(type, { }), `${type} encrypted without a keySystem: TypeError`);
+        check(await encrypted(type, undefined) === (type === "file" || isMSEOn ? "supported, smooth" : "not supported"), `${type} with keySystemConfiguration undefined: ${await encrypted(type, undefined)}, as without it`);
+    }
+    const worker = new Worker(URL.createObjectURL(new Blob([`(async () => {
+        const configuration = { type: "file", audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' } };
+        const ask = more => navigator.mediaCapabilities.decodingInfo({ ...configuration, ...more }).then(info => info.supported, error => error.name);
+        postMessage([await ask(), await ask({ keySystemConfiguration: { keySystem: "org.w3.clearkey" } })].join());
+    })()`])));
+    const answers = await new Promise(resolve => { worker.onmessage = event => resolve(event.data); worker.onerror = () => resolve("error"); setTimeout(() => resolve("no answer"), 5000); });
+    check(answers === "true,InvalidStateError", `in a worker, clear and encrypted: ${answers}`);
 }
 
 /** The colour in the middle of the video. */
