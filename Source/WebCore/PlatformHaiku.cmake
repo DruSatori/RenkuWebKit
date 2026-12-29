@@ -147,6 +147,7 @@ list(APPEND WebCore_SOURCES
   platform/graphics/haiku/IntRectHaiku.cpp
   platform/graphics/haiku/IntSizeHaiku.cpp
   platform/graphics/haiku/MediaPlayerPrivateHaiku.cpp
+  platform/graphics/haiku/PlatformMediaEngineConfigurationFactoryHaiku.cpp
   platform/graphics/haiku/NativeImageHaiku.cpp
   platform/graphics/haiku/PathHaiku.cpp
   platform/graphics/haiku/PlatformDisplayHaiku.cpp

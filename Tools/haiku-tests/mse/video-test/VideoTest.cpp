@@ -9,6 +9,7 @@
 #include "config.h"
 #include "VideoConverterHaiku.h"
 #include "PlaybackStallHaiku.h"
+#include "SmoothVideoLimitsHaiku.h"
 #include "VideoDecoderHaiku.h"
 #include "VideoPaintCounterHaiku.h"
 
@@ -330,6 +331,15 @@ void testStall()
         played += isRunning ? 10000 : 0;
     }
     check(runs <= 6 && played > 14 * second, "data at 0.8 of real time for 20 s: " + std::to_string(runs) + " runs, " + std::to_string(played / 1000) + " ms played");
+}
+
+void testSmoothLimits()
+{
+    auto isSmooth = WebCore::SmoothVideoLimitsHaiku::isSmooth;
+    check(isSmooth(1920, 1080, 30) && isSmooth(1920, 1088, 30) && isSmooth(1080, 1920, 30) && isSmooth(1920, 1080, 30.02), "1080p30, also padded, upright and a little faster");
+    check(isSmooth(1280, 720, 60) && isSmooth(1280, 720, 59.94) && isSmooth(854, 480, 60), "720p60 and less");
+    check(!isSmooth(1920, 1080, 50) && !isSmooth(1920, 1080, 60) && !isSmooth(2560, 1440, 24) && !isSmooth(3840, 2160, 24), "1080p50, 1080p60, 1440p24 and 2160p24 are too much");
+    check(!isSmooth(4294967295u, 4294967295u, 1e300), "nothing overflows");
 }
 
 void testPaintCounter()
@@ -1113,7 +1123,7 @@ int main(int argc, char** argv)
         return 2;
     fixtures = argv[1];
     av_log_set_level(AV_LOG_QUIET);
-    const std::pair<const char*, void (*)()> tests[] = { { "clock", testClock }, { "stall", testStall }, { "paint-counter", testPaintCounter }, { "colours", testColours }, { "flush", testFlush }, { "replaced", testReplaced }, { "reconfiguration", testReconfiguration },
+    const std::pair<const char*, void (*)()> tests[] = { { "clock", testClock }, { "stall", testStall }, { "smooth-limits", testSmoothLimits }, { "paint-counter", testPaintCounter }, { "colours", testColours }, { "flush", testFlush }, { "replaced", testReplaced }, { "reconfiguration", testReconfiguration },
         { "late", testLate }, { "events", testEvents }, { "limits", testLimits }, { "teardown", testTeardown }, { "converter", testConverter }, { "bad-data", testBadData } };
     int failed = 0;
     for (auto& [name, test] : tests) {
