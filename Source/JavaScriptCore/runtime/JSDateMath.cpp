@@ -89,6 +89,13 @@
 #include <unicode/ucal.h>
 #define U_HIDE_DRAFT_API 1
 
+#if OS(HAIKU)
+#include <StorageDefs.h>
+#include <SupportDefs.h>
+// In libroot, but only declared in a private header (syscalls.h). There is no public way to the name that also sees changes.
+extern "C" status_t _kern_get_timezone(int32* offset, char* name, size_t nameLength);
+#endif
+
 namespace JSC {
 namespace JSDateMathInternal {
 static constexpr bool verbose = false;
@@ -486,6 +493,24 @@ struct CachedHostTimeZone {
     uint64_t timeZoneID { 0 };
 };
 
+#if OS(HAIKU)
+/**
+ * The name of the zone the system is set to ("Europe/Berlin"), or nothing: from the kernel, as tzset() does it, so that Date agrees
+ * with localtime(), and a change in the Time preferences is seen at once. ICU's port leaves its own detection out, as localtime()
+ * uses ICU, and always says UTC. The environment variable TZ is ICU's, though, and goes first.
+ */
+static Vector<char16_t, 32> systemTimeZoneID()
+{
+    std::array<char, B_FILE_NAME_LENGTH> name { };
+    if (getenv("TZ") || _kern_get_timezone(nullptr, name.data(), name.size()) != B_OK)
+        return { };
+    Vector<char16_t, 32> result;
+    for (char character : unsafeSpan(name.data()))
+        result.append(character);
+    return result;
+}
+#endif
+
 static TimeZone retrieveTimeZoneInformation()
 {
     Locker locker { timeZoneCacheLock };
@@ -502,6 +527,10 @@ static TimeZone retrieveTimeZoneInformation()
         getTimeZoneOverride(timeZoneID);
         TimeZone canonical;
         UErrorCode status = U_ZERO_ERROR;
+#if OS(HAIKU)
+        if (timeZoneID.isEmpty())
+            timeZoneID = systemTimeZoneID();
+#endif
         if (timeZoneID.isEmpty()) {
             status = callBufferProducingFunction(ucal_getHostTimeZone, timeZoneID);
             ASSERT_UNUSED(status, U_SUCCESS(status));
