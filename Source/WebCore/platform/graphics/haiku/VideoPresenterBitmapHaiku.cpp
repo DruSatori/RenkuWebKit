@@ -10,7 +10,7 @@
 #if ENABLE(MEDIA_SOURCE)
 
 #include "FloatRect.h"
-#include "GraphicsContext.h"
+#include "GraphicsContextHaiku.h"
 #include "MediaClockHaiku.h"
 #include "VideoBitmapDrawingHaiku.h"
 #include <Bitmap.h>
@@ -134,7 +134,10 @@ void VideoPresenterBitmapHaiku::paint(GraphicsContext& context, const FloatRect&
         m_paintCounter.pagePainted(start);
     auto& bitmap = static_cast<BitmapHaiku&>(*m_bitmap).bitmap();
     // Waits until app_server has drawn it, so the converter can have the bitmap again whenever the next frame is shown.
-    drawVideoBitmap(*context.platformContext(), bitmap, rect); // GraphicsContextHaiku relies on the view staying in B_OP_ALPHA
+    // The page is painted into a GraphicsContextHaiku. The only other context with a view is a BifurcatedGraphicsContext, which
+    // forwards to one, and the Haiku port makes none.
+    if (target != PaintTarget::Page || !context.hasPlatformContext() || !static_cast<GraphicsContextHaiku&>(context).drawOpaqueBitmapInRoundedClips(bitmap, rect))
+        drawVideoBitmap(*context.platformContext(), bitmap, rect); // GraphicsContextHaiku relies on the view staying in B_OP_ALPHA
     m_paintTime += MediaClockHaiku::systemTime() - start;
     m_paints++;
 }

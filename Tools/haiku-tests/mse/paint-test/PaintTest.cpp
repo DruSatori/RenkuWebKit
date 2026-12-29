@@ -9,6 +9,7 @@
 // Build, here in Tools/haiku-tests/mse/paint-test:
 // clang++ -std=c++20 -DENABLE_MEDIA_SOURCE=1 '-DENABLE(X)=ENABLE_##X' -I../../../../Source/WebCore/platform/graphics/haiku PaintTest.cpp -lbe
 
+#include "RoundedClipDrawingHaiku.h"
 #include "VideoBitmapDrawingHaiku.h"
 #include <Application.h>
 #include <Bitmap.h>
@@ -170,6 +171,207 @@ void clipRounded(BView& v)
     v.ClipToShape(&shape);
 }
 
+// Rounded clips: RoundedClipPainterHaiku against the usual way, which has all of the bitmap go through app_server's mask.
+
+struct RoundedCase {
+    std::string name;
+    BRect rect;
+    std::vector<WebCore::RoundedClipHaiku> clips; // In view pixels.
+    bool isSplit { true };
+    std::vector<BRect> repaints { };
+    double tx { 0 };
+    double ty { 0 };
+    double zoom { 1 }; // rect is before this and tx, ty.
+    std::function<void(BView&)> more { }; // Other clips.
+};
+
+/** As WebCore's PathHaiku::add(PathRoundedRect). */
+void clipTo(BView& view, const WebCore::RoundedClipHaiku& c, double tx, double ty, double zoom)
+{
+    auto at = [&](double x, double y) { return BPoint((x - tx) / zoom, (y - ty) / zoom); };
+    const double k = 1 - 0.5522847498;
+    BShape shape;
+    auto curve = [&](BPoint a, BPoint b, BPoint d) {
+        BPoint points[3] = { a, b, d };
+        shape.BezierTo(points);
+    };
+    shape.MoveTo(at(c.right - c.topRight.width, c.top));
+    curve(at(c.right - k * c.topRight.width, c.top), at(c.right, c.top + k * c.topRight.height), at(c.right, c.top + c.topRight.height));
+    shape.LineTo(at(c.right, c.bottom - c.bottomRight.height));
+    curve(at(c.right, c.bottom - k * c.bottomRight.height), at(c.right - k * c.bottomRight.width, c.bottom), at(c.right - c.bottomRight.width, c.bottom));
+    shape.LineTo(at(c.left + c.bottomLeft.width, c.bottom));
+    curve(at(c.left + k * c.bottomLeft.width, c.bottom), at(c.left, c.bottom - k * c.bottomLeft.height), at(c.left, c.bottom - c.bottomLeft.height));
+    shape.LineTo(at(c.left, c.top + c.topLeft.height));
+    curve(at(c.left, c.top + k * c.topLeft.height), at(c.left + k * c.topLeft.width, c.top), at(c.left + c.topLeft.width, c.top));
+    shape.Close();
+    view.MovePenTo(B_ORIGIN);
+    view.ClipToShape(&shape);
+}
+
+enum class Way { Masked, Split, ScaledFirst };
+
+/**
+ * ScaledFirst is the exact answer: the bitmap scaled by app_server's fast scaler, all of it and without a mask, and then drawn
+ * through the mask unscaled.
+ */
+Result paintRounded(BBitmap& source, RoundedCase one, Way way)
+{
+    if (!one.tx && !one.ty) {
+        // WebKit always has a transform, and only with one is an unscaled picture masked by drawVideoBitmap() as it should.
+        one.tx = 5;
+        one.ty = -3;
+        one.rect.OffsetBy(-one.tx, -one.ty);
+    }
+    BBitmap target(BRect(0, 0, width - 1, height - 1), B_RGBA32, true);
+    auto* masked = new BView(target.Bounds(), "", 0, 0);
+    auto* plain = new BView(target.Bounds(), "", 0, 0);
+    target.AddChild(masked);
+    target.AddChild(plain);
+    target.Lock();
+    masked->Sync();
+    for (int32 i = 0; i < target.BitsLength(); i += 4) {
+        const uint8_t pixel[4] = { background.blue, background.green, background.red, background.alpha };
+        memcpy(static_cast<uint8_t*>(target.Bits()) + i, pixel, 4);
+    }
+    static auto& painter = *new WebCore::RoundedClipPainterHaiku; // Its bitmap cannot be deleted after the BApplication.
+    Result result;
+    auto once = [&](const BRect* repaint) {
+        masked->PushState();
+        if (repaint)
+            masked->ClipToRect(*repaint);
+        masked->SetDrawingMode(B_OP_ALPHA);
+        masked->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
+        transform(*masked, one.tx, one.ty, one.zoom, one.zoom);
+        for (auto& clip : one.clips)
+            clipTo(*masked, clip, one.tx, one.ty, one.zoom);
+        const BAffineTransform before = masked->Transform();
+        if (one.more) { // In view pixels.
+            masked->SetTransform(BAffineTransform());
+            one.more(*masked);
+            masked->SetTransform(before);
+        }
+        if (way == Way::ScaledFirst) {
+            const BRect place(std::round(one.rect.left * one.zoom + one.tx), std::round(one.rect.top * one.zoom + one.ty),
+                std::round((one.rect.right + 1) * one.zoom + one.tx) - 1, std::round((one.rect.bottom + 1) * one.zoom + one.ty) - 1);
+            BBitmap scaled(place.OffsetToCopy(B_ORIGIN), B_RGB32, true);
+            auto* view = new BView(scaled.Bounds(), "", 0, 0);
+            scaled.AddChild(view);
+            scaled.Lock();
+            view->SetDrawingMode(B_OP_COPY);
+            view->DrawBitmap(&source, source.Bounds(), scaled.Bounds(), B_FILTER_BITMAP_BILINEAR);
+            scaled.Unlock();
+            for (int32 i = 3; i < scaled.BitsLength(); i += 4)
+                static_cast<uint8_t*>(scaled.Bits())[i] = 255;
+            masked->PushState();
+            WebCore::undoTransformForBitmap(*masked, one.rect);
+            masked->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
+            masked->DrawBitmap(&scaled, place.LeftTop());
+            masked->PopState();
+            masked->PopState();
+        } else {
+            result.isUndone = way == Way::Split && painter.draw(*masked, *plain, source, one.rect, one.clips);
+            if (!result.isUndone)
+                WebCore::drawVideoBitmap(*masked, source, one.rect);
+        }
+        if (masked->Transform() != before || masked->DrawingMode() != B_OP_ALPHA || plain->DrawingMode() != B_OP_COPY || !plain->TransformTo(B_VIEW_COORDINATES).IsIdentity())
+            failures++, printf("FAIL: %s: the views' state is not restored\n", one.name.c_str());
+        masked->PopState();
+        masked->PopState();
+    };
+    if (one.repaints.empty())
+        once(nullptr);
+    for (auto& repaint : one.repaints)
+        once(&repaint);
+    masked->Sync();
+    result.pixels.assign(static_cast<uint8_t*>(target.Bits()), static_cast<uint8_t*>(target.Bits()) + target.BitsLength());
+    target.Unlock();
+    return result;
+}
+
+void runRounded()
+{
+    using Clip = WebCore::RoundedClipHaiku;
+    BBitmap* noise = makeSource(160, 120, Pattern::Noise);
+    BBitmap* gradient = makeSource(160, 120, Pattern::Gradient);
+    auto even = [](double left, double top, double right, double bottom, double radius) {
+        Clip::Corner c { radius, radius };
+        return Clip { left, top, right, bottom, c, c, c, c };
+    };
+    const BRect same(30, 20, 189, 139), large(10, 10, 329, 249), odd(17, 23, 266, 163), small(30, 20, 109, 79);
+    std::vector<BRect> pieces;
+    for (int y = 0; y < height; y += 37) {
+        for (int x = 0; x < width; x += 53)
+            pieces.push_back(BRect(x, y, x + 52, y + 36));
+    }
+    std::vector<RoundedCase> cases {
+        { "the clip is the box", same, { even(30, 20, 190, 140, 12) } },
+        { "the clip is the box, scaled up", large, { even(10, 10, 330, 250, 12) } },
+        { "the clip is the box, scaled to an odd size", odd, { even(17, 23, 267, 164, 12) } },
+        { "the clip is the box, scaled down", small, { even(30, 20, 110, 80, 12) } },
+        { "as YouTube's: the box ends within a pixel", large, { even(10, 10, 329.5, 249.844, 12) } },
+        { "all edges within a pixel", odd, { even(17.25, 23.4, 266.6, 163.3, 9.7) } },
+        { "different corners", large, { { 10, 10, 330, 250, { 5, 5 }, { 40, 40 }, { 0, 0 }, { 23.5, 23.5 } } } },
+        { "elliptical corners", large, { { 10, 10, 330, 250, { 60, 12 }, { 9, 50 }, { 30, 20 }, { 14.5, 33.3 } } } },
+        { "no corners, edges within a pixel", large, { even(10.3, 10.6, 329.2, 249.1, 0) } },
+        { "corners that meet: half the box", BRect(20, 20, 119, 99), { even(20, 20, 120, 100, 40) } },
+        { "a circle", BRect(20, 20, 99, 99), { even(20, 20, 100, 100, 40) } },
+        { "the clip is larger", odd, { even(5, 5, 300, 200, 20) } },
+        { "the clip is larger, and the box reaches into two corners", odd, { even(10, 15, 300, 170, 40) } },
+        { "the clip is smaller", large, { even(60.5, 50.5, 200.25, 180.75, 15) } },
+        { "the clip is beside", odd, { even(150, 100, 380, 300, 25) } },
+        { "the clip misses the box", odd, { even(300, 200, 400, 300, 25) } },
+        { "two clips in each other", large, { even(10, 10, 330, 250, 30), even(20, 14, 320, 246, 12) } },
+        { "two clips that cross", large, { even(0, 40, 200, 300, 25), even(100, 0, 400, 220, 18) } },
+        { "three clips", large, { even(10, 10, 330, 250, 20), even(10.5, 12, 328, 249.5, 12), even(0, 0, 300, 240, 35) } },
+        { "moved, partly out of view", large, { even(-60, -40, 260, 200, 12) }, true, { }, -70, -50 },
+        { "moved, out at the other side", large, { even(210, 160, 530, 400, 12) }, true, { }, 200, 150 },
+        { "zoomed 1.5 times", BRect(10, 10, 169, 129), { even(28, 22, 268, 202, 18) }, true, { }, 13, 7, 1.5 },
+        { "zoomed 1.25 times, box ends within a pixel", BRect(8, 8, 167, 127), { even(23, 17, 222.4, 166.7, 15) }, true, { }, 13, 7, 1.25 },
+        { "zoomed to a half", BRect(10, 10, 169, 129), { even(18, 12, 98, 72, 6) }, true, { }, 13, 7, 0.5 },
+        { "zoomed 1.3 times, the picture itself ends within a pixel", BRect(11, 11, 163, 128), { even(27.3, 21.3, 226, 174, 15) }, false, { }, 13, 7, 1.3 },
+        { "moved by a part of a pixel", large, { even(23.4, 17.5, 343.4, 257.5, 12) }, false, { }, 13.4, 7.5 },
+        { "a very large radius", large, { even(10, 10, 330, 250, 120) } },
+        { "with another clip, a rectangle", large, { even(10, 10, 330, 250, 12) }, true, { }, 0, 0, 1, [](BView& v) { v.ClipToRect(BRect(15, 12, 200, 245)); } },
+        { "with a hole in the clipping", large, { even(10, 10, 330, 250, 12) }, true, { }, 0, 0, 1, [](BView& v) { v.ClipToInverseRect(BRect(12, 12, 60, 60)); } },
+    };
+    // The same painted in pieces, some of which cut through corners.
+    for (size_t i = 0, count = cases.size(); i < count; i++) {
+        auto one = cases[i];
+        one.name += ", in pieces";
+        one.repaints = pieces;
+        cases.push_back(one);
+    }
+    {
+        RoundedCase one { "only a corner is painted", large, { even(10, 10, 330, 250, 12) } };
+        one.repaints = { BRect(0, 0, 15, 14), BRect(322, 243, 340, 260) };
+        cases.push_back(one);
+        one.name = "only the inside is painted";
+        one.repaints = { BRect(100, 100, 150, 160) };
+        cases.push_back(one);
+    }
+    for (auto& one : cases) {
+        // With every pixel different: exactly what scaling first gives, up to the rounding of a scaler that starts elsewhere.
+        // Where it is not split, that is another scaler: nothing to compare.
+        // app_server's mask is too faint in the view's first column if the shape goes on to the left of the view: whatever is drawn
+        // through it has a pale line there. The split has not, so there the picture without any clip is what is right.
+        const bool isCut = one.clips[0].left < 0;
+        auto withFirstColumn = [&](Result result, BBitmap& source) {
+            if (!isCut)
+                return result;
+            auto unclipped = one;
+            unclipped.clips.clear();
+            const auto right = paintRounded(source, unclipped, Way::ScaledFirst);
+            for (int y = 0; y < one.clips[0].bottom; y++) // Its corners there are out of view.
+                memcpy(&result.pixels[y * width * 4], &right.pixels[y * width * 4], 4);
+            return result;
+        };
+        if (one.isSplit)
+            compare("rounded, " + one.name + ", against scaling first", withFirstColumn(paintRounded(*noise, one, Way::ScaledFirst), *noise), paintRounded(*noise, one, Way::Split), 1, true);
+        // Against the usual way: the same but for the other scaler, see above, and one level more for the rounding of the mask.
+        compare("rounded, " + one.name + ", against the usual way", withFirstColumn(paintRounded(*gradient, one, Way::Masked), *gradient), paintRounded(*gradient, one, Way::Split), 4, one.isSplit);
+    }
+}
+
 void run()
 {
     BBitmap* noise = makeSource(160, 120, Pattern::Noise);
@@ -287,10 +489,12 @@ int main()
 {
     BApplication application("application/x-vnd.RenkuOS-mse-paint-test");
     run();
+    runRounded();
     // In a canvas or a layer: what the video does not cover is transparent, and the video is not.
     background = { 0, 0, 0, 0 };
     printf("== on transparent ground\n");
     run();
+    runRounded();
     printf("%s: %d failures\n", failures ? "FAILED" : "PASSED", failures);
     return !!failures;
 }

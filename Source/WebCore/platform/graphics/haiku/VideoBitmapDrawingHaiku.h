@@ -18,23 +18,12 @@
 namespace WebCore {
 
 /**
- * @brief Undoes the view's transform if a bitmap drawn at @a rect then covers the same pixels, and returns where to draw it.
- *
- * WebKit draws everything under a transform, and app_server then takes a path for bitmaps that is 8 to 60 times slower than
- * without, always if it scales them. Call this in a state of its own (BView::PushState()); it pushes another one, in which
- * the transform is undone.
- *
- * The clipping stays where it is: app_server keeps clips and alpha masks in view pixels, as they were when they were made.
- *
- * It returns nothing, and changes nothing, if there is no transform, if it is not a translation with a positive scale, or if
- * the edges are not on whole pixels, as they are antialiased then. The transform is that of all states of the view. An origin
- * or scale of the view (BView::SetOrigin(), SetScale(), which WebKit does not use) that would make a difference leaves a
- * rest, and so the transform stays then too.
+ * @brief The pixels that a bitmap drawn at @a rect under @a transform covers, or nothing if there are none that it covers exactly:
+ * the transform is not a translation with a positive scale, or the edges are not on whole pixels, as they are antialiased then.
  */
-inline std::optional<BRect> undoTransformForBitmap(BView& view, BRect rect)
+inline std::optional<BRect> wholePixelsForBitmap(const BAffineTransform& transform, BRect rect)
 {
-    const BAffineTransform transform = view.TransformTo(B_VIEW_COORDINATES);
-    if (transform.IsIdentity() || !transform.IsDilation() || transform.sx <= 0 || transform.sy <= 0)
+    if (!transform.IsDilation() || transform.sx <= 0 || transform.sy <= 0)
         return std::nullopt;
 
     // app_server rounds before it transforms (align_rect_to_pixels()), and a BRect's last pixel is inside it.
@@ -53,6 +42,32 @@ inline std::optional<BRect> undoTransformForBitmap(BView& view, BRect rect)
     }
     // Its fast bilinear scaler divides by the size less one.
     if (edges[2] - edges[0] < 2 || edges[3] - edges[1] < 2)
+        return std::nullopt;
+
+    return BRect(edges[0], edges[1], edges[2] - 1, edges[3] - 1);
+}
+
+/**
+ * @brief Undoes the view's transform if a bitmap drawn at @a rect then covers the same pixels, and returns where to draw it.
+ *
+ * WebKit draws everything under a transform, and app_server then takes a path for bitmaps that is 8 to 60 times slower than
+ * without, always if it scales them. Call this in a state of its own (BView::PushState()); it pushes another one, in which
+ * the transform is undone.
+ *
+ * The clipping stays where it is: app_server keeps clips and alpha masks in view pixels, as they were when they were made.
+ *
+ * It returns nothing, and changes nothing, if there is no transform, if it is not a translation with a positive scale, or if
+ * the edges are not on whole pixels, as they are antialiased then. The transform is that of all states of the view. An origin
+ * or scale of the view (BView::SetOrigin(), SetScale(), which WebKit does not use) that would make a difference leaves a
+ * rest, and so the transform stays then too.
+ */
+inline std::optional<BRect> undoTransformForBitmap(BView& view, BRect rect)
+{
+    const BAffineTransform transform = view.TransformTo(B_VIEW_COORDINATES);
+    if (transform.IsIdentity())
+        return std::nullopt;
+    const auto place = wholePixelsForBitmap(transform, rect);
+    if (!place)
         return std::nullopt;
 
     // First the scale, then the translation, in a state of its own: only so do they cancel out exactly for every offset, and
@@ -74,7 +89,7 @@ inline std::optional<BRect> undoTransformForBitmap(BView& view, BRect rect)
         view.SetTransform(BAffineTransform());
         return std::nullopt;
     }
-    return BRect(edges[0], edges[1], edges[2] - 1, edges[3] - 1);
+    return place;
 }
 
 /** @brief Draws @a bitmap, all of it and opaque, into @a rect of the view, and leaves the view's state as it was. */

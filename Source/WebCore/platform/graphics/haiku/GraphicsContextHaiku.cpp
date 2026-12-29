@@ -37,6 +37,7 @@
 #include "ImageBuffer.h"
 #include "NotImplemented.h"
 #include "Path.h"
+#include "RoundedClipDrawingHaiku.h"
 #include "TransformationMatrix.h"
 #include "ShadowBlur.h"
 #include "SoftwareBlendHaiku.h"
@@ -321,6 +322,7 @@ GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap
         m_cached.base = AffineTransform(composite.sx, composite.shy, composite.shx, composite.sy, composite.tx, composite.ty);
         if (!m_cached.local.isIdentity())
             m_cached.base *= m_cached.local.inverse().value_or(AffineTransform());
+        didClipToMask(); // It may have been.
     }
     didUpdateState(m_state);
 
@@ -334,6 +336,12 @@ GraphicsContextHaiku::~GraphicsContextHaiku()
     syncAsyncReads(); // the bitmaps read may change or go away once nothing tracks them
     if (m_asyncReader)
         m_asyncReader->context = nullptr;
+#if ENABLE(MEDIA_SOURCE)
+    if (m_unclippedView) {
+        m_unclippedView->RemoveSelf();
+        delete m_unclippedView;
+    }
+#endif
 }
 
 bool asyncReadPending(const BitmapRef& bitmap)
@@ -853,6 +861,8 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
     HGTRACE(("clip: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     BRect r(rect);
     m_view->ClipToRect(r);
+    if (!BAffineTransform(viewTransform()).IsDilation())
+        didClipToMask();
     if (!m_cached.clip)
         return; // read from app_server when needed, which then includes this clip
     // As app_server's DrawState::ClipToRect: only an axis-aligned rect narrows the clipping region
@@ -874,10 +884,57 @@ void GraphicsContextHaiku::clipPath(const Path& path, WindRule windRule)
     HGTRACE(("clipPath: (--todo print values)\n"));
     m_view->SetFillRule(windRule == WindRule::EvenOdd ? B_EVEN_ODD : B_NONZERO);
     m_view->ClipToShape(path.platformPath());
+    didClipToMask();
 
     // The view's fill rule is the state's (didUpdateState, fillPath).
     m_view->SetFillRule(fillRule() == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
 }
+
+/** A clip that app_server makes part of the alpha mask, and of which nothing more is known. */
+void GraphicsContextHaiku::didClipToMask()
+{
+#if ENABLE(MEDIA_SOURCE)
+    m_cached.roundedClips = std::nullopt;
+#endif
+}
+
+void GraphicsContextHaiku::clipRoundedRect(const FloatRoundedRect& rect)
+{
+#if ENABLE(MEDIA_SOURCE)
+    auto clips = m_cached.roundedClips;
+#endif
+    GraphicsContext::clipRoundedRect(rect); // clipPath()
+#if ENABLE(MEDIA_SOURCE)
+    const AffineTransform transform = viewTransform();
+    // Path::addRoundedRect() changes radii that do not fit, and leaves out an empty rectangle.
+    if (!clips || rect.isEmpty() || !rect.isRenderable() || transform.b() || transform.c() || transform.a() <= 0 || transform.d() <= 0)
+        return;
+    const FloatRect& box = rect.rect();
+    auto corner = [&](const FloatSize& radius) {
+        return RoundedClipHaiku::Corner { radius.width() * transform.a(), radius.height() * transform.d() };
+    };
+    clips->append({ box.x() * transform.a() + transform.e(), box.y() * transform.d() + transform.f(), box.maxX() * transform.a() + transform.e(), box.maxY() * transform.d() + transform.f(),
+        corner(rect.radii().topLeft()), corner(rect.radii().topRight()), corner(rect.radii().bottomLeft()), corner(rect.radii().bottomRight()) });
+    m_cached.roundedClips = WTF::move(clips);
+#endif
+}
+
+#if ENABLE(MEDIA_SOURCE)
+bool GraphicsContextHaiku::drawOpaqueBitmapInRoundedClips(const BBitmap& bitmap, const FloatRect& rect)
+{
+    // In a layer there is an opacity or a blend mode to come, and its view has not the clips from outside.
+    if (!m_bitmap || !m_layers.isEmpty() || !m_cached.roundedClips || m_cached.roundedClips->isEmpty()
+        || alpha() != 1 || compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal } || hasDropShadow())
+        return false;
+    willDraw();
+    if (!m_unclippedView) {
+        m_unclippedView = new BView(m_bitmap->Bounds(), "unclipped", 0, 0);
+        m_bitmap->AddChild(m_unclippedView);
+        m_roundedClipPainter = makeUniqueWithoutFastMallocCheck<RoundedClipPainterHaiku>();
+    }
+    return m_roundedClipPainter->draw(*m_view, *m_unclippedView, bitmap, rect, m_cached.roundedClips->span());
+}
+#endif
 
 void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, const FloatRect& destRect)
 {
@@ -893,6 +950,7 @@ void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, con
     m_view->DrawBitmapAsync(bmp, destRect); // EndPicture waits for app_server to have recorded it
     m_view->EndPicture();
     m_view->ClipToPicture(&picture);
+    didClipToMask();
 }
 
 void GraphicsContextHaiku::resetClip()
@@ -943,12 +1001,15 @@ void GraphicsContextHaiku::clipOut(const Path& path)
         return;
 
     m_view->ClipToInverseShape(path.platformPath());
+    didClipToMask();
 }
 
 void GraphicsContextHaiku::clipOut(const FloatRect& rect)
 {
     HGTRACE(("clipOut: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     m_view->ClipToInverseRect(rect);
+    if (!BAffineTransform(viewTransform()).IsDilation())
+        didClipToMask();
 }
 
 void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float)
