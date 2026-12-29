@@ -43,6 +43,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #elif PLATFORM(HAIKU)
 #include <Bitmap.h>
 #include <View.h>
+#include <wtf/UUID.h>
 #endif
 
 namespace WebCore {
@@ -88,6 +89,11 @@ private:
 #elif PLATFORM(HAIKU)
     BBitmap m_bitmap;
     BView m_view;
+
+    // The web process's bitmap of the last update, if it keeps it (UpdateInfo::keptBitmapIdentifier), mapped into this process.
+    // Mapping it anew for each update costs a page fault in app_server for every 4 kB drawn from it.
+    WebCore::PlatformImagePtr m_keptBitmap;
+    std::optional<WTF::UUID> m_keptBitmapIdentifier;
 #endif
 };
 

@@ -114,6 +114,7 @@ private:
     void display(UpdateInfo&);
 #if PLATFORM(HAIKU)
     void sendPendingUpdate();
+    void releaseUpdateBitmap();
 #endif
 
     // Whether we're currently processing an UpdateGeometry message.
@@ -153,6 +154,7 @@ private:
     // an app_server bitmap with an offscreen window, and deleting them as much again. The bitmap only
     // grows, so the strips of a scroll fit.
     RefPtr<WebCore::ShareableBitmap> m_updateBitmap;
+    std::optional<WTF::UUID> m_updateBitmapIdentifier; // UpdateInfo::keptBitmapIdentifier, a new one for each m_updateBitmap.
     std::unique_ptr<WebCore::GraphicsContext> m_updateContext;
     // Sent to the UI process, which may still read it: true until the next DisplayDidRefresh, which
     // the UI process sends after it is done with the updates before it (it handles them in order).

@@ -31,6 +31,9 @@
     Vector<WebCore::IntRect> updateRects;
     float updateScaleFactor;
     std::optional<WebCore::ShareableBitmapHandle> bitmapHandle;
+#if PLATFORM(HAIKU)
+    std::optional<WTF::UUID> keptBitmapIdentifier;
+#endif
     WebCore::IntPoint bitmapOffset;
 }
 
