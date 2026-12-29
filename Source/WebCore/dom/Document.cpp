@@ -12757,10 +12757,12 @@ void Document::setActiveViewTransition(RefPtr<ViewTransition>&& viewTransition)
     bool hasViewTransition = !!m_activeViewTransition;
     if (hadViewTransition != hasViewTransition) {
         if (CheckedPtr view = renderView()) {
-            if (hasViewTransition)
-                protect(view->compositor())->enableCompositingMode();
-            else
+            // Without accelerated compositing no layer is ever composited: the next compositing update destroys the root layers but
+            // leaves compositing mode on, and the next change of the scrollbars uses them.
+            if (!hasViewTransition)
                 view->layer()->setNeedsCompositingConfigurationUpdate();
+            else if (settings().acceleratedCompositingEnabled())
+                protect(view->compositor())->enableCompositingMode();
         }
     }
 }
