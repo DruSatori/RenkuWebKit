@@ -10,6 +10,7 @@
 
 #include "AudioRendererHaiku.h"
 #include "MediaPlayerPrivate.h"
+#include "PlaybackStallHaiku.h"
 #include "VideoDecoderHaiku.h"
 #include "VideoPresenterHaiku.h"
 #include <wtf/MediaTime.h>
@@ -34,7 +35,8 @@ class MediaSourcePrivateHaiku;
  * Playback: MediaSourcePrivateHaiku's MediaClockHaiku is the current time. update() decides whether it runs: while
  * playing, not seeking, with data ahead, and once there is a picture to begin with. It shows the frame that is due and
  * sets a timer for whichever comes first: the next frame, or the time at which the buffered data ends. There the clock
- * holds, and WebCore has readyState lowered ("waiting") or, at the end of an ended MediaSource, playback ended. Everything
+ * holds. At the end of an ended MediaSource playback has ended; else it waits for about a second of data (PlaybackStallHaiku),
+ * and readyState() says so to the page meanwhile ("waiting"), whatever the MediaSource thinks. Everything
  * that can change the decision calls update(); it can be called at any time. It never waits for another thread.
  *
  * Frames: the presenter gets the frame that is due, and, once that one is on the screen, the next one, to have it ready in
@@ -151,6 +153,7 @@ private:
     bool m_hasFailed { false };
     MediaTime m_holdTime { MediaTime::positiveInfiniteTime() }; /**< The current time does not go past it: the end of the data. */
     bool m_hasReportedEnd { false };
+    PlaybackStallHaiku m_stall;
 
     const Ref<VideoPresenterHaiku> m_presenter;
     bool m_hasPicture { false };

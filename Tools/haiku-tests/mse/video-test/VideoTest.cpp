@@ -8,6 +8,7 @@
 
 #include "config.h"
 #include "VideoConverterHaiku.h"
+#include "PlaybackStallHaiku.h"
 #include "VideoDecoderHaiku.h"
 #include "VideoPaintCounterHaiku.h"
 
@@ -291,6 +292,44 @@ void testClock()
     source += 100000;
     other += 200;
     check(clock.time() == 5450, "another time source goes on from the same time");
+}
+
+void testStall()
+{
+    constexpr int64_t second = 1000000;
+    WebCore::PlaybackStallHaiku stall;
+    int64_t now = 5 * second;
+    check(!stall.mayRun(now, 0, false) && stall.mayRun(now, 1, false) && !stall.isStalled(), "at the start it goes with the first bit of data");
+    stall.begin();
+    check(stall.isStalled() && !stall.mayRun(now, 0, false) && !stall.deadline(), "run out: waits, without a deadline as there is nothing");
+    check(!stall.mayRun(now += second, second / 5, false) && stall.deadline() == now + second, "a fifth of a second: not yet, but in a second at the latest");
+    check(!stall.mayRun(now += second / 2, second * 3 / 5, false) && stall.deadline() == now + second / 2, "a little more: the deadline stays");
+    check(stall.mayRun(now, second, false) && !stall.isStalled() && !stall.deadline(), "a second: it goes on at once");
+    check(stall.mayRun(now, 1, false), "and does not stop because it gets less");
+    stall.begin();
+    check(!stall.mayRun(now, second / 5, false) && !stall.mayRun(now + second - 1, second / 5, false) && stall.mayRun(now + second, second / 5, false), "nothing more comes: goes on after a second with what there is");
+    stall.begin();
+    check(stall.mayRun(now, second / 5, true) && !stall.isStalled(), "a short rest, and it is all there will be: at once");
+    stall.begin();
+    stall.mayRun(now, second / 5, false);
+    check(!stall.mayRun(now + second / 2, 0, false) && !stall.deadline() && !stall.mayRun(now + 2 * second, second / 5, false), "the data was removed again: the second counts anew");
+    stall.clear();
+    check(stall.mayRun(now, 1, false), "a seek or a pause ends it");
+    // Data at 0.8 of real time in pieces of 0.2 s.
+    int runs = 0;
+    int64_t played = 0;
+    bool isRunning = false;
+    stall.clear();
+    for (int64_t t = 0, got = 0; t < 20 * second; t += 10000) {
+        got = t * 8 / 10 / (second / 5) * (second / 5);
+        if (isRunning && played >= got)
+            stall.begin();
+        const bool mayRun = stall.mayRun(now + t, got - played, false);
+        runs += mayRun && !isRunning;
+        isRunning = mayRun;
+        played += isRunning ? 10000 : 0;
+    }
+    check(runs <= 6 && played > 14 * second, "data at 0.8 of real time for 20 s: " + std::to_string(runs) + " runs, " + std::to_string(played / 1000) + " ms played");
 }
 
 void testPaintCounter()
@@ -798,7 +837,7 @@ int main(int argc, char** argv)
         return 2;
     fixtures = argv[1];
     av_log_set_level(AV_LOG_QUIET);
-    const std::pair<const char*, void (*)()> tests[] = { { "clock", testClock }, { "paint-counter", testPaintCounter }, { "colours", testColours }, { "flush", testFlush }, { "reconfiguration", testReconfiguration },
+    const std::pair<const char*, void (*)()> tests[] = { { "clock", testClock }, { "stall", testStall }, { "paint-counter", testPaintCounter }, { "colours", testColours }, { "flush", testFlush }, { "reconfiguration", testReconfiguration },
         { "late", testLate }, { "events", testEvents }, { "limits", testLimits }, { "teardown", testTeardown }, { "converter", testConverter }, { "bad-data", testBadData } };
     int failed = 0;
     for (auto& [name, test] : tests) {

@@ -775,6 +775,65 @@ async function testUnequalAudio() {
     check(await until(() => video.currentTime > 2.6, 4), `goes on by itself: ${video.currentTime.toFixed(3)}`);
 }
 
+/** After running out, playback waits for about a second of data, or what there is; and says so. */
+async function testStalls() {
+    log("=== data that comes in small pieces after playback ran out");
+    const data = await load("aac.mp4");
+    /** Appends the seconds from start to end. */
+    async function put(sourceBuffer, start, end) {
+        sourceBuffer.appendWindowStart = 0;
+        sourceBuffer.appendWindowEnd = Infinity;
+        sourceBuffer.appendWindowEnd = end;
+        sourceBuffer.appendWindowStart = start;
+        for (let at = start; at < end; at += 2) {
+            sourceBuffer.timestampOffset = at;
+            await appendBuffer(sourceBuffer, data);
+        }
+    }
+    const mediaSource = await setUp();
+    mediaSource.duration = 100;
+    const sourceBuffer = mediaSource.addSourceBuffer(aac);
+    await put(sourceBuffer, 0, 1.5);
+    await video.play();
+    const stopCounting = countEvents("waiting", "playing", "error");
+    /** How long the time stands still from now on, in ms. */
+    async function standstill() {
+        const start = performance.now(), from = video.currentTime;
+        await until(() => video.currentTime > from + 0.01, 5);
+        return performance.now() - start;
+    }
+    const ranOut = end => until(() => video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA && video.currentTime > end - 0.15, 6);
+    check(await ranOut(1.5), `ran out at ${video.currentTime.toFixed(3)}: readyState ${video.readyState}`);
+    await put(sourceBuffer, 1.5, 1.9);
+    const readyState = video.readyState;
+    let waited = await standstill();
+    // In other browsers it goes on at once.
+    check(!isThisPort || (waited > 700 && waited < 1700 && readyState === HTMLMediaElement.HAVE_CURRENT_DATA), `0.4 s and no more: goes on after ${waited.toFixed(0)} ms, readyState until then ${readyState}`);
+    check(await ranOut(1.9), `ran out again at ${video.currentTime.toFixed(3)}`);
+    await put(sourceBuffer, 1.9, 3.5);
+    waited = await standstill();
+    check(waited < 600, `1.6 s: goes on after ${waited.toFixed(0)} ms, the time until it is heard`);
+    check(await ranOut(3.5), `ran out a third time at ${video.currentTime.toFixed(3)}`);
+    await put(sourceBuffer, 3.5, 3.9);
+    mediaSource.endOfStream();
+    waited = await standstill();
+    check(waited < 600 && await until(() => video.ended, 3), `0.4 s and the end of the stream: after ${waited.toFixed(0)} ms, ended ${video.ended}`);
+    const counts = stopCounting();
+    check((!isThisPort || (counts.waiting === 3 && counts.playing >= 3)) && !counts.error, `events: ${JSON.stringify(counts)}, expected 3 waiting, each followed by playing`);
+
+    const second = await setUp();
+    second.duration = 100;
+    const other = second.addSourceBuffer(aac);
+    await put(other, 0, 1);
+    await put(other, 10, 10.4);
+    await video.play();
+    await ranOut(1);
+    video.currentTime = 10;
+    await until(() => !video.seeking, 3);
+    waited = await standstill();
+    check(waited < 600, `a seek away from a standstill, to 0.4 s of data: ${waited.toFixed(0)} ms`);
+}
+
 /** Each has an output of its own. */
 async function testSeveralPlayers() {
     log("=== four players with sound at once, and gone again in the middle");
@@ -1144,7 +1203,7 @@ function interfacesInWorker() {
 }
 
 document.getElementById("play").onclick = async () => {
-    for (const test of [testPlay, testUnderrun, testPictures, testSizeChange, testRate, testBadVideo, testUnequalTracks, testAudioOnly, testAudioControls, testUnequalAudio, testSeveralPlayers, testDroppedFrames, testRejectedSeek])
+    for (const test of [testPlay, testUnderrun, testPictures, testSizeChange, testRate, testBadVideo, testUnequalTracks, testAudioOnly, testAudioControls, testUnequalAudio, testStalls, testSeveralPlayers, testDroppedFrames, testRejectedSeek])
         await guarded(test, 120);
 };
 document.getElementById("evict").onclick = () => guarded(testEviction);
@@ -1199,7 +1258,7 @@ async function runUnattended() {
             await guarded(() => run(name), 60);
             cases++;
         }
-        for (const [test, seconds] of [[testPlay, 60], [testUnderrun, 60], [testPictures, 180], [testSizeChange, 60], [testRate, 60], [testBadVideo, 60], [testUnequalTracks, 90], [testAudioOnly, 90], [testAudioControls, 90], [testUnequalAudio, 60], [testSeveralPlayers, 60], [testDroppedFrames, 60], [testRejectedSeek, 60], [testAbort, 120], [testOperationsAroundAppends, 60], [testTeardown, 120], [testTooLarge, 60], [testEviction, 1200]]) {
+        for (const [test, seconds] of [[testPlay, 60], [testUnderrun, 60], [testPictures, 180], [testSizeChange, 60], [testRate, 60], [testBadVideo, 60], [testUnequalTracks, 90], [testAudioOnly, 90], [testAudioControls, 90], [testUnequalAudio, 60], [testStalls, 60], [testSeveralPlayers, 60], [testDroppedFrames, 60], [testRejectedSeek, 60], [testAbort, 120], [testOperationsAroundAppends, 60], [testTeardown, 120], [testTooLarge, 60], [testEviction, 1200]]) {
             await guarded(test, seconds);
             cases++;
         }

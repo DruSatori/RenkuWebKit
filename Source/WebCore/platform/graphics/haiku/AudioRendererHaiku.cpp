@@ -125,6 +125,7 @@ struct AudioRendererHaiku::State {
     int64_t startTime { 0 }; // Of the last flush.
     uint32_t seenUnderruns { 0 };
     bool hasRunDry { false }; // While playing: a buffer could not be filled.
+    bool isRefilling { false }; // While Waiting: after that.
     int64_t latency { 0 };
     int64_t error { 0 };
     int64_t worstError { 0 };
@@ -143,6 +144,7 @@ struct AudioRendererHaiku::State {
         phase = next;
         phaseSince = now();
         promisedStart = 0;
+        isRefilling = false;
         if (next != Phase::Starting && next != Phase::Playing)
             isOpen = false;
         if (next != Phase::Playing) {
@@ -417,6 +419,7 @@ bool AudioRendererHaiku::State::step()
             if (!buffered && clock->time() < handedOverUntil)
                 return false;
             enter(Phase::Waiting);
+            isRefilling = true;
             clock->setRunning(false);
             return true;
         }
@@ -687,6 +690,12 @@ void AudioRendererHaiku::flush(int64_t startTime)
         m_state->startTime = startTime;
     }
     m_state->changed.notify_all();
+}
+
+bool AudioRendererHaiku::hasRunDry() const
+{
+    std::lock_guard locker { m_state->lock };
+    return m_state->isRefilling;
 }
 
 int64_t AudioRendererHaiku::handedOverUntil() const

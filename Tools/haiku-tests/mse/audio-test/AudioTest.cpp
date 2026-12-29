@@ -983,15 +983,19 @@ void testRunningOut()
     constexpr int rate = Fixture::rate;
     {
         Fixture f;
-        f.feed(0, rate, false); // One second, and more to come.
         f.renderer->setRunning(true);
+        sleepFor(100);
+        const bool saysSoAtStart = f.renderer->hasRunDry();
+        f.feed(0, rate, false); // One second, and more to come.
         until([&] { return f.clock->time() > 900000; });
+        const bool saysSoWhilePlaying = f.renderer->hasRunDry();
         sleepFor(250);
         int64_t held = f.clock->time();
         sleepFor(100);
         check(f.clock->time() == held && held >= 1000000 && held < 1012000, "decoding falls behind: all is heard, then the clock is held, at " + std::to_string(held / 1000) + " ms");
+        check(!saysSoAtStart && !saysSoWhilePlaying && f.renderer->hasRunDry(), "it says that it has run dry, and did not before the first sound or while playing");
         f.feed(rate, 3 * rate);
-        check(until([&] { return f.clock->time() > held + 500000; }, 2000), "and goes on with more");
+        check(until([&] { return f.clock->time() > held + 500000; }, 2000) && !f.renderer->hasRunDry(), "and goes on with more");
         until([&] { return f.clock->time() > 3200000; });
         auto played = f.played();
         check(firstWrong(played, 0) < 0 && static_cast<int>(played.size()) >= 3 * rate - 1, "nothing lost: " + describe(played, 0));

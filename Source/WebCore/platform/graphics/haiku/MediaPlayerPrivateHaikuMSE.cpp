@@ -347,7 +347,23 @@ void MediaPlayerPrivateHaikuMSE::update()
     MediaTime time = currentTime();
     bool wasRunning = m_isRunning;
     bool canRun = m_isPlaying && !m_hasFailed && m_rate > 0 && !m_lastSeekTarget && !isWaitingForFrame() && !isWaitingForInput();
-    bool shouldRun = canRun && mediaSourcePrivate->hasFutureTime();
+    const bool hasFutureTime = canRun && mediaSourcePrivate->hasFutureTime();
+    bool shouldRun = false;
+    if (canRun) {
+        // How long it can play, in real time.
+        const MediaTime end = mediaSourcePrivate->nextStallTime(time);
+        const int64_t ahead = hasFutureTime ? std::clamp<int64_t>((end - time).toDouble() / m_rate * 1000000, 1, 3600000000) : 0;
+        // The output takes audio some time before it is heard. So with little data ahead that is what runs out first, and the
+        // renderer holds the clock. Not if it is only the decoder that fell behind.
+        constexpr int64_t littleAhead = 2 * AudioRendererHaiku::enoughToStart;
+        auto renderer = mediaSourcePrivate->audioRenderer();
+        const bool hasRunOut = !ahead ? time < mediaSourcePrivate->duration() : ahead < littleAhead && renderer && renderer->hasRunDry();
+        if (wasRunning && hasRunOut)
+            m_stall.begin();
+        shouldRun = m_stall.mayRun(MediaClockHaiku::systemTime(), ahead, mediaSourcePrivate->isEnded() || end >= mediaSourcePrivate->duration());
+    }
+    if (!m_isPlaying || m_lastSeekTarget || m_hasFailed || mediaSourcePrivate->isEnded())
+        m_stall.clear();
     setClockRunning(shouldRun);
     if (shouldRun) {
         m_holdTime = mediaSourcePrivate->nextStallTime(time);
@@ -367,6 +383,8 @@ void MediaPlayerPrivateHaikuMSE::update()
         }
     } else if (isWaitingForInput())
         m_timer.startOneShot(Seconds::fromMicroseconds(std::max<int64_t>(*m_inputDeadline - MediaClockHaiku::systemTime(), 0) + 1000));
+    else if (auto deadline = m_stall.deadline(); deadline && canRun)
+        m_timer.startOneShot(Seconds::fromMicroseconds(std::max<int64_t>(*deadline - MediaClockHaiku::systemTime(), 0) + 1000));
     else
         m_timer.stop();
 
@@ -659,6 +677,9 @@ MediaPlayer::ReadyState MediaPlayerPrivateHaikuMSE::readyState() const
     // After an error it does not rise any more: no "canplay", no "playing".
     if (m_hasFailed)
         return std::min(readyState, m_reportedReadyState);
+    // The MediaSource has "future data" with the first piece that comes, but playback does not go on with that yet.
+    if (m_stall.isStalled())
+        readyState = std::min(readyState, MediaPlayer::ReadyState::HaveCurrentData);
     // "loadeddata" says that there is a picture. This only delays it, and never takes back what was reported.
     if (!m_hasPicture && m_reportedReadyState < MediaPlayer::ReadyState::HaveCurrentData && (isWaitingForFrame() || isWaitingForInput()))
         readyState = std::min(readyState, MediaPlayer::ReadyState::HaveMetadata);
