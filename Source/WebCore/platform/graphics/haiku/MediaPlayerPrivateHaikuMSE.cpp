@@ -360,6 +360,11 @@ void MediaPlayerPrivateHaikuMSE::update()
         // If the audio renderer lets the clock wait, it says when that is over.
         double delay = clock.runningTime() ? std::clamp((next - time).toDouble() / m_rate, 0.0, 0.25) : 0.25;
         m_timer.startOneShot(Seconds::fromMilliseconds(std::ceil(delay * 1000)));
+        if (int64_t now = MediaClockHaiku::systemTime(); now >= m_nextStatistics) {
+            constexpr int64_t minute = 60000000;
+            if (std::exchange(m_nextStatistics, now + minute))
+                logStatistics();
+        }
     } else if (isWaitingForInput())
         m_timer.startOneShot(Seconds::fromMicroseconds(std::max<int64_t>(*m_inputDeadline - MediaClockHaiku::systemTime(), 0) + 1000));
     else
@@ -457,7 +462,7 @@ std::optional<VideoPlaybackQualityMetrics> MediaPlayerPrivateHaikuMSE::videoPlay
     return VideoPlaybackQualityMetrics { .totalVideoFrames = m_shownFrames + statistics.dropped, .droppedVideoFrames = statistics.dropped + m_presenter->missedFrames(), .corruptedVideoFrames = statistics.corrupted + m_showErrors };
 }
 
-/** @brief With WEBKIT_MEDIA_DEBUG=1, as for the progressive player: what audio and video did so far, to standard error. */
+/** @brief With WEBKIT_MEDIA_DEBUG=1, as for the progressive player: what audio and video did so far, to standard error. At the end, and once a minute. */
 void MediaPlayerPrivateHaikuMSE::logStatistics() const
 {
     static const bool isEnabled = [] {

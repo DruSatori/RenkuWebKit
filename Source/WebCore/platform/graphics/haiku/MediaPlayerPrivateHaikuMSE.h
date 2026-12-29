@@ -160,6 +160,7 @@ private:
     unsigned m_consecutiveShowErrors { 0 };
     uint32_t m_shownFrames { 0 };
     uint32_t m_showErrors { 0 };
+    int64_t m_nextStatistics { 0 }; /**< MediaClockHaiku::systemTime(): when to log them while playing. */
     MediaPlayer::ReadyState m_reportedReadyState { MediaPlayer::ReadyState::HaveNothing };
     std::optional<int64_t> m_inputDeadline; /**< MediaClockHaiku::systemTime(); see isWaitingForInput(). Set while there is data for the current time. */
 
