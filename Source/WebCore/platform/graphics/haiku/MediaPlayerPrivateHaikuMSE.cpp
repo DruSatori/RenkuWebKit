@@ -215,6 +215,7 @@ void MediaPlayerPrivateHaikuMSE::load(MediaStreamPrivate&)
 
 void MediaPlayerPrivateHaikuMSE::cancelLoad()
 {
+    logInterval("the end"_s);
     m_isPlaying = false;
     m_timer.stop();
     m_presenter->cancel();
@@ -240,12 +241,15 @@ void MediaPlayerPrivateHaikuMSE::play()
         for (Ref sourceBuffer : mediaSourcePrivate->sourceBuffers())
             downcast<SourceBufferPrivateHaiku>(sourceBuffer).retryAudioOutput();
     }
+    if (!m_isPlaying)
+        restartInterval(); // The pause is not part of it.
     m_isPlaying = true;
     update();
 }
 
 void MediaPlayerPrivateHaikuMSE::pause()
 {
+    logInterval("a pause"_s);
     m_isPlaying = false;
     update();
 }
@@ -381,6 +385,9 @@ void MediaPlayerPrivateHaikuMSE::update()
             if (std::exchange(m_nextStatistics, now + minute))
                 logStatistics();
         }
+        constexpr int64_t interval = 5000000;
+        if (MediaClockHaiku::systemTime() - m_logged.time >= interval)
+            logInterval("playing"_s);
     } else if (isWaitingForInput())
         m_timer.startOneShot(Seconds::fromMicroseconds(std::max<int64_t>(*m_inputDeadline - MediaClockHaiku::systemTime(), 0) + 1000));
     else if (auto deadline = m_stall.deadline(); deadline && canRun)
@@ -480,14 +487,54 @@ std::optional<VideoPlaybackQualityMetrics> MediaPlayerPrivateHaikuMSE::videoPlay
     return VideoPlaybackQualityMetrics { .totalVideoFrames = m_shownFrames + statistics.dropped, .droppedVideoFrames = statistics.dropped + m_presenter->missedFrames(), .corruptedVideoFrames = statistics.corrupted + m_showErrors };
 }
 
-/** @brief With WEBKIT_MEDIA_DEBUG=1, as for the progressive player: what audio and video did so far, to standard error. At the end, and once a minute. */
-void MediaPlayerPrivateHaikuMSE::logStatistics() const
+/** @brief With WEBKIT_MEDIA_DEBUG=1, as for the progressive player. */
+static bool shouldLogStatistics()
 {
     static const bool isEnabled = [] {
         const char* value = getenv("WEBKIT_MEDIA_DEBUG");
         return value && *value && StringView::fromLatin1(value) != "0"_s;
     }();
-    if (!isEnabled || !m_mediaSourcePrivate)
+    return isEnabled;
+}
+
+static double meanInMilliseconds(int64_t microseconds, uint32_t count)
+{
+    return count ? microseconds / 1000.0 / count : 0;
+}
+
+/** @brief Has the next logInterval() count from now on. */
+MediaPlayerPrivateHaikuMSE::Logged MediaPlayerPrivateHaikuMSE::restartInterval()
+{
+    auto decoder = m_mediaSourcePrivate ? m_mediaSourcePrivate->videoDecoder() : nullptr;
+    return std::exchange(m_logged, { MediaClockHaiku::systemTime(), m_presenter->statistics(), m_presenter->missedFrames(), decoder ? decoder->statistics().dropped : 0 });
+}
+
+/**
+ * @brief Logs how many of the frames that were due since the last time got to the page: every 5 s, and before a seek, a pause,
+ * another size and the end, so that each line is about one size and one stretch of the video.
+ */
+void MediaPlayerPrivateHaikuMSE::logInterval(ASCIILiteral reason)
+{
+    if (!shouldLogStatistics())
+        return;
+    const Logged last = restartInterval();
+    // A new decoder counts from 0.
+    const uint32_t skipped = m_logged.decoderDropped - (m_logged.decoderDropped >= last.decoderDropped ? last.decoderDropped : 0);
+    const uint32_t shown = m_logged.presenter.shown - last.presenter.shown;
+    const uint32_t unseen = std::min(m_logged.missed - last.missed, shown) + skipped;
+    const uint32_t due = shown + skipped;
+    if (!due || !last.time)
+        return;
+    const uint32_t paints = m_logged.presenter.paints - last.presenter.paints;
+    SAFE_FPRINTF(stderr, "[mse] interval of %.1f s until %s, %dx%d: %u frames due, %u not seen = %.0f %% (%u skipped, %u not painted in time); %u paints, %.2f ms each\n",
+        (m_logged.time - last.time) / 1000000.0, reason, static_cast<int>(m_naturalSize.width()), static_cast<int>(m_naturalSize.height()),
+        due, unseen, 100.0 * unseen / due, skipped, unseen - skipped, paints, meanInMilliseconds(m_logged.presenter.paintTime - last.presenter.paintTime, paints));
+}
+
+/** @brief What audio and video did so far, to standard error. At the end, and once a minute. */
+void MediaPlayerPrivateHaikuMSE::logStatistics() const
+{
+    if (!shouldLogStatistics() || !m_mediaSourcePrivate)
         return;
     if (auto renderer = m_mediaSourcePrivate->audioRenderer()) {
         auto statistics = renderer->statistics();
@@ -500,8 +547,11 @@ void MediaPlayerPrivateHaikuMSE::logStatistics() const
     if (!decoder)
         return;
     auto statistics = decoder->statistics();
-    SAFE_FPRINTF(stderr, "[mse] %dx%d: decode %.2f ms (%u frames), %s; %u dropped, %u corrupted\n", static_cast<int>(m_naturalSize.width()), static_cast<int>(m_naturalSize.height()),
-        statistics.decoded ? statistics.decodeTime / 1000.0 / statistics.decoded : 0, statistics.decoded, makeUTF8CString(m_presenter->statistics()), statistics.dropped, statistics.corrupted + m_showErrors);
+    const auto presenter = m_presenter->statistics();
+    SAFE_FPRINTF(stderr, "[mse] %dx%d: decode %.2f ms (%u frames), convert %.2f ms (%u frames, %u shown), draw %.2f ms (%u paints, %u missed), at most %zu bitmaps; %u dropped, %u corrupted\n",
+        static_cast<int>(m_naturalSize.width()), static_cast<int>(m_naturalSize.height()), meanInMilliseconds(statistics.decodeTime, statistics.decoded), statistics.decoded,
+        meanInMilliseconds(presenter.conversionTime, presenter.converted), presenter.converted, presenter.shown, meanInMilliseconds(presenter.paintTime, presenter.paints), presenter.paints,
+        m_presenter->missedFrames(), presenter.mostBitmaps, statistics.dropped, statistics.corrupted + m_showErrors);
 }
 
 void MediaPlayerPrivateHaikuMSE::bufferedChanged()
@@ -609,6 +659,7 @@ MediaTime MediaPlayerPrivateHaikuMSE::currentTime() const
 
 Ref<MediaTimePromise> MediaPlayerPrivateHaikuMSE::seekToTarget(const SeekTarget& target)
 {
+    logInterval("a seek"_s);
     // Wait until the target is buffered, then have the SourceBuffers flush the decoder and enqueue from there. update()
     // ends the seek.
     RefPtr mediaSourcePrivate = m_mediaSourcePrivate;
@@ -745,6 +796,7 @@ void MediaPlayerPrivateHaikuMSE::setNaturalSize(const FloatSize& size)
 {
     if (size == m_naturalSize)
         return;
+    logInterval("another size"_s);
     m_naturalSize = size;
     if (RefPtr player = m_player)
         player->sizeChanged();

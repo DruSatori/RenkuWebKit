@@ -15,7 +15,6 @@
 #include "VideoBitmapDrawingHaiku.h"
 #include <Bitmap.h>
 #include <wtf/MainThread.h>
-#include <wtf/text/MakeString.h>
 
 namespace WebCore {
 
@@ -142,14 +141,10 @@ void VideoPresenterBitmapHaiku::paint(GraphicsContext& context, const FloatRect&
     m_paints++;
 }
 
-String VideoPresenterBitmapHaiku::statistics() const
+VideoPresenterHaiku::Statistics VideoPresenterBitmapHaiku::statistics() const
 {
     auto conversion = m_converter->statistics();
-    auto mean = [](int64_t microseconds, uint32_t count) {
-        return count ? microseconds / 1000.0 / count : 0;
-    };
-    return makeString("convert "_s, mean(conversion.time, conversion.converted), " ms ("_s, conversion.converted, " frames, "_s, m_shown, " shown), draw "_s,
-        mean(m_paintTime, m_paints), " ms ("_s, m_paints, " paints, "_s, m_paintCounter.missed(), " missed), at most "_s, conversion.mostBitmaps, " bitmaps"_s);
+    return { conversion.converted, conversion.time, conversion.mostBitmaps, m_shown, m_paints, m_paintTime };
 }
 
 } // namespace WebCore

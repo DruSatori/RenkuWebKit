@@ -47,8 +47,16 @@ public:
     virtual void paint(GraphicsContext&, const FloatRect&, PaintTarget) = 0;
     /** @brief How many of the frames shown never got to the user's eyes although the video was in view: it could not keep up. */
     virtual uint32_t missedFrames() const = 0;
-    /** @brief One line about what it has cost so far. */
-    virtual String statistics() const = 0;
+    /** @brief What it has cost so far. Times in microseconds. */
+    struct Statistics {
+        uint32_t converted { 0 };
+        int64_t conversionTime { 0 };
+        size_t mostBitmaps { 0 };
+        uint32_t shown { 0 };
+        uint32_t paints { 0 };
+        int64_t paintTime { 0 };
+    };
+    virtual Statistics statistics() const = 0;
 };
 
 } // namespace WebCore

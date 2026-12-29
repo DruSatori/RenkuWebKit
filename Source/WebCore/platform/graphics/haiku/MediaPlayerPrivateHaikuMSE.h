@@ -137,6 +137,15 @@ private:
     bool isWaitingForFrame() const;
     bool isWaitingForInput() const;
     void logStatistics() const;
+    /** @brief What the counters were when logInterval() logged them last. */
+    struct Logged {
+        int64_t time { 0 };
+        VideoPresenterHaiku::Statistics presenter;
+        uint32_t missed { 0 };
+        uint32_t decoderDropped { 0 };
+    };
+    Logged restartInterval();
+    void logInterval(ASCIILiteral reason);
     void rejectSeek(PlatformMediaError);
     void updateVolume();
     void playbackRateChanged();
@@ -164,6 +173,7 @@ private:
     uint32_t m_shownFrames { 0 };
     uint32_t m_showErrors { 0 };
     int64_t m_nextStatistics { 0 }; /**< MediaClockHaiku::systemTime(): when to log them while playing. */
+    Logged m_logged;
     MediaPlayer::ReadyState m_reportedReadyState { MediaPlayer::ReadyState::HaveNothing };
     std::optional<int64_t> m_inputDeadline; /**< MediaClockHaiku::systemTime(); see isWaitingForInput(). Set while there is data for the current time. */
 
