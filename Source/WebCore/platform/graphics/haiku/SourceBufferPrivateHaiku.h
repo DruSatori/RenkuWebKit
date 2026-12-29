@@ -75,6 +75,7 @@ private:
     void processInitializationSegment(std::optional<InitializationSegment>&&) final;
     bool canSwitchToType(const MIMEType&) final;
     void flush(TrackID) final;
+    void flushReplacedSamples(TrackID, TrackBuffer&) final;
     bool isReadyForMoreSamples(TrackID) final;
     void notifyClientWhenReadyForMoreSamples(TrackID) final;
     void enqueueSample(Ref<MediaSample>&&, TrackID) final;

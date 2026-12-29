@@ -444,6 +444,282 @@ void testFlush()
     check(fixture.decoder->statistics().waitingFrames == 3, "7 of 10 frames not displayable: 3 come out");
 }
 
+/** @brief A track's buffer and what WebCore does with it: enqueues again from the sync frame before a time. */
+class Track {
+public:
+    explicit Track(Fixture& fixture)
+        : m_fixture(fixture)
+    {
+    }
+
+    /** @brief Appends samples of a clip, moved by an offset: they replace what is there from the first to the last. */
+    void append(const Clip& clip, size_t first, size_t last, int64_t offset = 0)
+    {
+        const int64_t start = clip.samples[first].presentationTime + offset;
+        int64_t end = start;
+        for (size_t i = first; i < last; i++)
+            end = std::max(end, clip.samples[i].presentationTime + clip.samples[i].duration + offset);
+        // With the rest of the group that is cut.
+        auto from = std::find_if(m_samples.begin(), m_samples.end(), [&](auto& sample) { return sample.time >= start; });
+        auto to = std::find_if(from, m_samples.end(), [&](auto& sample) { return sample.time >= end && sample.isSync(); });
+        auto at = m_samples.erase(from, to);
+        std::vector<Sample> added;
+        for (size_t i = first; i < last; i++)
+            added.push_back({ &clip, i, offset, clip.samples[i].presentationTime + offset });
+        m_samples.insert(at, added.begin(), added.end());
+    }
+
+    void remove(int64_t from, int64_t to)
+    {
+        std::erase_if(m_samples, [&](auto& sample) { return sample.time >= from && sample.time < to; });
+    }
+
+    bool has(int64_t time) const
+    {
+        return std::any_of(m_samples.begin(), m_samples.end(), [&](auto& sample) { return time >= sample.time && time < sample.time + 40000; });
+    }
+
+    void enqueueFrom(int64_t time)
+    {
+        m_next = m_samples.size();
+        m_displayFrom = time;
+        for (size_t i = 0; i < m_samples.size(); i++) {
+            if (time < m_samples[i].time || time >= m_samples[i].time + 40000)
+                continue;
+            m_displayFrom = m_samples[i].time;
+            m_next = i;
+            while (m_next && !m_samples[m_next].isSync())
+                m_next--;
+            break;
+        }
+        feed();
+    }
+
+    void feed()
+    {
+        while (m_next < m_samples.size() && m_fixture.decoder->accepts()) {
+            auto& sample = m_samples[m_next++];
+            auto item = packet(*sample.clip, sample.index, sample.offset);
+            item.isDisplayable = sample.time >= m_displayFrom;
+            m_fixture.decoder->enqueue(std::move(item));
+        }
+    }
+
+    /** @brief The flush after an append. */
+    void flushReplaced()
+    {
+        m_fixture.decoder->flushReplaced([this](int64_t time) { return has(time); });
+    }
+
+private:
+    struct Sample {
+        const Clip* clip;
+        size_t index;
+        int64_t offset;
+        int64_t time;
+        bool isSync() const { return clip->samples[index].isSync; }
+    };
+    Fixture& m_fixture;
+    std::vector<Sample> m_samples; // Without reordering the fixtures' order is that of the times.
+    size_t m_next { 0 };
+    int64_t m_displayFrom { 0 };
+};
+
+struct Shown {
+    std::vector<int64_t> times;
+    std::vector<int> widths;
+    size_t mostWaiting { 0 };
+
+    void add(const std::shared_ptr<const Frame>& frame)
+    {
+        if (!frame)
+            return;
+        times.push_back(frame->presentationTime);
+        widths.push_back(frame->displayWidth);
+    }
+    /** @brief Empty if each time is later than the one before, by one frame, and the width changes once at most. */
+    std::string wrong() const
+    {
+        std::string result;
+        int changes = 0;
+        for (size_t i = 1; i < times.size(); i++) {
+            if (times[i] - times[i - 1] != 40000)
+                result += " " + std::to_string(times[i - 1] / 1000) + "->" + std::to_string(times[i] / 1000);
+            changes += widths[i] != widths[i - 1];
+        }
+        return changes > 1 ? result + " " + std::to_string(changes) + " changes of size" : result;
+    }
+};
+
+/** @brief Plays in steps of 4 ms of media, with some real time for the decoder in each. */
+void playOn(Fixture& fixture, Track* track, int64_t to, Shown& shown, int microsecondsPerStep = 2500)
+{
+    while (*fixture.sourceTime < to) {
+        *fixture.sourceTime += 4000;
+        if (track)
+            track->feed();
+        std::this_thread::sleep_for(std::chrono::microseconds(microsecondsPerStep));
+        shown.mostWaiting = std::max(shown.mostWaiting, fixture.decoder->statistics().waitingFrames);
+        shown.add(fixture.decoder->takeFrame(fixture.clock->time(), false));
+    }
+}
+
+void waitForFrames(Fixture& fixture, size_t count)
+{
+    for (int i = 0; i < 5000 && fixture.decoder->statistics().waitingFrames < count; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+void testReplaced()
+{
+    const Clip small = load("colours-601.mp4"), large = load("colours-709.mp4"); // 75 frames of 40 ms, groups of 10, from 80 ms on
+    /** Playing the small one at 620 ms, in the middle of a group, with 8 frames waiting. */
+    auto begin = [&](Fixture& fixture, Track& track, Shown& shown) {
+        track.append(small, 0, 75);
+        *fixture.sourceTime = 80000;
+        fixture.clock->setTime(80000);
+        fixture.clock->setRunning(true);
+        track.enqueueFrom(80000);
+        waitForFrames(fixture, 4);
+        playOn(fixture, &track, 620000, shown);
+        waitForFrames(fixture, 8);
+    };
+    constexpr int64_t playing = 620000;
+    // The frame at 600 ms is on the screen, those from 640 to 920 ms wait.
+    {
+        Fixture fixture;
+        Track track(fixture);
+        Shown shown;
+        begin(fixture, track, shown);
+        track.append(large, 20, 75); // From 880 ms on, where a group begins.
+        track.flushReplaced();
+        auto statistics = fixture.decoder->statistics();
+        check(statistics.kept == 8 && statistics.waitingFrames == 8 && !statistics.queuedPackets, "8 decoded frames are kept");
+        track.enqueueFrom(playing);
+        playOn(fixture, &track, 1800000, shown);
+        auto change = std::find(shown.widths.begin(), shown.widths.end(), 640) - shown.widths.begin();
+        statistics = fixture.decoder->statistics();
+        check(shown.wrong().empty() && shown.times[change] == 880000 && !statistics.dropped, "a better quality from 880 ms on: every frame once, the new size from " + std::to_string(shown.times[change] / 1000) + " ms on, " + std::to_string(statistics.dropped) + " dropped" + shown.wrong());
+        check(shown.mostWaiting <= 8, "never more than " + std::to_string(shown.mostWaiting) + " frames waited");
+    }
+    {
+        // Nothing new comes for a while: the kept ones go on, the rest is missing, and only that counts.
+        Fixture fixture;
+        Track track(fixture);
+        Shown shown;
+        begin(fixture, track, shown);
+        track.append(large, 20, 75);
+        track.flushReplaced();
+        playOn(fixture, nullptr, 1100000, shown);
+        check(shown.wrong().empty() && shown.times.back() == 920000, "a slow decoder: the kept ones are shown until " + std::to_string(shown.times.back() / 1000) + " ms");
+        track.enqueueFrom(playing);
+        for (int i = 0; i < 3000 && !fixture.decoder->nextFrame(); i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        playOn(fixture, &track, 1800000, shown);
+        const auto dropped = fixture.decoder->statistics().dropped;
+        const auto missing = (shown.times.back() - 80000) / 40000 + 1 - static_cast<int64_t>(shown.times.size());
+        int wrong = 0;
+        for (size_t i = 1; i < shown.times.size(); i++)
+            wrong += shown.times[i] <= shown.times[i - 1];
+        check(!wrong && missing > 0 && dropped == missing, "  then the new ones: " + std::to_string(missing) + " frames were not shown, " + std::to_string(dropped) + " count as dropped");
+    }
+    {
+        // An append in the middle of a group that is shorter than its rest: that is gone without a replacement.
+        Fixture fixture;
+        Track track(fixture);
+        Shown shown;
+        begin(fixture, track, shown);
+        track.append(large, 0, 4, 600000); // 680 to 840 ms; what follows of the old group in decoding order goes.
+        std::vector<int64_t> gone;
+        size_t left = 0;
+        for (int64_t time = 640000; time <= 920000; time += 40000) {
+            if (track.has(time + 20000))
+                left++;
+            else
+                gone.push_back(time);
+        }
+        track.flushReplaced();
+        check(!gone.empty() && left && fixture.decoder->statistics().waitingFrames == left, "frames whose data is gone without new ones are not kept: " + std::to_string(gone.size()) + " of 8, the first at " + std::to_string(gone.empty() ? 0 : gone[0] / 1000) + " ms");
+        playOn(fixture, nullptr, 900000, shown);
+        check(std::none_of(gone.begin(), gone.end(), [&](int64_t time) { return std::find(shown.times.begin(), shown.times.end(), time) != shown.times.end(); }), "  and not shown");
+    }
+    {
+        Fixture fixture;
+        Track track(fixture);
+        Shown shown;
+        begin(fixture, track, shown);
+        track.remove(600000, 2000000);
+        track.flushReplaced();
+        check(!fixture.decoder->statistics().waitingFrames && !fixture.decoder->nextFrame(), "all of it gone: none is kept");
+        track.append(small, 0, 75);
+        track.enqueueFrom(playing);
+        waitForFrames(fixture, 8);
+        fixture.decoder->flush();
+        check(!fixture.decoder->statistics().waitingFrames && !fixture.decoder->statistics().kept, "flush() (seek, removal, another track): none is kept");
+        // Back to an earlier time: nothing from before the flush stands in the way.
+        fixture.clock->setTime(200000);
+        track.enqueueFrom(200000);
+        waitForFrames(fixture, 8);
+        auto frame = fixture.decoder->takeFrame(210000, true);
+        check(frame && frame->presentationTime == 200000, "  and an earlier time can be shown afterwards");
+    }
+    {
+        // While paused the decoder must not wait for the kept ones to be taken, as nobody takes them.
+        Fixture fixture;
+        Track track(fixture);
+        Shown shown;
+        begin(fixture, track, shown);
+        fixture.clock->setRunning(false);
+        track.append(large, 10, 75); // From 480 ms on: also what is on the screen.
+        track.flushReplaced();
+        track.enqueueFrom(playing);
+        for (int i = 0; i < 3000 && fixture.decoder->nextFrame()->displayWidth == 320; i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        waitForFrames(fixture, 8);
+        auto next = fixture.decoder->nextFrame();
+        check(next && next->displayWidth == 640 && next->presentationTime == 600000 && fixture.decoder->statistics().waitingFrames == 8, "paused: the new ones take the place of the kept ones, from the present picture on");
+        fixture.clock->setRunning(true);
+        playOn(fixture, &track, *fixture.sourceTime + 600000, shown);
+        check(shown.widths.back() == 640 && !fixture.decoder->statistics().dropped, "  and playback goes on: nothing dropped");
+    }
+    {
+        // Again and again, at all moments, up and down.
+        int wrong = 0, early = 0;
+        std::string what;
+        uint32_t kept = 0, dropped = 0;
+        std::mt19937 random(3);
+        for (int round = 0; round < 12; round++) {
+            Fixture fixture;
+            Track track(fixture);
+            Shown shown;
+            begin(fixture, track, shown);
+            const Clip* clips[] = { &large, &small };
+            for (int i = 0; i < 4; i++) {
+                const int64_t now = fixture.clock->time();
+                // The next group that begins at least one frame later.
+                const size_t first = ((now + 40000 - 80000) / 400000 + 1) * 10;
+                track.append(*clips[(i + round) % 2], first, 75);
+                track.flushReplaced();
+                if (random() % 2)
+                    playOn(fixture, nullptr, *fixture.sourceTime + random() % 60000, shown);
+                track.enqueueFrom(fixture.clock->time());
+                playOn(fixture, &track, *fixture.sourceTime + 200000 + random() % 300000, shown);
+            }
+            auto statistics = fixture.decoder->statistics();
+            kept += statistics.kept;
+            dropped += statistics.dropped;
+            for (size_t i = 1; i < shown.times.size(); i++)
+                wrong += shown.times[i] <= shown.times[i - 1];
+            const auto missing = (shown.times.back() - shown.times.front()) / 40000 + 1 - static_cast<int64_t>(shown.times.size());
+            early += missing != statistics.dropped;
+            if (missing != statistics.dropped)
+                what += " " + std::to_string(missing) + "/" + std::to_string(statistics.dropped);
+            wrong += shown.mostWaiting > 8;
+        }
+        check(!wrong && !early && kept > 100, "48 switches at random moments: " + std::to_string(kept) + " frames kept, " + std::to_string(dropped) + " missed and counted, none twice or backwards" + what);
+    }
+}
+
 void testReconfiguration()
 {
     Clip small = load("colours-601.mp4"), large = load("colours-709.mp4"), other = load("colours-vp9.webm");
@@ -837,7 +1113,7 @@ int main(int argc, char** argv)
         return 2;
     fixtures = argv[1];
     av_log_set_level(AV_LOG_QUIET);
-    const std::pair<const char*, void (*)()> tests[] = { { "clock", testClock }, { "stall", testStall }, { "paint-counter", testPaintCounter }, { "colours", testColours }, { "flush", testFlush }, { "reconfiguration", testReconfiguration },
+    const std::pair<const char*, void (*)()> tests[] = { { "clock", testClock }, { "stall", testStall }, { "paint-counter", testPaintCounter }, { "colours", testColours }, { "flush", testFlush }, { "replaced", testReplaced }, { "reconfiguration", testReconfiguration },
         { "late", testLate }, { "events", testEvents }, { "limits", testLimits }, { "teardown", testTeardown }, { "converter", testConverter }, { "bad-data", testBadData } };
     int failed = 0;
     for (auto& [name, test] : tests) {

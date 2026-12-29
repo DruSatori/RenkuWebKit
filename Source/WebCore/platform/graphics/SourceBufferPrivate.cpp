@@ -578,7 +578,7 @@ void SourceBufferPrivate::removeCodedFramesInternal(const MediaTime& start, cons
     }
     ASSERT(contentSize() == totalTrackBufferSizeInBytes());
 
-    flushTracksThatNeedReenqueueing();
+    flushTracksThatNeedReenqueueing(ReenqueueingReason::SamplesRemoved);
     reenqueueMediaIfNeeded(currentTime);
 
     // 4. If buffer full flag equals true and this object is ready to accept more bytes, then set the buffer full flag to false.
@@ -1047,7 +1047,7 @@ Ref<MediaPromise> SourceBufferPrivate::append(Ref<SharedBuffer>&& buffer)
         // in didReceiveSample) before the main thread reacts to bufferedChanged. The flush
         // IPC must reach the renderer queue ahead of any subsequent play()/setRate() IPC
         // dispatched in response to the readyState change.
-        protectedThis->flushTracksThatNeedReenqueueing();
+        protectedThis->flushTracksThatNeedReenqueueing(ReenqueueingReason::SamplesReplaced);
 
         protectedThis->computeEvictionData();
 
@@ -1892,12 +1892,16 @@ PlatformTimeRanges SourceBufferPrivate::audioBufferedRanges() const
 // append (or removal) operation so the flush IPC reaches the renderer
 // queue before any play()/setRate() that the main thread may dispatch
 // in response to the resulting bufferedChanged/readyState notifications.
-void SourceBufferPrivate::flushTracksThatNeedReenqueueing()
+void SourceBufferPrivate::flushTracksThatNeedReenqueueing(ReenqueueingReason reason)
 {
     assertIsCurrent(m_dispatcher.get());
     for (auto& trackBufferPair : m_trackBufferMap) {
         TrackBuffer& trackBuffer = trackBufferPair.second;
-        if (trackBuffer.needsReenqueueing())
+        if (!trackBuffer.needsReenqueueing())
+            continue;
+        if (reason == ReenqueueingReason::SamplesReplaced)
+            flushReplacedSamples(trackBufferPair.first, trackBuffer);
+        else
             flush(trackBufferPair.first);
     }
 }

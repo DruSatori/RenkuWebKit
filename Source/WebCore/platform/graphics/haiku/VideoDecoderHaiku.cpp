@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
+#include <limits>
 #include <map>
 #include <thread>
 #include <utility>
@@ -78,7 +79,12 @@ struct VideoDecoderHaiku::State {
     std::condition_variable changed;
     std::deque<Packet> packets; // One without data stands for finish().
     int64_t queuedDuration { 0 };
-    std::deque<std::shared_ptr<const VideoFrameHaiku>> frames; // In presentation order.
+    struct WaitingFrame {
+        std::shared_ptr<const VideoFrameHaiku> frame;
+        bool isKept { false }; // By flushReplaced(). All of these come before the new ones.
+    };
+    std::deque<WaitingFrame> frames; // In presentation order.
+    int64_t lastTaken { std::numeric_limits<int64_t>::min() }; // Presentation time, since the last flush().
     uint64_t generation { 0 }; // Counts the flushes.
     bool isEnding { false };
     bool isDecoding { false }; // The thread works on a packet.
@@ -91,6 +97,23 @@ struct VideoDecoderHaiku::State {
 
     bool isHalfEmpty() const { return packets.size() < maximumQueuedPackets / 2 && queuedDuration < maximumQueuedDuration / 2; }
     bool isIdle() const { return packets.empty() && frames.empty() && !isDecoding; }
+    bool hasKeptFrames() const { return !frames.empty() && frames.front().isKept; }
+
+    /** @brief Whether the picture for that time was shown already, or a kept one will be, so that a new one is not needed. */
+    bool isCovered(int64_t presentationTime) const
+    {
+        if (presentationTime < lastTaken || (presentationTime == lastTaken && clock->runningTime()))
+            return true;
+        return std::any_of(frames.begin(), frames.end(), [&](auto& waiting) {
+            return waiting.isKept && waiting.frame->presentationTime == presentationTime;
+        });
+    }
+    /** @brief A frame that should have been shown will not be. */
+    void countDropped(int64_t presentationTime)
+    {
+        if (!isCovered(presentationTime))
+            statistics.dropped++;
+    }
 };
 
 /** @brief The decoder thread's own state. */
@@ -167,8 +190,10 @@ private:
             return false;
         for (auto packet = packets.begin(); packet != sync; ++packet) {
             m_state->queuedDuration -= packet->duration;
-            m_state->statistics.total += packet->isDisplayable;
-            m_state->statistics.dropped += packet->isDisplayable;
+            if (!packet->isDisplayable)
+                continue;
+            m_state->statistics.total++;
+            m_state->countDropped(packet->presentationTime);
         }
         packets.erase(packets.begin(), sync);
         m_needsFlush = true;
@@ -289,7 +314,7 @@ private:
     {
         for (auto& [serial, pending] : m_pending) {
             if (pending.isDisplayable)
-                countDropped();
+                countDropped(pending.presentationTime);
         }
         m_pending.clear();
     }
@@ -301,7 +326,7 @@ private:
         constexpr size_t mostHeldBack = 64;
         while (m_pending.size() > mostHeldBack) {
             if (m_pending.begin()->second.isDisplayable)
-                countDropped();
+                countDropped(m_pending.begin()->second.presentationTime);
             m_pending.erase(m_pending.begin());
         }
     }
@@ -366,9 +391,15 @@ private:
     {
         auto time = now();
         int64_t systemTime = MediaClockHaiku::systemTime();
-        if (time && info.presentationTime + info.duration <= *time && systemTime - m_lastPicture < longestWithoutPicture) {
-            countDropped();
-            return true;
+        {
+            std::lock_guard locker { m_state->lock };
+            // For a time that was shown, from a frame that flushReplaced() kept: it would go back.
+            if (info.presentationTime < m_state->lastTaken || (info.presentationTime == m_state->lastTaken && time))
+                return true;
+            if (time && info.presentationTime + info.duration <= *time && (systemTime - m_lastPicture < longestWithoutPicture || m_state->hasKeptFrames())) {
+                m_state->countDropped(info.presentationTime);
+                return true;
+            }
         }
         if (data->width <= 0 || data->height <= 0 || data->width > maximumDimension || data->height > maximumDimension || int64_t(data->width) * data->height > maximumPixels) {
             countError("frame of " + std::to_string(data->width) + "x" + std::to_string(data->height));
@@ -394,9 +425,15 @@ private:
         frame->data = WTF::move(data);
 
         bool announce;
+        std::vector<std::shared_ptr<const VideoFrameHaiku>> replaced; // Freed without the lock.
         {
             std::unique_lock locker { m_state->lock };
             const size_t limit = std::clamp<size_t>(maximumWaitingBytes / bytes, 1, maximumWaitingFrames);
+            // From here on the new ones are shown.
+            while (!m_state->frames.empty() && m_state->frames.back().isKept && m_state->frames.back().frame->presentationTime >= frame->presentationTime) {
+                replaced.push_back(WTF::move(m_state->frames.back().frame));
+                m_state->frames.pop_back();
+            }
             m_state->changed.wait(locker, [&] {
                 return m_state->isEnding || m_generation != m_state->generation || m_state->frames.size() < limit;
             });
@@ -405,9 +442,9 @@ private:
             m_state->statistics.queued++;
             // Decoders give frames in presentation order; a timestampOffset can still put one before the last.
             auto position = std::upper_bound(m_state->frames.begin(), m_state->frames.end(), frame->presentationTime, [](int64_t time, auto& other) {
-                return time < other->presentationTime;
+                return time < other.frame->presentationTime;
             });
-            m_state->frames.insert(position, WTF::move(frame));
+            m_state->frames.insert(position, { WTF::move(frame) });
             announce = std::exchange(m_state->announceNextFrame, false);
         }
         m_lastPicture = systemTime;
@@ -423,10 +460,10 @@ private:
         m_state->statistics.decodeTime += time;
     }
 
-    void countDropped()
+    void countDropped(int64_t presentationTime)
     {
         std::lock_guard locker { m_state->lock };
-        m_state->statistics.dropped++;
+        m_state->countDropped(presentationTime);
     }
 
     bool isCurrent() const
@@ -468,7 +505,7 @@ VideoDecoderHaiku::VideoDecoderHaiku(std::shared_ptr<const MediaClockHaiku> cloc
 VideoDecoderHaiku::~VideoDecoderHaiku()
 {
     std::deque<Packet> packets;
-    std::deque<std::shared_ptr<const VideoFrameHaiku>> frames;
+    std::deque<State::WaitingFrame> frames;
     {
         std::lock_guard locker { m_state->lock };
         m_state->isEnding = true;
@@ -546,16 +583,45 @@ void VideoDecoderHaiku::finish()
 void VideoDecoderHaiku::flush()
 {
     std::deque<Packet> packets; // Freed without the lock.
-    std::deque<std::shared_ptr<const VideoFrameHaiku>> frames;
+    std::deque<State::WaitingFrame> frames;
     {
         std::lock_guard locker { m_state->lock };
         packets.swap(m_state->packets);
         frames.swap(m_state->frames);
+        m_state->lastTaken = std::numeric_limits<int64_t>::min();
         m_state->queuedDuration = 0;
         m_state->generation++;
         m_state->hasInput = false;
         m_state->inputRequested = false;
         m_state->announceNextFrame = true;
+    }
+    m_state->changed.notify_all();
+}
+
+void VideoDecoderHaiku::flushReplaced(const std::function<bool(int64_t)>& isStillThere)
+{
+    std::deque<Packet> packets; // Freed without the lock.
+    std::deque<State::WaitingFrame> frames;
+    {
+        std::lock_guard locker { m_state->lock };
+        packets.swap(m_state->packets);
+        frames.swap(m_state->frames);
+        m_state->queuedDuration = 0;
+        m_state->generation++; // From here on nothing is added but by what comes now.
+        m_state->hasInput = false;
+        m_state->inputRequested = false;
+        m_state->announceNextFrame = true;
+    }
+    std::deque<State::WaitingFrame> kept;
+    for (auto& waiting : frames) {
+        if (isStillThere(waiting.frame->presentationTime + waiting.frame->duration / 2))
+            kept.push_back({ waiting.frame, true });
+    }
+    if (!kept.empty()) {
+        std::lock_guard locker { m_state->lock };
+        m_state->statistics.kept += kept.size();
+        m_state->announceNextFrame = false;
+        m_state->frames = WTF::move(kept);
     }
     m_state->changed.notify_all();
 }
@@ -567,13 +633,14 @@ std::shared_ptr<const VideoFrameHaiku> VideoDecoderHaiku::takeFrame(int64_t time
     {
         std::lock_guard locker { m_state->lock };
         auto& frames = m_state->frames;
-        while (!frames.empty() && (frames.front()->presentationTime <= time || (orNext && !result))) {
+        while (!frames.empty() && (frames.front().frame->presentationTime <= time || (orNext && !result))) {
             if (result) {
                 m_state->statistics.dropped++;
                 passed.push_back(WTF::move(result));
             }
-            result = WTF::move(frames.front());
+            result = WTF::move(frames.front().frame);
             frames.pop_front();
+            m_state->lastTaken = result->presentationTime;
         }
         if (frames.empty())
             m_state->announceNextFrame = true;
@@ -586,7 +653,7 @@ std::shared_ptr<const VideoFrameHaiku> VideoDecoderHaiku::takeFrame(int64_t time
 std::shared_ptr<const VideoFrameHaiku> VideoDecoderHaiku::nextFrame() const
 {
     std::lock_guard locker { m_state->lock };
-    return m_state->frames.empty() ? nullptr : m_state->frames.front();
+    return m_state->frames.empty() ? nullptr : m_state->frames.front().frame;
 }
 
 VideoDecoderHaiku::Statistics VideoDecoderHaiku::statistics() const

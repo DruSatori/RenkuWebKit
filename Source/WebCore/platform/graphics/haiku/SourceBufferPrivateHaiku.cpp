@@ -18,6 +18,7 @@
 #include "MediaSampleHaiku.h"
 #include "MediaSourcePrivateHaiku.h"
 #include "SharedBuffer.h"
+#include "TrackBuffer.h"
 #include "VideoTrackPrivate.h"
 #include <wtf/NativePromise.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -508,6 +509,25 @@ void SourceBufferPrivateHaiku::flush(TrackID trackID)
         flushVideo();
     else if (isDecodedAudio(trackID))
         flushAudio();
+}
+
+/**
+ * @brief Appended frames took the place of enqueued ones, mostly those of a better or worse quality a little ahead.
+ *
+ * The only flush that lets the player go on with frames that are decoded already. What the presenter is about to show stays
+ * too. A frame whose data the append only removed (the rest of a group that it cut) has no sample any more.
+ */
+void SourceBufferPrivateHaiku::flushReplacedSamples(TrackID trackID, TrackBuffer& trackBuffer)
+{
+    assertIsCurrent(m_dispatcher.get());
+    if (!isDecodedVideo(trackID) || !shouldDecodeVideo()) {
+        flush(trackID);
+        return;
+    }
+    auto& samples = trackBuffer.samples().presentationOrder();
+    m_videoDecoder->flushReplaced([&](int64_t time) {
+        return samples.findSampleContainingPresentationTime(MediaTime(time, 1000000)) != samples.end();
+    });
 }
 
 /** @brief Forgets every frame that was enqueued, up to those on their way to the screen. */

@@ -46,6 +46,12 @@ namespace WebCore {
  * depends on are not decoded; more than 1 s behind, decoding goes on at the next sync frame in the queue. One frame every
  * 250 ms is queued all the same, so that there is something to see. What is skipped counts as dropped.
  *
+ * Replaced data: after flush() decoding has to begin again at the sync frame before the present, which can take longer than a
+ * frame lasts. So flushReplaced() keeps the decoded frames that wait, if their data is still there. They are shown until the
+ * first new frame comes that is not older than the last one taken; that one and those after it take the place of the kept
+ * ones from its time on. So the time and the size of what is shown never go back and forth. New frames for times that were
+ * shown already are dropped without counting: nobody missed them. Kept frames count for the limits like all others.
+ *
  * Bad data: a packet the decoder rejects or a frame of an impossible size is skipped and counted. After
  * maximumConsecutiveErrors of them without a good frame in between, if the decoder takes maximumPacketsWithoutFrame packets
  * without giving a frame, or if it cannot be opened, it fails: it reports Event::Failed once and does nothing any more.
@@ -97,6 +103,7 @@ public:
         int64_t decodeTime { 0 }; /**< Microseconds in all, for the frames below. */
         uint32_t decoded { 0 };
         uint32_t queued { 0 }; /**< Of the decoded ones: not dropped at once. */
+        uint32_t kept { 0 }; /**< By flushReplaced(). */
     };
 
     VideoDecoderHaiku(std::shared_ptr<const MediaClockHaiku>, EventHandler&&);
@@ -112,6 +119,11 @@ public:
     void finish();
     /** @brief Forgets all queued packets and waiting frames; nothing decoded from them appears any more. */
     void flush();
+    /**
+     * @brief As flush(), but for the same track, whose data was replaced around or after the present: keeps the waiting frames
+     * for whose time (microseconds, in their middle) @a isStillThere, until new ones come. It is called without a lock.
+     */
+    void flushReplaced(const std::function<bool(int64_t)>& isStillThere);
 
     /**
      * @brief Takes the frame to show at @a time: the last one that has begun. Those before it count as dropped.
