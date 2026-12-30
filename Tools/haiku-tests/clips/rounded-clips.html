@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Rounded and other clips that app_server makes a mask for, in all combinations that GraphicsContextHaiku has to get right when it hands them over
+  only for something that is drawn. Compare screenshots of each ?step between two builds. 0: as built, 1: content has come and gone, 2: scrolled,
+  3: zoomed to 1.25, 4: the page turned and scaled as a whole. Something moves over all of it first, so that parts are painted again; then it
+  stands still and the title says "done".
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 8px; font: 12px/15px sans-serif; background: #fff; width: 1230px; height: 2000px }
+#all { display: flex; flex-wrap: wrap; gap: 8px; transform-origin: 0 0 }
+.cell { width: 130px; height: 92px; background: #eef; position: relative; font-size: 9px; line-height: 10px; color: #446 }
+.r { position: absolute; left: 10px; top: 24px; width: 108px; height: 60px; border-radius: 18px; overflow: hidden }
+.l { position: absolute; left: 0; top: 0; width: 60px; height: 40px; z-index: 1 }
+.f { background: linear-gradient(90deg, #06c, #c60) }
+.s { background: #2a7 }
+.all { width: 100%; height: 100% }
+#mover { position: absolute; left: 0; top: 0; width: 24px; height: 760px; background: #0a0a07; z-index: 9 }
+</style>
+<div id="all"></div><div id="mover"></div>
+<script>
+const query = new URLSearchParams(location.search), step = +(query.get("step") ?? 0), all = document.getElementById("all");
+const picture = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="108" height="60"><rect width="108" height="60" fill="#fc3"/><circle cx="54" cy="30" r="26" fill="#07a"/></svg>');
+const cells = {
+    "empty": '<div class="r"><div class="l"></div><div class="l"></div></div>',
+    "one filled": '<div class="r"><div class="l f all"></div></div>',
+    "empty, filled, empty, filled": '<div class="r"><div class="l"></div><div class="l f all"></div><div class="l"></div><div class="l s" style="left:50px;top:30px"></div></div>',
+    "background and layers": '<div class="r f"><div class="l"></div><div class="l">text over it</div></div>',
+    "nested": '<div class="r f"><div class="l all" style="border-radius:28px;overflow:hidden;left:14px;top:10px"><div class="l s all"></div></div></div>',
+    "nested, inner first drawn": '<div class="r"><div class="l all" style="border-radius:28px;overflow:hidden;left:14px;top:10px"><div class="l s all"></div></div><div class="l f" style="left:70px"></div></div>',
+    "nested three times": '<div class="r"><div class="r" style="left:6px;top:6px"><div class="r" style="left:6px;top:6px"><div class="l f all"></div></div><div class="l s" style="left:70px"></div></div><div class="l f" style="top:50px"></div></div>',
+    "turned inside": '<div class="r"><div class="l f all" style="transform:rotate(20deg)"></div></div>',
+    "turned outside": '<div class="r" style="transform:rotate(-12deg)"><div class="l f all"></div><div class="l">text</div></div>',
+    "turned, square clip": '<div class="r" style="transform:rotate(9deg);border-radius:0"><div class="l"></div><div class="l f all"></div></div>',
+    "scaled between": '<div class="r"><div style="transform:scale(.6,1.3);width:108px;height:60px"><div class="r" style="left:0;top:0"><div class="l f all"></div></div></div></div>',
+    "mirrored": '<div class="r" style="transform:scaleX(-1);border-top-left-radius:40px"><div class="l f all">text</div></div>',
+    "fractions": '<div class="r" style="left:10.4px;top:24.3px;width:107.5px"><div class="l f all"></div></div>',
+    "opacity outside": '<div class="r" style="opacity:.5"><div class="l f all"></div><div class="l"></div></div>',
+    "opacity inside": '<div class="r"><div class="l f all" style="opacity:.5"></div><div class="l" style="opacity:.5"></div><div class="l s" style="top:40px"></div></div>',
+    "blend mode inside": '<div class="r f"><div class="l s all" style="mix-blend-mode:multiply"></div><div class="l" style="mix-blend-mode:multiply"></div></div>',
+    "blend mode native": '<div class="r f"><div class="l s all" style="mix-blend-mode:difference"></div></div>',
+    "filter inside": '<div class="r"><div class="l f" style="filter:blur(3px);left:30px"></div></div>',
+    "shadows": '<div class="r" style="overflow:visible;box-shadow:0 0 6px #000,inset 0 0 8px #c00"><div class="l"></div></div>',
+    "border": '<div class="r f" style="border:6px double #c00;box-sizing:border-box"><div class="l"></div><div class="l s" style="top:20px"></div></div>',
+    "dotted round border": '<div class="r" style="border:5px dashed #06c;box-sizing:border-box"></div>',
+    "clip-path circle": '<div class="r f" style="border-radius:0;clip-path:circle(28px at 40% 50%)"><div class="l"></div></div>',
+    "clip-path evenodd": '<div class="r f" style="border-radius:0;clip-path:polygon(evenodd,50% 0,80% 100%,0 35%,100% 35%,20% 100%)"></div>',
+    "clip-path nonzero": '<div class="r f" style="border-radius:0;clip-path:polygon(nonzero,50% 0,80% 100%,0 35%,100% 35%,20% 100%)"></div>',
+    "clip-path, empty": '<div class="r" style="border-radius:0;clip-path:circle(28px)"><div class="l"></div></div>',
+    "mask image": '<div class="r f" style="-webkit-mask-image:linear-gradient(90deg,#000,transparent)"><div class="l"></div></div>',
+    "background-clip text": '<div class="r f" style="-webkit-background-clip:text;color:transparent;font:bold 30px/60px sans-serif">Text</div>',
+    "clipped out": '<div class="r"><div class="r" style="left:120px"><div class="l f all"></div></div><div class="l s"></div></div>',
+    "empty square clip in it": '<div class="r"><div style="overflow:hidden;width:0;height:0"><div class="r"><div class="l f"></div></div></div><div class="l s"></div></div>',
+    "picture": `<div class="r"><img src='${picture}'></div>`,
+    "pattern": `<div class="r" style="background:url('${picture}') 5px 5px / 27px 15px"><div class="l"></div></div>`,
+    "form controls": '<div class="r s"><button style="position:relative;z-index:1">Button</button><input type="checkbox" checked style="position:relative;z-index:1"><progress value=".4" style="width:90px"></progress></div>',
+    "scrollbars": '<div class="r" style="overflow:scroll"><div class="f" style="width:200px;height:200px">text</div></div>',
+    "scrolled": '<div class="r" id="inner" style="overflow:hidden"><div class="f" style="width:100px;height:300px">text<br>text<br>text<br>text<br>text<br>text</div></div>',
+    "underline and list": '<div class="r"><ul style="margin:4px 0 0;position:relative"><li><u>underlined</u></li><li style="outline:2px solid #c00">outlined</li></ul></div>',
+    "svg": '<div class="r"><svg width="108" height="60"><defs><clipPath id="c"><circle cx="40" cy="30" r="25"/></clipPath></defs><g clip-path="url(#c)"><rect width="108" height="60" fill="#c60"/></g><g clip-path="url(#c)"></g><rect x="70" y="10" width="30" height="40" rx="9" fill="#06c"/></svg></div>',
+    "canvas": '<canvas width="108" height="60" class="r" style="border-radius:0"></canvas>',
+    "canvas, many clips": '<canvas width="108" height="60" class="r many" style="border-radius:0"></canvas>',
+    "canvas, many saves": '<canvas width="108" height="60" class="r many" style="border-radius:0"></canvas>',
+    "canvas, many of both": '<canvas width="108" height="60" class="r many" style="border-radius:0"></canvas>',
+    "canvas in it": '<div class="r"><canvas width="108" height="60"></canvas></div>',
+};
+for (const [name, html] of Object.entries(cells)) {
+    const cell = document.createElement("div");
+    cell.className = "cell";
+    cell.innerHTML = name + html;
+    all.append(cell);
+}
+// Clips set and left again with and without anything drawn, and state changed between a clip and what is drawn under it.
+for (const canvas of document.querySelectorAll("canvas:not(.many)")) {
+    const c = canvas.getContext("2d"), clip = (x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, 7); c.clip(); };
+    c.save(); clip(20, 20, 18); c.restore();
+    c.save(); clip(30, 30, 28); c.save(); c.translate(20, 0); c.fillStyle = "#c60"; c.restore(); c.fillStyle = "#06c"; c.fillRect(0, 0, 60, 60); c.restore();
+    c.save(); c.translate(60, 0); clip(20, 30, 20); c.scale(.5, .5); c.rotate(.3); c.save(); clip(50, 60, 40); c.globalAlpha = .5; c.fillStyle = "#2a7"; c.fillRect(0, 0, 200, 200); c.restore(); c.strokeStyle = "#c00"; c.lineWidth = 6; c.strokeRect(10, 10, 60, 90); c.restore();
+    c.save(); c.beginPath(); c.moveTo(80, 0); c.lineTo(100, 60); c.lineTo(62, 22); c.lineTo(106, 22); c.lineTo(68, 60); c.clip("evenodd"); c.globalCompositeOperation = "destination-over"; c.fillStyle = "#90c"; c.fillRect(0, 0, 108, 60); c.restore();
+    c.save(); clip(90, 50, 9); c.clearRect(0, 0, 108, 60); c.fillText("text", 80, 52); c.restore();
+    c.fillStyle = "#000"; c.fillRect(0, 56, 108, 2);
+}
+// More than may wait (1024 calls), without anything drawn; then one drawing, and one more after all of it has been restored. 11 calls each time,
+// after the first clip: so it gets too much at a clip, and in the other two at a save. Few clips and saves on purpose: app_server deletes nested
+// masks by recursion, and its stack is not endless. Never nest hundreds of clips here.
+[...document.querySelectorAll(".many")].forEach((canvas, which) => {
+    const c = canvas.getContext("2d");
+    c.save();
+    c.beginPath(); c.arc(54, 30, 28, 0, 7); c.clip();
+    for (let i = 0; i < 120; i++) {
+        let calls = 0;
+        if (which) { c.save(); calls++; }
+        if (which !== 1) { c.beginPath(); c.arc(54 + i % 7, 30, 28, 0, 7); c.clip(); calls++; }
+        for (let k = i; calls < 11; k++, calls++) c.translate(k % 2 ? 1 : -1, 0);
+    }
+    c.fillStyle = "#07c"; c.fillRect(-20, 0, 148, 60);
+    if (which) for (let i = 0; i < 120; i++) c.restore();
+    c.fillStyle = "#c60"; c.fillRect(20, 26, 68, 8);
+    c.restore();
+    c.fillRect(0, 56, 108, 2);
+});
+const layers = [...document.querySelectorAll(".l")], frames = count => new Promise(done => { const mover = document.getElementById("mover"); let i = 0; (function tick() { mover.style.left = `${i * 1200 / count}px`; i++ < count ? requestAnimationFrame(tick) : done(); })(); });
+(async () => {
+    await new Promise(done => addEventListener("load", done));
+    if (step === 3) document.documentElement.style.zoom = 1.25;
+    if (step === 4) all.style.transform = "rotate(4deg) scale(.9)";
+    document.getElementById("inner").scrollTop = 33;
+    await frames(60);
+    if (step === 1) {
+        layers.forEach((layer, i) => layer.classList.toggle(i % 2 ? "s" : "f"));
+        await frames(60);
+        layers.forEach((layer, i) => i % 3 && layer.classList.toggle(i % 2 ? "s" : "f"));
+        await frames(60);
+    }
+    if (step === 2) {
+        for (const y of [40, 180, 90, 300, 155]) { scrollTo(0, y); await frames(5); }
+        await frames(60);
+    }
+    document.getElementById("mover").remove();
+    await new Promise(done => setTimeout(done, 600));
+    document.title = "done";
+})();
+</script>
