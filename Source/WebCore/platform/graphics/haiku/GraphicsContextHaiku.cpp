@@ -471,22 +471,113 @@ void GraphicsContextHaiku::addWaitingCall(WaitingCall&& waiting)
     m_waitingCalls.append(WTF::move(waiting));
 }
 
-// For a clip that becomes an alpha mask.
-void GraphicsContextHaiku::clipToMask(Function<void(BView&)>&& call)
+// app_server keeps each of these clips as a mask that refers to the one before it, and handles long
+// chains of masks recursively. Pages nest a few. So there is a limit, after which a clip only goes to a
+// box that contains it, which is a region and no mask: too much may be visible then, but nothing is
+// missing. The count belongs to the state of the view, like the masks: save() and restore() carry it, and
+// the view of a layer starts without any.
+#ifndef HAIKU_MOST_MASK_CLIPS
+#define HAIKU_MOST_MASK_CLIPS 200 // tests build with less
+#endif
+bool GraphicsContextHaiku::mayAddMaskClip()
+{
+    if (m_cached.maskClips >= HAIKU_MOST_MASK_CLIPS)
+        return false;
+    m_cached.maskClips++;
+    return true;
+}
+
+// A box that contains the shape. BShape::Bounds() does not do for arcs: it takes their radii for points.
+static FloatRect boxContaining(BShape& shape)
+{
+    class Box final : public BShapeIterator {
+    public:
+        status_t IterateMoveTo(BPoint* point) final { m_first = *point; return add(1, point); }
+        status_t IterateLineTo(int32 count, BPoint* points) final { return add(count, points); }
+        status_t IterateBezierTo(int32 count, BPoint* points) final { return add(count * 3, points); }
+        status_t IterateClose() final { m_last = m_first; return B_OK; }
+        status_t IterateArcTo(float& rx, float& ry, float&, bool, bool, BPoint& end) final
+        {
+            // No two points of an ellipse are further apart than its longer axis. Radii that are too
+            // short for the distance are made longer.
+            float distance = std::hypot(end.x - m_last.x, end.y - m_last.y);
+            float smaller = std::min(std::abs(rx), std::abs(ry));
+            float reach = 2 * std::max(std::abs(rx), std::abs(ry)) * (smaller > 0 ? std::max(1.f, distance / (2 * smaller)) : 1) + distance + 1;
+            BPoint start = m_last;
+            BPoint corners[2] = { BPoint(start.x - reach, start.y - reach), BPoint(start.x + reach, start.y + reach) };
+            add(2, corners);
+            return add(1, &end);
+        }
+        FloatRect rect() const { return m_isEmpty ? FloatRect() : FloatRect(m_left, m_top, m_right - m_left, m_bottom - m_top); }
+
+    private:
+        status_t add(int32 count, BPoint* points)
+        {
+            for (int32 i = 0; i < count; i++) {
+                m_last = points[i];
+                m_left = m_isEmpty ? m_last.x : std::min(m_left, m_last.x);
+                m_top = m_isEmpty ? m_last.y : std::min(m_top, m_last.y);
+                m_right = m_isEmpty ? m_last.x : std::max(m_right, m_last.x);
+                m_bottom = m_isEmpty ? m_last.y : std::max(m_bottom, m_last.y);
+                m_isEmpty = false;
+            }
+            return B_OK;
+        }
+        BPoint m_first; // of the subpath, where closing it leads back to
+        BPoint m_last;
+        float m_left { 0 }, m_top { 0 }, m_right { 0 }, m_bottom { 0 };
+        bool m_isEmpty { true };
+    } box;
+    box.Iterate(&shape);
+    return box.rect();
+}
+
+// Clips to whole view pixels that contain all of the box, under any transform. If the box has no area,
+// nor has the shape in it, and nothing stays visible.
+void GraphicsContextHaiku::clipToBox(const FloatRect& box)
+{
+    if (box.isEmpty()) {
+        changeView([](BView& view) { view.ClipToRect(BRect()); });
+        m_cached.clip = BRect();
+        return;
+    }
+
+    // In view pixels, for ClipToRect() makes a mask of a turned rectangle, and nothing visible of a
+    // mirrored one. Only this state's own part of the transform can be changed: if that does not undo
+    // the others exactly, go without this clip, which leaves more visible, not less.
+    auto undo = m_cached.base.inverse();
+    if (!undo || !(BAffineTransform(m_cached.base) * BAffineTransform(*undo)).IsDilation())
+        return;
+    FloatRect device = viewTransform().mapRect(box);
+    BRect pixels(floorf(device.x()), floorf(device.y()), ceilf(device.maxX()), ceilf(device.maxY()));
+    changeView([pixels, undo = BAffineTransform(*undo), local = BAffineTransform(m_cached.local)](BView& view) {
+        view.SetTransform(undo);
+        view.ClipToRect(pixels);
+        view.SetTransform(local);
+    });
+    if (m_cached.clip)
+        m_cached.clip = *m_cached.clip & pixels;
+}
+
+// For a clip that becomes an alpha mask. The box is only asked for beyond the limit.
+void GraphicsContextHaiku::clipToMask(Function<void(BView&)>&& call, const ClipBox& box)
 {
     // Where nothing is visible in this state and those on top of it, a mask cannot change that.
     if (m_cached.clip && !m_cached.clip->IsValid())
         return;
-    addWaitingCall({ WTF::move(call) });
+    if (mayAddMaskClip())
+        addWaitingCall({ WTF::move(call) });
+    else if (auto rect = box())
+        clipToBox(*rect);
 }
 
 // For a clip to a rectangle: part of the clipping region, or a mask as well if it is turned.
-void GraphicsContextHaiku::changeClip(Function<void(BView&)>&& call)
+void GraphicsContextHaiku::changeClip(Function<void(BView&)>&& call, const ClipBox& box)
 {
     if (BAffineTransform(viewTransform()).IsDilation())
         changeView(WTF::move(call));
     else
-        clipToMask(WTF::move(call));
+        clipToMask(WTF::move(call), box);
 }
 
 void GraphicsContextHaiku::sendWaitingCalls() const
@@ -998,7 +1089,7 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
 {
     HGTRACE(("clip: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     BRect r(rect);
-    changeClip([r](BView& view) { view.ClipToRect(r); });
+    changeClip([r](BView& view) { view.ClipToRect(r); }, [&] () -> std::optional<FloatRect> { return rect; });
     if (!m_cached.clip)
         return; // read from app_server when needed, which then includes this clip
     // As app_server's DrawState::ClipToRect: only an axis-aligned rect narrows the clipping region
@@ -1026,12 +1117,16 @@ void GraphicsContextHaiku::clipPath(const Path& path, WindRule windRule)
 
         // The view's fill rule is the state's (didUpdateState, fillPath).
         view.SetFillRule(stateFillRule == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
-    });
+    }, [&] () -> std::optional<FloatRect> { return boxContaining(*path.platformPath()); });
 }
 
 void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, const FloatRect& destRect)
 {
     HGTRACE(("clipToNativeImage [%f:%f] [%f:%f]\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
+    if (!mayAddMaskClip()) {
+        clipToBox(destRect); // the picture leaves nothing visible outside
+        return;
+    }
     sendWaitingCalls(); // the picture would record them
     BPicture picture;
     m_view->BeginPicture(&picture);
@@ -1098,13 +1193,15 @@ void GraphicsContextHaiku::clipOut(const Path& path)
     if (path.isEmpty())
         return;
 
-    clipToMask([path](BView& view) { view.ClipToInverseShape(path.platformPath()); });
+    clipToMask([path](BView& view) { view.ClipToInverseShape(path.platformPath()); },
+        [] () -> std::optional<FloatRect> { return std::nullopt; }); // all but the path has no box
 }
 
 void GraphicsContextHaiku::clipOut(const FloatRect& rect)
 {
     HGTRACE(("clipOut: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
-    changeClip([r = BRect(rect)](BView& view) { view.ClipToInverseRect(r); });
+    changeClip([r = BRect(rect)](BView& view) { view.ClipToInverseRect(r); },
+        [] () -> std::optional<FloatRect> { return std::nullopt; });
 }
 
 void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float)
