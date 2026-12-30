@@ -42,6 +42,7 @@
 
 #include <span>
 #include <stack>
+#include <wtf/Function.h>
 
 namespace WebCore {
 
@@ -163,6 +164,19 @@ public:
     bool readAsync(BitmapRef&);
     void syncAsyncReads();
     void willDraw() const;
+
+    // What waits for the next drawing: see changeView.
+    struct WaitingCall {
+        Function<void(BView&)> call;
+        bool isPushState { false };
+    };
+    template<typename Call> void changeView(Call&&);
+    void addWaitingCall(WaitingCall&&);
+    void clipToMask(Function<void(BView&)>&&);
+    void changeClip(Function<void(BView&)>&&);
+    void sendWaitingCalls() const;
+    mutable Vector<WaitingCall> m_waitingCalls; // for m_view
+
     CachedState m_cached;
     Vector<CachedState> m_cachedStack; // one per save()
     BPoint m_deviceOrigin; // where the current view's pixel (0, 0) is in the context's device space (layers)
@@ -181,6 +195,7 @@ public:
         bool drawScope; // a single draw call with a software blend mode, see SoftwareBlendScope
         CachedState parentCached;
         BPoint parentDeviceOrigin;
+        Vector<WaitingCall> parentWaitingCalls { };
     };
     void pushLayer(float opacity, CompositeOperator, BlendMode, bool drawScope, const BRect* deviceBoundsHint = nullptr);
     void popLayer();

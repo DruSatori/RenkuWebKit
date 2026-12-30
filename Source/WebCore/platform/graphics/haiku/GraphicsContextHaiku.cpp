@@ -398,9 +398,64 @@ void GraphicsContextHaiku::syncDrawing()
     syncAsyncReads();
 }
 
+// ClipToShape makes app_server draw an alpha mask of the shape's size at once: 3.5 ms for one of
+// 1300x732 that is not in its cache. WebCore sets the clip of a rounded box again for each layer in it,
+// and most of those paint nothing. So from such a clip on, all that changes the view's state waits, in
+// its order, for the next drawing (willDraw), and restore() drops what is still waiting since its save().
+// app_server gets the calls it would get without this, in the same order. Only what comes between the
+// last drawing in a state and its end is missing. So nothing has to be worked out again (transform, fill
+// rule, order of the clips), and there are never more masks than without it.
+//
+// While nothing waits, calls go to the view at once. So a drawing method may use m_view directly after
+// willDraw(); anything else that changes the view's state has to use changeView, and what reads it from
+// app_server has to call sendWaitingCalls first.
+template<typename Call> void GraphicsContextHaiku::changeView(Call&& call)
+{
+    if (m_waitingCalls.isEmpty()) {
+        call(*m_view);
+        return;
+    }
+    addWaitingCall({ std::forward<Call>(call) });
+}
+
+// All that waits goes through here. A page can change the state of a canvas for ever without drawing:
+// what waits is sent when it gets too much, and the waiting begins anew with this call.
+void GraphicsContextHaiku::addWaitingCall(WaitingCall&& waiting)
+{
+    static constexpr size_t mostWaitingCalls = 1024;
+    if (m_waitingCalls.size() >= mostWaitingCalls)
+        sendWaitingCalls();
+    m_waitingCalls.append(WTF::move(waiting));
+}
+
+// For a clip that becomes an alpha mask.
+void GraphicsContextHaiku::clipToMask(Function<void(BView&)>&& call)
+{
+    // Where nothing is visible in this state and those on top of it, a mask cannot change that.
+    if (m_cached.clip && !m_cached.clip->IsValid())
+        return;
+    addWaitingCall({ WTF::move(call) });
+}
+
+// For a clip to a rectangle: part of the clipping region, or a mask as well if it is turned.
+void GraphicsContextHaiku::changeClip(Function<void(BView&)>&& call)
+{
+    if (BAffineTransform(viewTransform()).IsDilation())
+        changeView(WTF::move(call));
+    else
+        clipToMask(WTF::move(call));
+}
+
+void GraphicsContextHaiku::sendWaitingCalls() const
+{
+    for (auto& waiting : std::exchange(m_waitingCalls, { }))
+        waiting.call(*m_view);
+}
+
 // Called before every drawing call.
 void GraphicsContextHaiku::willDraw() const
 {
+    sendWaitingCalls();
     m_hasPendingDrawing = true;
     if (m_bitmap)
         syncAsyncReader(*m_bitmap); // another context may still have to read the old pixels
@@ -850,7 +905,7 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
 {
     HGTRACE(("clip: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     BRect r(rect);
-    m_view->ClipToRect(r);
+    changeClip([r](BView& view) { view.ClipToRect(r); });
     if (!m_cached.clip)
         return; // read from app_server when needed, which then includes this clip
     // As app_server's DrawState::ClipToRect: only an axis-aligned rect narrows the clipping region
@@ -861,8 +916,10 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
     else if (t.IsDilation()) {
         BPoint points[2] = { r.LeftTop(), r.RightBottom() };
         t.Apply(points, 2);
-        // BRegion(BRect) covers the pixels from floor(left) to ceil(right).
-        BRect device(floorf(points[0].x), floorf(points[0].y), ceilf(points[1].x), ceilf(points[1].y));
+        // BRegion(BRect) covers the pixels from floor(left) to ceil(right). A mirroring transform swaps
+        // the points; the result must not look empty then, as clipToMask goes by it.
+        BRect device(floorf(std::min(points[0].x, points[1].x)), floorf(std::min(points[0].y, points[1].y)),
+            ceilf(std::max(points[0].x, points[1].x)), ceilf(std::max(points[0].y, points[1].y)));
         m_cached.clip = *m_cached.clip & device;
     }
 }
@@ -870,16 +927,19 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
 void GraphicsContextHaiku::clipPath(const Path& path, WindRule windRule)
 {
     HGTRACE(("clipPath: (--todo print values)\n"));
-    m_view->SetFillRule(windRule == WindRule::EvenOdd ? B_EVEN_ODD : B_NONZERO);
-    m_view->ClipToShape(path.platformPath());
+    clipToMask([path, windRule, stateFillRule = fillRule()](BView& view) {
+        view.SetFillRule(windRule == WindRule::EvenOdd ? B_EVEN_ODD : B_NONZERO);
+        view.ClipToShape(path.platformPath());
 
-    // The view's fill rule is the state's (didUpdateState, fillPath).
-    m_view->SetFillRule(fillRule() == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
+        // The view's fill rule is the state's (didUpdateState, fillPath).
+        view.SetFillRule(stateFillRule == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
+    });
 }
 
 void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, const FloatRect& destRect)
 {
     HGTRACE(("clipToNativeImage [%f:%f] [%f:%f]\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
+    sendWaitingCalls(); // the picture would record them
     BPicture picture;
     m_view->BeginPicture(&picture);
     BBitmap* bmp = nativeImage.platformImage().get();
@@ -940,13 +1000,13 @@ void GraphicsContextHaiku::clipOut(const Path& path)
     if (path.isEmpty())
         return;
 
-    m_view->ClipToInverseShape(path.platformPath());
+    clipToMask([path](BView& view) { view.ClipToInverseShape(path.platformPath()); });
 }
 
 void GraphicsContextHaiku::clipOut(const FloatRect& rect)
 {
     HGTRACE(("clipOut: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
-    m_view->ClipToInverseRect(rect);
+    changeClip([r = BRect(rect)](BView& view) { view.ClipToInverseRect(r); });
 }
 
 void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float)
@@ -1110,7 +1170,7 @@ AffineTransform GraphicsContextHaiku::getCTM(IncludeDeviceScale) const
 void GraphicsContextHaiku::setLocalTransform(const AffineTransform& transform)
 {
     m_cached.local = transform;
-    m_view->SetTransform(transform);
+    changeView([t = BAffineTransform(transform)](BView& view) { view.SetTransform(t); });
 }
 
 void GraphicsContextHaiku::translate(float x, float y)
@@ -1289,7 +1349,7 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
         setLowColor(color);
     }
     if (state.changes().contains(GraphicsContextState::Change::FillRule))
-        m_view->SetFillRule(fillRule() == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
+        changeView([rule = fillRule()](BView& view) { view.SetFillRule(rule == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD); });
 #if 0
         CompositeMode               = 1 << 5,
         DropShadow                  = 1 << 6,
@@ -1310,8 +1370,10 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
         m_view->SetBlendingMode(B_PIXEL_ALPHA, blending_mode);*/
     }
     if (state.changes().contains(GraphicsContextState::Change::CompositeMode)) {
-        m_view->SetDrawingMode(B_OP_ALPHA);
-        m_view->SetBlendingMode(B_PIXEL_ALPHA, alphaFunctionFor(compositeOperation(), compositeMode().blendMode));
+        changeView([function = alphaFunctionFor(compositeOperation(), compositeMode().blendMode)](BView& view) {
+            view.SetDrawingMode(B_OP_ALPHA);
+            view.SetBlendingMode(B_PIXEL_ALPHA, function);
+        });
     }
 #if 0
         TextDrawingMode             = 1 << 9,
@@ -1409,6 +1471,7 @@ void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendM
             GraphicsContextState state({ Change::StrokeThickness, Change::StrokeBrush, Change::StrokeStyle, Change::FillBrush, Change::FillRule, Change::CompositeMode });
             state.mergeAllChanges(m_state);
             CachedState::LineMode lineMode = this->lineMode();
+            layer.parentWaitingCalls = std::exchange(m_waitingCalls, { }); // popLayer draws into the parent
             m_view = view;
             m_cached = CachedState();
             setLineMode(lineMode);
@@ -1434,14 +1497,18 @@ void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendM
 
 void GraphicsContextHaiku::popLayer()
 {
-    willDraw();
     Layer layer = m_layers.takeLast();
-    if (!layer.bitmap)
+    if (!layer.bitmap) {
+        willDraw();
         return;
+    }
 
+    m_waitingCalls.clear(); // nothing is drawn into the layer any more
     m_view->Sync(); // the layer's drawing must be done before its bits are used
     m_view->PopState();
     m_view = layer.parentView;
+    m_waitingCalls = WTF::move(layer.parentWaitingCalls);
+    willDraw();
     m_targetBitmap = layer.parentBitmap;
     m_cached = layer.parentCached;
     m_deviceOrigin = layer.parentDeviceOrigin;
@@ -1539,6 +1606,7 @@ IntRect GraphicsContextHaiku::clipBounds() const
 BRect GraphicsContextHaiku::clipFrame() const
 {
     if (!m_cached.clip) {
+        sendWaitingCalls();
         BRegion region;
         m_view->GetClippingRegion(&region);
         m_cached.clip = region.Frame();
@@ -1552,46 +1620,56 @@ BRect GraphicsContextHaiku::clipFrame() const
 void GraphicsContextHaiku::setHighColor(rgb_color color)
 {
     m_cached.highColor = color;
-    m_view->SetHighColor(color);
+    changeView([color](BView& view) { view.SetHighColor(color); });
 }
 
 rgb_color GraphicsContextHaiku::highColor() const
 {
-    return m_cached.highColor ? *m_cached.highColor : m_view->HighColor();
+    if (m_cached.highColor)
+        return *m_cached.highColor;
+    sendWaitingCalls();
+    return m_view->HighColor();
 }
 
 void GraphicsContextHaiku::setLowColor(rgb_color color)
 {
     m_cached.lowColor = color;
-    m_view->SetLowColor(color);
+    changeView([color](BView& view) { view.SetLowColor(color); });
 }
 
 rgb_color GraphicsContextHaiku::lowColor() const
 {
-    return m_cached.lowColor ? *m_cached.lowColor : m_view->LowColor();
+    if (m_cached.lowColor)
+        return *m_cached.lowColor;
+    sendWaitingCalls();
+    return m_view->LowColor();
 }
 
 void GraphicsContextHaiku::setPenSize(float size)
 {
     m_cached.penSize = size;
-    m_view->SetPenSize(size);
+    changeView([size](BView& view) { view.SetPenSize(size); });
 }
 
 float GraphicsContextHaiku::penSize() const
 {
-    return m_cached.penSize ? *m_cached.penSize : m_view->PenSize();
+    if (m_cached.penSize)
+        return *m_cached.penSize;
+    sendWaitingCalls();
+    return m_view->PenSize();
 }
 
 void GraphicsContextHaiku::setLineMode(const CachedState::LineMode& mode)
 {
     m_cached.lineMode = mode;
-    m_view->SetLineMode(mode.cap, mode.join, mode.miterLimit);
+    changeView([mode](BView& view) { view.SetLineMode(mode.cap, mode.join, mode.miterLimit); });
 }
 
 GraphicsContextHaiku::CachedState::LineMode GraphicsContextHaiku::lineMode() const
 {
     if (m_cached.lineMode)
         return *m_cached.lineMode;
+    sendWaitingCalls();
     return { m_view->LineCapMode(), m_view->LineJoinMode(), m_view->LineMiterLimit() }; // one round trip for the three
 }
 
@@ -1599,7 +1677,10 @@ GraphicsContextHaiku::CachedState::LineMode GraphicsContextHaiku::lineMode() con
 void GraphicsContextHaiku::save(GraphicsContextState::Purpose purpose)
 {
     HGTRACE(("save: no values\n"));
-    m_view->PushState();
+    if (m_waitingCalls.isEmpty())
+        m_view->PushState();
+    else
+        addWaitingCall({ [](BView& view) { view.PushState(); }, true });
     m_cachedStack.append(m_cached);
     // A pushed state starts with an identity transform on top of the current one, and the same clip.
     m_cached.base = viewTransform();
@@ -1613,7 +1694,14 @@ bool GraphicsContextHaiku::restore(GraphicsContextState::Purpose purpose)
     if (!canRestore(purpose))
         return false;
     GraphicsContext::restore(purpose);
-    m_view->PopState();
+    // What still waits since the save() changed nothing but the state that goes away now.
+    size_t pushed = m_waitingCalls.reverseFindIf([](auto& waiting) { return waiting.isPushState; });
+    if (pushed != notFound)
+        m_waitingCalls.shrink(pushed);
+    else {
+        m_waitingCalls.clear();
+        m_view->PopState();
+    }
     if (!m_cachedStack.isEmpty())
         m_cached = m_cachedStack.takeLast();
     return true;
