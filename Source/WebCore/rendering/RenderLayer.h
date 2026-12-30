@@ -697,6 +697,7 @@ public:
     CheckedPtr<RenderLayer> enclosingFilterRepaintLayer() const;
     enum class UseFilterOutsets : bool { Add, AlreadyIncluded };
     void setFilterBackendNeedsRepaintingInRect(const LayoutRect&, UseFilterOutsets = UseFilterOutsets::Add);
+    bool isFilterWithoutEffect(GraphicsContext&, const LayoutRect& paintDirtyRect, const LayerFragments&) const;
 
     NODELETE inline bool canUseOffsetFromAncestor() const;
     NODELETE bool canUseOffsetFromAncestor(const RenderLayer& ancestor) const;
