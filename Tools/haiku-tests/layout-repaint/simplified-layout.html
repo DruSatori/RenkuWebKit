@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  A small bar deep inside nested blocks gets a new width for each frame. Nothing else changes or moves, so only the bar should be repainted.
+  Default: the blocks have offsets like a video page (56 down, 16 to the right, 12 down). ?offset=0: none of them has. ?bar=flow: the bar is an
+  ordinary block instead of an absolutely positioned one. ?bar=transform: its size changes by a transform.
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 0; background: #fff; font: 13px sans-serif }
+#content { margin-top: 56px } #columns { display: flex } #primary { margin-left: 16px; width: 900px } #inner { padding-top: 12px }
+#row { height: 12px } .none #content, .none #primary, .none #inner { margin: 0; padding: 0 } .none #row { height: 0 }
+#player { position: relative; width: 900px; height: 500px; background: #123 }
+#progress { position: relative; height: 7px; background: #456 }
+#bar { position: absolute; left: 0; top: 0; height: 7px; width: 10px; background: #f00 }
+.flow #bar { position: static }
+</style>
+<div id="content"><div id="columns"><div id="primary"><div id="inner"><div id="row"></div><div id="player"><div id="progress"><div id="bar"></div></div></div><p>Text below the player.</p></div></div></div></div>
+<script>
+const query = new URLSearchParams(location.search), kind = query.get("bar") ?? "";
+if (query.get("offset") === "0") document.body.classList.add("none");
+if (kind) document.body.classList.add(kind);
+let i = 0;
+(function tick() { const w = 10 + i++ % 400; if (kind === "transform") bar.style.transform = `scaleX(${w / 10})`; else bar.style.width = `${w}px`; requestAnimationFrame(tick); })();
+</script>
