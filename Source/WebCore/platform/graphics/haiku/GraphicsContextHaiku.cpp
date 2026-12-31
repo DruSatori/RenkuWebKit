@@ -1229,10 +1229,12 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
         return;
     }
         
+#ifdef TRACE_GRAPHICS_HAIKU
     TextStream ts;
     ts << "didUpdateState ";
     state.dump(ts);
     HGTRACE(("%s\n", ts.release().ascii().data()));
+#endif
 #if 0
         FillBrush                   = 1 << 0,
         FillRule                    = 1 << 1,
