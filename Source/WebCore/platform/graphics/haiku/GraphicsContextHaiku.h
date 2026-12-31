@@ -107,6 +107,7 @@ public:
     void clip(const FloatRect&) override;
     void clipOut(const FloatRect&) override;
     void clipOut(const Path&) override;
+    void clipRoundedRect(const FloatRoundedRect&) override;
     void clipPath(const Path&, WindRule = WindRule::EvenOdd) override;
     void clipToNativeImage(const NativeImage&, const FloatRect&) override;
     void resetClip() override;
@@ -175,10 +176,17 @@ public:
     void syncAsyncReads();
     void willDraw() const;
 
+    // A rounded rectangle in view pixels, for a mask that changes nothing where it covers all of what is drawn.
+    struct RoundedClip {
+        FloatRoundedRect rect;
+        bool covers(const FloatRect&) const;
+    };
     // What waits for the next drawing: see changeView.
     struct WaitingCall {
         Function<void(BView&)> call;
         bool isPushState { false };
+        bool isMask { false };
+        std::optional<RoundedClip> roundedClip { }; // the shape of the mask, if it is known
     };
     template<typename Call> void changeView(Call&&);
     void addWaitingCall(WaitingCall&&);
@@ -188,6 +196,19 @@ public:
     bool mayAddMaskClip();
     void clipToBox(const FloatRect&);
     void sendWaitingCalls() const;
+    // For a drawing call that touches nothing outside of bounds: instead of willDraw(), as long as it lives. Leaves out the
+    // waiting masks if each of them covers all of bounds.
+    class DrawingScope {
+        WTF_MAKE_NONCOPYABLE(DrawingScope);
+    public:
+        DrawingScope(GraphicsContextHaiku&, const FloatRect& bounds);
+        ~DrawingScope();
+    private:
+        GraphicsContextHaiku& m_context;
+        unsigned m_pushedStates { 0 }; // none: the drawing goes to the view as it is
+    };
+    std::optional<Vector<WaitingCall>> m_keptCalls; // what waits, while a DrawingScope leaves out some of it
+    size_t m_replayedCalls { 0 }; // by DrawingScopes since something waits
     mutable Vector<WaitingCall> m_waitingCalls; // for m_view
 
     CachedState m_cached;
