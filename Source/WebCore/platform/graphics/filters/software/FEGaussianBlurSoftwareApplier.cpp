@@ -27,9 +27,7 @@
 #include "FEGaussianBlurSoftwareApplier.h"
 
 #include "FEGaussianBlur.h"
-#if HAVE(ARM_NEON_INTRINSICS)
-#include "FEGaussianBlurNEON.h"
-#endif
+#include "BoxBlur.h"
 #include "Filter.h"
 #include "GraphicsContext.h"
 #include "ImageBuffer.h"
@@ -299,30 +297,24 @@ inline void FEGaussianBlurSoftwareApplier::boxBlurUnaccelerated(PixelBuffer& ioB
     auto* fromBuffer = &ioBuffer;
     auto* toBuffer = &tempBuffer;
 
+    const bool canUseFastBoxBlur = !isAlphaImage && edgeMode == EdgeModeType::None;
+
     for (int i = 0; i < 3; ++i) {
         if (kernelSizeX) {
             kernelPosition(i, kernelSizeX, dxLeft, dxRight);
-#if HAVE(ARM_NEON_INTRINSICS)
-            if (!isAlphaImage)
-                boxBlurNEON(*fromBuffer, *toBuffer, kernelSizeX, dxLeft, dxRight, 4, stride, paintSize.width(), paintSize.height());
+            if (canUseFastBoxBlur)
+                boxBlurRows(fromBuffer->bytes(), toBuffer->bytes(), kernelSizeX, dxLeft, dxRight, paintSize.width(), paintSize.height());
             else
-                boxBlur(*fromBuffer, *toBuffer, kernelSizeX, dxLeft, dxRight, 4, stride, paintSize.width(), paintSize.height(), true, edgeMode);
-#else
-            boxBlur(*fromBuffer, *toBuffer, kernelSizeX, dxLeft, dxRight, 4, stride, paintSize.width(), paintSize.height(), isAlphaImage, edgeMode);
-#endif
+                boxBlur(*fromBuffer, *toBuffer, kernelSizeX, dxLeft, dxRight, 4, stride, paintSize.width(), paintSize.height(), isAlphaImage, edgeMode);
             std::swap(fromBuffer, toBuffer);
         }
 
         if (kernelSizeY) {
             kernelPosition(i, kernelSizeY, dyLeft, dyRight);
-#if HAVE(ARM_NEON_INTRINSICS)
-            if (!isAlphaImage)
-                boxBlurNEON(*fromBuffer, *toBuffer, kernelSizeY, dyLeft, dyRight, stride, 4, paintSize.height(), paintSize.width());
+            if (canUseFastBoxBlur)
+                boxBlurColumns(fromBuffer->bytes(), toBuffer->bytes(), kernelSizeY, dyLeft, dyRight, paintSize.width(), paintSize.height());
             else
-                boxBlur(*fromBuffer, *toBuffer, kernelSizeY, dyLeft, dyRight, stride, 4, paintSize.height(), paintSize.width(), true, edgeMode);
-#else
-            boxBlur(*fromBuffer, *toBuffer, kernelSizeY, dyLeft, dyRight, stride, 4, paintSize.height(), paintSize.width(), isAlphaImage, edgeMode);
-#endif
+                boxBlur(*fromBuffer, *toBuffer, kernelSizeY, dyLeft, dyRight, stride, 4, paintSize.height(), paintSize.width(), isAlphaImage, edgeMode);
             std::swap(fromBuffer, toBuffer);
         }
     }

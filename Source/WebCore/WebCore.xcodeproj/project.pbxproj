@@ -16438,7 +16438,6 @@
 		9332AB3D16515D7700D827EC /* GraphicsContextGLNEON.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GraphicsContextGLNEON.h; sourceTree = "<group>"; };
 		9332AB871653A97900D827EC /* FEBlendNeonApplier.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = FEBlendNeonApplier.h; sourceTree = "<group>"; };
 		9332AB881653A97900D827EC /* FECompositeNeonArithmeticApplier.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = FECompositeNeonArithmeticApplier.h; sourceTree = "<group>"; };
-		9332AB891653A97900D827EC /* FEGaussianBlurNEON.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = FEGaussianBlurNEON.h; sourceTree = "<group>"; };
 		9332AB8A1653A97900D827EC /* FELightingNeonParallelApplier.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = FELightingNeonParallelApplier.cpp; sourceTree = "<group>"; };
 		9332AB8B1653A97900D827EC /* FELightingNeonParallelApplier.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = FELightingNeonParallelApplier.h; sourceTree = "<group>"; };
 		9332AB8C1653A97900D827EC /* NEONHelpers.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = NEONHelpers.h; sourceTree = "<group>"; };
@@ -33493,7 +33492,6 @@
 				9332AB871653A97900D827EC /* FEBlendNeonApplier.h */,
 				7241361F289863AC007B3FCD /* FECompositeNeonArithmeticApplier.cpp */,
 				9332AB881653A97900D827EC /* FECompositeNeonArithmeticApplier.h */,
-				9332AB891653A97900D827EC /* FEGaussianBlurNEON.h */,
 				9332AB8A1653A97900D827EC /* FELightingNeonParallelApplier.cpp */,
 				9332AB8B1653A97900D827EC /* FELightingNeonParallelApplier.h */,
 				9332AB8C1653A97900D827EC /* NEONHelpers.h */,
