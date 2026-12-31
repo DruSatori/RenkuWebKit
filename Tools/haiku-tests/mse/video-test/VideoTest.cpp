@@ -336,8 +336,13 @@ void testStall()
 void testSmoothLimits()
 {
     auto isSmooth = WebCore::SmoothVideoLimitsHaiku::isSmooth;
+    check(isSmooth(1280, 720, 30) && isSmooth(720, 1280, 30) && isSmooth(1280, 720, 30.02) && isSmooth(854, 480, 30), "720p30, also upright and a little faster, and 480p30");
+#if defined(__aarch64__)
+    check(!isSmooth(1280, 720, 50) && !isSmooth(1280, 720, 60) && !isSmooth(1920, 1080, 24), "720p50, 720p60 and 1080p24 are too much on arm64");
+#else
     check(isSmooth(1920, 1080, 30) && isSmooth(1920, 1088, 30) && isSmooth(1080, 1920, 30) && isSmooth(1920, 1080, 30.02), "1080p30, also padded, upright and a little faster");
     check(isSmooth(1280, 720, 60) && isSmooth(1280, 720, 59.94) && isSmooth(854, 480, 60), "720p60 and less");
+#endif
     check(!isSmooth(1920, 1080, 50) && !isSmooth(1920, 1080, 60) && !isSmooth(2560, 1440, 24) && !isSmooth(3840, 2160, 24), "1080p50, 1080p60, 1440p24 and 2160p24 are too much");
     check(!isSmooth(4294967295u, 4294967295u, 1e300), "nothing overflows");
 }

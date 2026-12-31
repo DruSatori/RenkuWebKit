@@ -59,11 +59,13 @@ async function testAnswers() {
         const file = await ask("file", type), playable = video.canPlayType(type);
         check(file.supported === (/codecs/.test(type) ? playable === "probably" : playable !== ""), `file ${type}: ${text(file)}; canPlayType "${playable}"`);
     }
+    const isARM = /arm64/.test(navigator.userAgent); // which has a lower limit for smooth; navigator.platform is "Haiku" everywhere
     // Everything else about the answers, for the kind of source that is there in any case.
     for (const type of isMSEOn ? ["file", "media-source"] : ["file"]) {
-        for (const [name, contentType, width, height, framerate, isSmooth] of [["720p60", h264, 1280, 720, 60, true], ["1080p30", h264, 1920, 1080, 30, true], ["1088p30", h264, 1920, 1088, 30, true],
-            ["1080p30 upright", h264, 1080, 1920, 30, true], ["1080p50", h264, 1920, 1080, 50, false], ["1080p60", h264, 1920, 1080, 60, false], ["1440p24", h264, 2560, 1440, 24, false], ["2160p60", h264, 3840, 2160, 60, false],
-            ["VP9 1080p30", vp9, 1920, 1080, 30, true], ["VP9 1080p60", vp9, 1920, 1080, 60, false], ["AV1 480p30", av1, 854, 480, 30, true], ["AV1 720p30", av1, 1280, 720, 30, true], ["AV1 1080p60", av1, 1920, 1080, 60, false]]) {
+        for (const [name, contentType, width, height, framerate, isSmooth] of [["480p30", h264, 854, 480, 30, true], ["720p24", h264, 1280, 720, 24, true], ["720p30", h264, 1280, 720, 30, true], ["720p30 upright", h264, 720, 1280, 30, true],
+            ["720p50", h264, 1280, 720, 50, !isARM], ["720p60", h264, 1280, 720, 60, !isARM], ["1080p24", h264, 1920, 1080, 24, !isARM], ["1080p30", h264, 1920, 1080, 30, !isARM], ["1088p30", h264, 1920, 1088, 30, !isARM],
+            ["1080p30 upright", h264, 1080, 1920, 30, !isARM], ["1080p50", h264, 1920, 1080, 50, false], ["1080p60", h264, 1920, 1080, 60, false], ["1440p24", h264, 2560, 1440, 24, false], ["2160p60", h264, 3840, 2160, 60, false],
+            ["VP9 720p60", vp9, 1280, 720, 60, !isARM], ["VP9 1080p30", vp9, 1920, 1080, 30, !isARM], ["VP9 1080p60", vp9, 1920, 1080, 60, false], ["AV1 480p30", av1, 854, 480, 30, true], ["AV1 720p30", av1, 1280, 720, 30, true], ["AV1 720p60", av1, 1280, 720, 60, !isARM], ["AV1 1080p60", av1, 1920, 1080, 60, false]]) {
             const info = await ask(type, contentType, { width, height, framerate });
             check(info.supported && info.smooth === isSmooth && !info.powerEfficient, `${type} ${name}: ${text(info)}`);
         }
