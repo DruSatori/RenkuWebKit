@@ -206,13 +206,16 @@ public:
         , m_condition(vm.traps().m_condition)
     {
         activateSignalHandlersFor(Signal::AccessFault);
+#if OS(HAIKU) && CPU(X86_64)
+        activateSignalHandlersFor(Signal::IllegalInstruction);
+#endif
     }
 
     static void initializeSignals()
     {
         static std::once_flag once;
         std::call_once(once, [] {
-            addSignalHandler(Signal::AccessFault, [] (Signal signal, SigInfo&, PlatformRegisters& registers) -> SignalAction {
+            auto handler = [] (Signal signal, SigInfo&, PlatformRegisters& registers) -> SignalAction {
                 RELEASE_ASSERT(signal == Signal::AccessFault);
                 auto signalContext = SignalContext::tryCreate(registers);
                 if (!signalContext)
@@ -257,7 +260,14 @@ public:
                 RELEASE_ASSERT(sawCurrentCodeBlock);
                 
                 return SignalAction::Handled; // We've successfully jettisoned the codeBlocks.
+            };
+#if OS(HAIKU) && CPU(X86_64)
+            // The hlt of replaceWithVMHalt() is a general protection fault: SIGILL on Haiku, SIGSEGV on other systems.
+            addSignalHandler(Signal::IllegalInstruction, [handler] (Signal, SigInfo& info, PlatformRegisters& registers) {
+                return handler(Signal::AccessFault, info, registers);
             });
+#endif
+            addSignalHandler(Signal::AccessFault, WTF::move(handler));
         });
     }
 
