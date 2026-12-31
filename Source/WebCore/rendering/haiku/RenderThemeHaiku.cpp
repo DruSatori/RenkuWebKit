@@ -47,6 +47,18 @@
 
 namespace WebCore {
 
+// For drawing with be_control_look, which asks the view for its drawing mode, and for the size of its font if there is a mark to draw.
+// After a PopState() BView does not know them any more and waits for app_server's answer, for each control again. Tell it what they are:
+// that does not wait. GraphicsContextHaiku leaves its view in B_OP_ALPHA, and never sets a font outside of a state of its own.
+static BView* viewForControl(GraphicsContext& context, uint32 flags = 0)
+{
+    BView* view = context.platformContext();
+    view->SetDrawingMode(B_OP_ALPHA);
+    if (flags & (BControlLook::B_ACTIVATED | BControlLook::B_PARTIALLY_ACTIVATED | BControlLook::B_CLICKED))
+        view->SetFont(be_plain_font);
+    return view;
+}
+
 static const int sliderThumbWidth = 15;
 static const int sliderThumbHeight = 17;
 
@@ -70,7 +82,7 @@ bool RenderThemeHaiku::paintSliderTrack(const RenderElement& object, const Paint
     rgb_color background = base;
         // TODO: From PaintInfo?
     BRect rect = intRect;
-    BView* view = info.context().platformContext();
+    BView* view = viewForControl(info.context());
     unsigned flags = flagsForObject(object);
     if (isPressed(object))
     	flags |= BControlLook::B_ACTIVATED;
@@ -170,7 +182,7 @@ bool RenderThemeHaiku::paintTextField(const RenderElement& object, const PaintIn
     //rgb_color background = base;
         // TODO: From PaintInfo?
     BRect rect(intRect);
-    BView* view(info.context().platformContext());
+    BView* view = viewForControl(info.context());
     unsigned flags = flagsForObject(object) & ~BControlLook::B_CLICKED;
 
     view->PushState();
@@ -225,7 +237,7 @@ void RenderThemeHaiku::paintMenuListButtonDecorations(const RenderBox& object, c
     rgb_color base = colorForValue(B_CONTROL_BACKGROUND_COLOR, object.firstChild()->useDarkAppearance());
         // TODO get the color from PaintInfo?
     BRect rect = floatRect;
-    BView* view = info.context().platformContext();
+    BView* view = viewForControl(info.context());
     uint32 flags = flagsForObject(dynamic_cast<RenderElement&>(*object.firstChild())) & ~BControlLook::B_CLICKED;
 
     view->PushState();
@@ -242,8 +254,8 @@ bool RenderThemeHaiku::paintCheckbox(const RenderElement& object, const PaintInf
     rgb_color base = colorForValue(B_CONTROL_BACKGROUND_COLOR, object.useDarkAppearance());
         // TODO get the color from PaintInfo?
     BRect rect(zoomedRect);
-    BView* view = info.context().platformContext();
     uint32 flags = flagsForObject(object) & ~BControlLook::B_CLICKED;
+    BView* view = viewForControl(info.context(), flags);
 
     be_control_look->DrawCheckBox(view, rect, view->Bounds(), base, flags);
     return false;
@@ -257,8 +269,8 @@ bool RenderThemeHaiku::paintRadio(const RenderElement& object, const PaintInfo& 
     rgb_color base = colorForValue(B_CONTROL_BACKGROUND_COLOR, object.useDarkAppearance());
         // TODO get the color from PaintInfo?
     BRect rect(zoomedRect);
-    BView* view = info.context().platformContext();
     uint32 flags = flagsForObject(object) & ~BControlLook::B_CLICKED;
+    BView* view = viewForControl(info.context(), flags);
 
     be_control_look->DrawRadioButton(view, rect, view->Bounds(), base, flags);
     return false;
@@ -272,7 +284,7 @@ bool RenderThemeHaiku::paintButton(const RenderElement& object, const PaintInfo&
     rgb_color base = colorForValue(B_CONTROL_BACKGROUND_COLOR, object.useDarkAppearance());
         // TODO get the color from PaintInfo?
     BRect rect(zoomedRect);
-    BView* view = info.context().platformContext();
+    BView* view = viewForControl(info.context());
     uint32 flags = flagsForObject(object);
 
     be_control_look->DrawButtonFrame(view, rect, view->Bounds(), base, view->ViewColor(), flags);
@@ -293,7 +305,7 @@ bool RenderThemeHaiku::paintColorWell(const RenderElement& object, const PaintIn
 
     rgb_color base = colorForValue(B_CONTROL_BACKGROUND_COLOR, object.useDarkAppearance());
     BRect rect(zoomedRect);
-    BView* view = info.context().platformContext();
+    BView* view = viewForControl(info.context());
     uint32 flags = flagsForObject(object) & ~BControlLook::B_CLICKED;
 
     // Draw the Haiku button-style frame around the swatch. The interior color
