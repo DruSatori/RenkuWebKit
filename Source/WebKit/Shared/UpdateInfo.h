@@ -39,6 +39,11 @@ class Encoder;
 
 namespace WebKit {
 
+// The stateID of DrawingAreaProxy::Update. The web process waits for DisplayDidRefresh after each update,
+// except for the one that UpdateGeometry makes: its reply tells the UI process that it is done.
+constexpr uint64_t displayUpdateID = 0;
+constexpr uint64_t geometryUpdateID = 1;
+
 struct UpdateInfo {
     // The size of the web view.
     WebCore::IntSize viewSize;
