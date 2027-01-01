@@ -1518,20 +1518,20 @@ std::optional<GraphicsDropShadow> GraphicsContextHaiku::textShadow() const
     auto shadow = dropShadow();
     if (!shadow || !shadow->isVisible())
         return std::nullopt;
-    if (shadow->radius)
-        return std::nullopt; // FIXME: blurred shadows of texts are not drawn.
 
     float opacity = shadow->opacity * alpha();
     if (shadowsIgnoreTransforms()) {
         // A canvas: what is half transparent casts such a shadow, and the offset is in pixels, however the text is turned or scaled.
         opacity *= fillColor().alphaAsFloat();
-        AffineTransform transform = getCTM();
-        transform.setE(0);
-        transform.setF(0);
-        auto inverse = transform.inverse();
-        if (!inverse)
-            return std::nullopt;
-        shadow->offset = toFloatSize(inverse->mapPoint(FloatPoint(shadow->offset.width(), shadow->offset.height())));
+        if (!shadow->isBlurred()) {
+            AffineTransform transform = getCTM();
+            transform.setE(0);
+            transform.setF(0);
+            auto inverse = transform.inverse();
+            if (!inverse)
+                return std::nullopt;
+            shadow->offset = toFloatSize(inverse->mapPoint(FloatPoint(shadow->offset.width(), shadow->offset.height())));
+        }
     }
     shadow->color = shadow->color.colorWithAlphaMultipliedBy(opacity);
     shadow->opacity = 1;
@@ -1572,7 +1572,14 @@ void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
         for (const auto& width : widths)
             m_view->StrokeLine(BPoint(x + width.begin, y), BPoint(x + width.end, y));
     };
-    if (shadow) {
+    if (shadow && shadow->isBlurred()) {
+        GraphicsContextStateSaver stateSaver(*this);
+        if (alpha() != 1)
+            setAlpha(1); // is in the shadow's color
+        ShadowBlur blur(*shadow, shadowsIgnoreTransforms());
+        for (const auto& width : widths)
+            blur.drawRectShadow(*this, FloatRoundedRect(FloatRect(bounds.x() + width.begin, bounds.y(), width.length(), bounds.height())));
+    } else if (shadow) {
         rgb_color previous = highColor();
         setHighColor(shadow->color);
         draw(shadow->offset);

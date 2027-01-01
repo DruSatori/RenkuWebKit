@@ -188,6 +188,7 @@ public:
     void applyGlobalAlphaToBitmaps();
     template<typename Draw> void eraseForCopy(const Draw&);
     // The shadow of a text or of the line under it, in its final color: the same once more, moved by the offset.
+    // If it is blurred, the offset is as ShadowBlur takes it.
     std::optional<GraphicsDropShadow> textShadow() const;
     void fillRectWithConicGradient(const FloatRect&, const Gradient&, const Gradient::ConicData&, const AffineTransform& gradientSpaceTransform);
     BitmapRef& fillBitmap(uint32_t color);
