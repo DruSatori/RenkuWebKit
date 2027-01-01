@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  A view transition, and then a layout that adds and removes the page's scroll bars. Crashed the web process while accelerated
+  compositing is off. Passes if the title becomes PASS.
+-->
+<title>running</title>
+<style>
+html, body { margin: 0; background: #fff; }
+#box { width: 200px; height: 100px; background: #06c; }
+#tall { width: 10px; }
+</style>
+<div id="box"></div><div id="tall"></div><pre id="log"></pre>
+<script>
+const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+const frames = async n => { while (n--) await frame(); };
+const log = text => { document.getElementById("log").textContent += text + "\n"; document.title = text; };
+const test = async () => {
+    const query = new URLSearchParams(location.search);
+    const only = query.get("only"); // "after", "during" or "none": only that part.
+    await new Promise(resolve => setTimeout(resolve, query.get("wait") || 0));
+    const cycle = async () => {
+        for (const height of ["5000px", "0", "5000px", "0"]) {
+            tall.style.height = height;
+            document.body.offsetWidth; // Layout now: adds or removes the vertical scroll bar.
+            await frame();
+        }
+    };
+    if (only !== "during") {
+        if (only !== "none") {
+            const transition = document.startViewTransition(() => { box.style.background = "#c60"; });
+            await transition.finished;
+            log("transition finished");
+        }
+        await cycle();
+        log("scroll bars after a transition: fine");
+    }
+    if (only !== "after" && only !== "none") {
+        const transition = document.startViewTransition(() => { box.style.background = "#0a4"; });
+        await transition.ready;
+        await frames(3);
+        await cycle();
+        log("scroll bars during a transition: fine");
+        await transition.finished;
+        await cycle();
+    }
+    log("PASS");
+};
+// A transition is skipped if the window changes its size meanwhile, as it can right after it opened: then once more.
+onload = () => test().catch(() => test()).catch(error => log(`FAIL: ${error}`));
+</script>
