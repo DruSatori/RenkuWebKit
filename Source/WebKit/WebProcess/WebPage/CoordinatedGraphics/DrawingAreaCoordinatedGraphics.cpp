@@ -388,7 +388,7 @@ void DrawingAreaCoordinatedGraphics::updateGeometry(const IntSize& size, Complet
         } else
             display(updateInfo);
         if (!m_layerTreeHost)
-            send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+            send(Messages::DrawingAreaProxy::Update(geometryUpdateID, WTF::move(updateInfo)));
     }
 
     completionHandler();
@@ -572,7 +572,7 @@ void DrawingAreaCoordinatedGraphics::exitAcceleratedCompositingMode()
     } else {
         // If we left accelerated compositing mode before we sent an EnterAcceleratedCompositingMode message to the
         // UI process, we still need to let it know about the new contents, so send an Update message.
-        send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+        send(Messages::DrawingAreaProxy::Update(displayUpdateID, WTF::move(updateInfo)));
     }
 }
 
@@ -637,7 +637,7 @@ void DrawingAreaCoordinatedGraphics::display()
         send(Messages::DrawingAreaProxy::ExitAcceleratedCompositingMode(0, WTF::move(updateInfo)));
         m_compositingAccordingToProxyMessages = false;
     } else
-        send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+        send(Messages::DrawingAreaProxy::Update(displayUpdateID, WTF::move(updateInfo)));
 #endif
     m_isWaitingForDidUpdate = true;
     m_scheduledWhileWaitingForDidUpdate = false;
@@ -808,7 +808,7 @@ void DrawingAreaCoordinatedGraphics::sendPendingUpdate()
         send(Messages::DrawingAreaProxy::ExitAcceleratedCompositingMode(0, WTF::move(updateInfo)));
         m_compositingAccordingToProxyMessages = false;
     } else
-        send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+        send(Messages::DrawingAreaProxy::Update(displayUpdateID, WTF::move(updateInfo)));
 }
 #endif
 
