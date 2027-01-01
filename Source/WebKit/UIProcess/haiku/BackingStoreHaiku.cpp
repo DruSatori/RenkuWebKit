@@ -82,15 +82,26 @@ void BackingStore::incorporateUpdate(UpdateInfo&& updateInfo)
         return;
     }
 
-    auto bitmapData = ShareableBitmap::create(std::move(*updateInfo.bitmapHandle));
-    if (!bitmapData)
-        return;
-    auto bitmap = bitmapData->createPlatformImage();
+    // The web process does not draw into the bitmap before it hears that this update is done (DisplayDidRefresh), and
+    // DrawBitmap() below waits for app_server. A bitmap without a name is for this update alone.
+    PlatformImagePtr bitmap;
+    if (updateInfo.keptBitmapIdentifier && updateInfo.keptBitmapIdentifier == m_keptBitmapIdentifier)
+        bitmap = m_keptBitmap;
+    else {
+        auto bitmapData = ShareableBitmap::create(std::move(*updateInfo.bitmapHandle));
+        if (!bitmapData)
+            return;
+        bitmap = bitmapData->createPlatformImage();
+        if (updateInfo.keptBitmapIdentifier && bitmap->IsValid()) {
+            m_keptBitmap = bitmap;
+            m_keptBitmapIdentifier = updateInfo.keptBitmapIdentifier;
+        }
+    }
 
 #if ASSERT_ENABLED
     IntSize updateSize = updateInfo.updateRectBounds.size();
     updateSize.scale(m_deviceScaleFactor);
-    ASSERT(IntRect({ }, bitmapData->size()).contains(IntRect({ }, updateSize))); // the web process reuses a larger bitmap
+    ASSERT(bitmap->Bounds().Contains(BRect(IntRect({ }, updateSize)))); // the web process reuses a larger bitmap
 #endif
 
     scroll(updateInfo.scrollRect, updateInfo.scrollOffset);

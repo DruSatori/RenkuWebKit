@@ -369,6 +369,15 @@ void DrawingAreaCoordinatedGraphics::updateGeometry(const IntSize& size, Complet
         m_layerTreeHost->sizeDidChange();
     else {
         m_dirtyRegion = IntRect(IntPoint(), size);
+#if PLATFORM(HAIKU)
+        // The bitmap only grows. Let it go once more than half of it cannot be needed any more.
+        if (m_updateBitmap) {
+            IntSize largest = size;
+            largest.scale(webPage->corePage()->deviceScaleFactor());
+            if (m_updateBitmap->size().unclampedArea() > 2 * largest.unclampedArea())
+                releaseUpdateBitmap();
+        }
+#endif
         UpdateInfo updateInfo;
         if (m_isPaintingSuspended) {
 #if PLATFORM(HAIKU)
@@ -696,6 +705,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
             IntSize size = m_updateBitmap ? bitmapSize.expandedTo(m_updateBitmap->size()) : bitmapSize;
             m_updateContext = nullptr;
             m_updateBitmap = ShareableBitmap::create({ size });
+            m_updateBitmapIdentifier = WTF::UUID::createVersion4();
         }
         bitmap = m_updateBitmap;
     }
@@ -731,6 +741,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
             m_updateContext = bitmap->createGraphicsContext();
         graphicsContext = m_updateContext.get();
         m_updateBitmapInFlight = true;
+        updateInfo.keptBitmapIdentifier = m_updateBitmapIdentifier;
     } else {
         ownedContext = bitmap->createGraphicsContext();
         graphicsContext = ownedContext.get();
@@ -801,6 +812,18 @@ void DrawingAreaCoordinatedGraphics::sendPendingUpdate()
 }
 #endif
 
+#if PLATFORM(HAIKU)
+/** Lets go of the kept bitmap; the next update makes a new one. */
+void DrawingAreaCoordinatedGraphics::releaseUpdateBitmap()
+{
+    sendPendingUpdate(); // which still has to wait for app_server to draw into it
+    m_updateContext = nullptr;
+    m_updateBitmap = nullptr;
+    // m_updateBitmapInFlight stays: the answer to an update on its way would otherwise be taken for that to the first one
+    // with the new bitmap.
+}
+#endif
+
 void DrawingAreaCoordinatedGraphics::forceUpdate()
 {
     if (m_isWaitingForDidUpdate || m_layerTreeHost)
@@ -814,6 +837,9 @@ void DrawingAreaCoordinatedGraphics::didDiscardBackingStore()
 {
     // Ensure the next update will cover the entire view, since the UI process discarded its backing store.
     m_dirtyRegion = m_webPage->bounds();
+#if PLATFORM(HAIKU)
+    releaseUpdateBitmap(); // the page has been hidden for a while
+#endif
 }
 
 #if ENABLE(DAMAGE_TESTING)
