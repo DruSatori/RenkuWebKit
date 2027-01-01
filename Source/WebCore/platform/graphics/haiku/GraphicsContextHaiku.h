@@ -227,20 +227,21 @@ public:
     class DrawingScope {
         WTF_MAKE_NONCOPYABLE(DrawingScope);
     public:
-        // Text: bounds contain its shadow, if there is one. And it has a limit of its own for repeated calls, as it looks different under a
-        // mask: a box should not have both.
+        // Text, Path: have a limit of their own for repeated calls, as they look different under a mask: a box should not have both.
+        // Text: bounds contain its shadow, if there is one.
         // Video: sees to rounded clips itself, wherever it is.
-        enum class Kind : uint8_t { Shape, Text, Video };
+        enum class Kind : uint8_t { Shape, Path, Text, Video };
         DrawingScope(GraphicsContextHaiku&, const FloatRect& bounds, Kind = Kind::Shape);
         ~DrawingScope();
     private:
         GraphicsContextHaiku& m_context;
         unsigned m_pushedStates { 0 }; // none: the drawing goes to the view as it is
     };
+    FloatRect boundsForDrawing(const Path&, float reach = 0) const;
     bool m_isForImageBuffer { false };
     std::optional<Vector<WaitingCall>> m_keptCalls; // what waits, while a DrawingScope leaves out some of it
     size_t m_replayedCalls { 0 }; // by DrawingScopes since something waits
-    size_t m_replayedTextCalls { 0 }; // likewise for text
+    size_t m_replayedSoftCalls { 0 }; // likewise for text and paths
     mutable Vector<WaitingCall> m_waitingCalls; // for m_view
 
     CachedState m_cached;

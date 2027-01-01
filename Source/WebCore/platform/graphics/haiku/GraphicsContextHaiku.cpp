@@ -478,7 +478,7 @@ void GraphicsContextHaiku::addWaitingCall(WaitingCall&& waiting)
 {
     static constexpr size_t mostWaitingCalls = 1024;
     if (m_waitingCalls.isEmpty())
-        m_replayedCalls = m_replayedTextCalls = 0;
+        m_replayedCalls = m_replayedSoftCalls = 0;
     if (m_waitingCalls.size() >= mostWaitingCalls)
         sendWaitingCalls();
     m_waitingCalls.append(WTF::move(waiting));
@@ -642,9 +642,8 @@ bool GraphicsContextHaiku::RoundedClip::covers(const FloatRect& drawn) const
 // after which everything is handed over once, and the drawings that follow go to the view directly.
 // Masks that were sent already stay. What the drawing itself changes in the state is noted and waits, too.
 //
-// Rectangles and bitmaps come out the same with a full mask and without one. Text does not: app_server cannot do subpixel
-// antialiasing under a mask. Without it the text looks as it does where nothing is clipped (see drawsOnPage()).
-// Not for shapes with curves, which would change in the same way.
+// Rectangles and bitmaps come out the same with a full mask and without one. Text and shapes do not: app_server cannot do subpixel
+// antialiasing under a mask. Without it they look as they do where nothing is clipped (see drawsOnPage()).
 GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, const FloatRect& bounds, Kind kind)
     : m_context(context)
 {
@@ -668,9 +667,9 @@ GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, 
     }
     static constexpr size_t mostReplayedCalls = 64; // see Tools/haiku-tests/clips/many-in-box.html
     if (kind != Kind::Video) { // It is one drawing, and its mask is the dearest.
-        static constexpr size_t mostReplayedTextCalls = 4096;
-        size_t& replayedCalls = kind == Kind::Text ? context.m_replayedTextCalls : context.m_replayedCalls;
-        if (replayedCalls + waiting.size() > (kind == Kind::Text ? mostReplayedTextCalls : mostReplayedCalls)) {
+        static constexpr size_t mostReplayedSoftCalls = 4096;
+        size_t& replayedCalls = kind != Kind::Shape ? context.m_replayedSoftCalls : context.m_replayedCalls;
+        if (replayedCalls + waiting.size() > (kind != Kind::Shape ? mostReplayedSoftCalls : mostReplayedCalls)) {
             context.willDraw();
             return;
         }
@@ -870,9 +869,26 @@ void GraphicsContextHaiku::strokeRect(const FloatRect& rect, float width)
     setPenSize(oldSize);
 }
 
+// What a path can touch, with a pixel for its soft edge. Path::fastBoundingRect() doesn't contain all of an arc. Only asked for if something waits.
+FloatRect GraphicsContextHaiku::boundsForDrawing(const Path& path, float reach) const
+{
+    if (!isWaiting())
+        return { };
+    FloatRect bounds = boxContaining(*path.platformPath());
+    bounds.inflate(reach + 1);
+    return bounds;
+}
+
 void GraphicsContextHaiku::strokePath(const Path& path)
 {
-    willDraw();
+    // A mitre can be as long as the limit allows, a square cap reaches as far as the corner of a square.
+    const auto& lineMode = m_cached.lineMode;
+    const float longest = !lineMode || lineMode->join == B_MITER_JOIN ? std::max(lineMode ? lineMode->miterLimit : 10.f, 1.5f) : 1.5f;
+    std::optional<DrawingScope> drawing;
+    if (drawsOnPage())
+        drawing.emplace(*this, boundsForDrawing(path, std::max(strokeThickness(), 1.f) / 2 * longest), DrawingScope::Kind::Path);
+    else
+        willDraw();
     HGTRACE(("strokePath: (--todo print values)\n"));
     FloatRect strokeBounds = path.fastBoundingRect();
     strokeBounds.inflate(strokeThickness());
@@ -1093,7 +1109,13 @@ void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::
 
 void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect, const Color& color)
 {
-    willDraw();
+    FloatRect bounds = roundRect.rect();
+    bounds.inflate(1); // its soft edge
+    std::optional<DrawingScope> drawing;
+    if (drawsOnPage())
+        drawing.emplace(*this, bounds, DrawingScope::Kind::Path);
+    else
+        willDraw();
     HGTRACE(("fillRoundedRectImpl: [%f:%f] [%f:%f]\n", roundRect.rect().x(), roundRect.rect().y(), roundRect.rect().width(), roundRect.rect().height()));
     if (!color.isVisible())
         return;
@@ -1193,7 +1215,11 @@ void GraphicsContextHaiku::fillRectWithRoundedHole(const FloatRect& rect, const 
 
 void GraphicsContextHaiku::fillPath(const Path& path)
 {
-    willDraw();
+    std::optional<DrawingScope> drawing;
+    if (drawsOnPage())
+        drawing.emplace(*this, boundsForDrawing(path), DrawingScope::Kind::Path);
+    else
+        willDraw();
 #if 0
     TextStream ts;
     ts << "fillPath " << path;
