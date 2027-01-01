@@ -270,9 +270,11 @@ public:
                 return false;
 
             Locker locker { AdoptLock, messageHandlerObserverLock() };
-            Vector<JSONLogValue> values { ConsoleLogValue<Argument>::toValue(arguments)... };
-            for (MessageHandlerObserver& observer : messageHandlerObservers())
-                observer.handleLogMessage(channel, level, logLocation, values);
+            if (!messageHandlerObservers().isEmpty()) { // Making texts of the arguments takes time.
+                Vector<JSONLogValue> values { ConsoleLogValue<Argument>::toValue(arguments)... };
+                for (MessageHandlerObserver& observer : messageHandlerObservers())
+                    observer.handleLogMessage(channel, level, logLocation, values);
+            }
         }
 
         if (!m_enabled)
