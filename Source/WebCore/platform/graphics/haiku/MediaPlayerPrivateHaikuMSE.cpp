@@ -518,6 +518,7 @@ void MediaPlayerPrivateHaikuMSE::logInterval(ASCIILiteral reason)
     if (!shouldLogStatistics())
         return;
     const Logged last = restartInterval();
+    const auto gaps = m_presenter->takeGaps();
     // A new decoder counts from 0.
     const uint32_t skipped = m_logged.decoderDropped - (m_logged.decoderDropped >= last.decoderDropped ? last.decoderDropped : 0);
     const uint32_t shown = m_logged.presenter.shown - last.presenter.shown;
@@ -526,9 +527,12 @@ void MediaPlayerPrivateHaikuMSE::logInterval(ASCIILiteral reason)
     if (!due || !last.time)
         return;
     const uint32_t paints = m_logged.presenter.paints - last.presenter.paints;
-    SAFE_FPRINTF(stderr, "[mse] interval of %.1f s until %s, %dx%d: %u frames due, %u not seen = %.0f %% (%u skipped, %u not painted in time); %u paints, %.2f ms each\n",
+    // Too long: the next picture came more than half a frame late, or was left out.
+    const int64_t longest = gaps.empty() ? 0 : *std::max_element(gaps.begin(), gaps.end());
+    const auto tooLong = std::count_if(gaps.begin(), gaps.end(), [limit = 1.5 * (m_logged.time - last.time) / due](auto gap) { return gap > limit; });
+    SAFE_FPRINTF(stderr, "[mse] interval of %.1f s until %s, %dx%d: %u frames due, %u not seen = %.0f %% (%u skipped, %u not painted in time); %u paints, %.2f ms each; longest gap %.0f ms, %d gaps too long\n",
         (m_logged.time - last.time) / 1000000.0, reason, static_cast<int>(m_naturalSize.width()), static_cast<int>(m_naturalSize.height()),
-        due, unseen, 100.0 * unseen / due, skipped, unseen - skipped, paints, meanInMilliseconds(m_logged.presenter.paintTime - last.presenter.paintTime, paints));
+        due, unseen, 100.0 * unseen / due, skipped, unseen - skipped, paints, meanInMilliseconds(m_logged.presenter.paintTime - last.presenter.paintTime, paints), longest / 1000.0, static_cast<int>(tooLong));
 }
 
 /** @brief What audio and video did so far, to standard error. At the end, and once a minute. */

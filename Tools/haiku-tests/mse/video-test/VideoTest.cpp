@@ -372,6 +372,20 @@ void testPaintCounter()
     }
     {
         WebCore::VideoPaintCounterHaiku counter;
+        play(counter, time, 10, [](int) { return true; });
+        auto gaps = counter.takeGaps();
+        check(gaps.size() == 9 && std::all_of(gaps.begin(), gaps.end(), [](auto gap) { return gap == frame; }), "gaps: one frame each if all are painted");
+        play(counter, time, 30, [](int i) { return i == 4 || i == 29; });
+        gaps = counter.takeGaps();
+        check(gaps == std::vector<int64_t> { 5 * frame, 25 * frame }, "gaps: from picture to picture, also a very long one, and only once");
+        counter.pagePainted(time += 20000);
+        check(counter.takeGaps().empty(), "gaps: the same picture painted again is none");
+        counter.reset();
+        play(counter, time, 1, [](int) { return true; });
+        check(counter.takeGaps().empty(), "gaps: none over a seek or a pause");
+    }
+    {
+        WebCore::VideoPaintCounterHaiku counter;
         play(counter, time, 100, [](int) { return false; });
         play(counter, time, 1, [](int) { return true; });
         check(!counter.missed(), "never in view before the first paint: none");

@@ -1276,7 +1276,7 @@ void GraphicsContextHaiku::clipRoundedRect(const FloatRoundedRect& rect)
 bool GraphicsContextHaiku::drawOpaqueBitmapInRoundedClips(const BBitmap& bitmap, const FloatRect& rect)
 {
     // In a layer there is an opacity or a blend mode to come, and its view has not the clips from outside.
-    if (!m_bitmap || !m_layers.isEmpty() || !m_cached.roundedClips || m_cached.roundedClips->isEmpty()
+    if (!m_bitmap || !m_layers.isEmpty() || !m_cached.roundedClips
         || alpha() != 1 || compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal } || hasDropShadow())
         return false;
     willDraw();

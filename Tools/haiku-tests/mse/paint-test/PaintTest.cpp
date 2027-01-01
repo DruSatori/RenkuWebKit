@@ -372,6 +372,103 @@ void runRounded()
     }
 }
 
+/**
+ * No rounded clips: the painter's result against what it has to be. Inside the box and the clipping the scaled picture, opaque whatever
+ * was there, and everywhere else the pixels from before: also a larger picture of before, as the bars beside a smaller one.
+ */
+void runSquare()
+{
+    struct Case {
+        const char* name;
+        BRect rect;
+        std::vector<BRect> repaints { };
+        double tx { 0 };
+        double ty { 0 };
+        double zoom { 1 };
+        std::function<void(BView&)> clip { }; // In view pixels, before the transform.
+        std::function<bool(int, int)> isVisible { [](int, int) { return true; } };
+    };
+    std::vector<BRect> pieces;
+    for (int y = 0; y < height; y += 37) {
+        for (int x = 0; x < width; x += 53)
+            pieces.push_back(BRect(x, y, x + 52, y + 36));
+    }
+    const Case cases[] = {
+        { "not scaled", BRect(30, 20, 189, 139) },
+        { "scaled up", BRect(10, 10, 329, 249) },
+        { "scaled to an odd size", BRect(17, 23, 266, 163) },
+        { "scaled down", BRect(30, 20, 109, 79) },
+        { "scaled up, in pieces", BRect(10, 10, 329, 249), pieces },
+        { "not scaled, in pieces", BRect(30, 20, 189, 139), pieces },
+        { "moved, partly out of view", BRect(10, 10, 329, 249), { }, -70, -50 },
+        { "moved, out at the other side", BRect(10, 10, 329, 249), { }, 200, 150 },
+        { "zoomed 1.5 times", BRect(10, 10, 169, 129), { }, 13, 7, 1.5 },
+        { "with a rectangle to clip to", BRect(10, 10, 329, 249), { }, 0, 0, 1, [](BView& v) { v.ClipToRect(BRect(15, 12, 200, 245)); }, [](int x, int y) { return x >= 15 && x <= 200 && y >= 12 && y <= 245; } },
+        { "with a hole in the clipping", BRect(10, 10, 329, 249), { }, 0, 0, 1, [](BView& v) { v.ClipToInverseRect(BRect(12, 12, 60, 60)); }, [](int x, int y) { return x < 12 || x > 60 || y < 12 || y > 60; } },
+    };
+    static auto& painter = *new WebCore::RoundedClipPainterHaiku;
+    BBitmap* source = makeSource(160, 120, Pattern::Noise);
+    for (auto& one : cases) {
+        const BRect place(std::round(one.rect.left * one.zoom + one.tx), std::round(one.rect.top * one.zoom + one.ty),
+            std::round((one.rect.right + 1) * one.zoom + one.tx) - 1, std::round((one.rect.bottom + 1) * one.zoom + one.ty) - 1);
+        BBitmap scaled(place.OffsetToCopy(B_ORIGIN), B_RGB32, true);
+        auto* scaler = new BView(scaled.Bounds(), "", 0, 0);
+        scaled.AddChild(scaler);
+        scaled.Lock();
+        scaler->SetDrawingMode(B_OP_COPY);
+        scaler->DrawBitmap(source, source->Bounds(), scaled.Bounds(), B_FILTER_BITMAP_BILINEAR);
+        scaled.Unlock();
+
+        BBitmap target(BRect(0, 0, width - 1, height - 1), B_RGBA32, true);
+        auto* view = new BView(target.Bounds(), "", 0, 0);
+        auto* plain = new BView(target.Bounds(), "", 0, 0);
+        target.AddChild(view);
+        target.AddChild(plain);
+        target.Lock();
+        view->Sync();
+        // Transparent, half transparent and opaque, all with colors.
+        auto before = [](int x, int y, int channel) -> uint8_t { return channel == 3 ? (x / 16 + y / 16) % 3 * 127 : x * 3 + y * 5 + channel * 70; };
+        auto* bits = static_cast<uint8_t*>(target.Bits());
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                for (int channel = 0; channel < 4; channel++)
+                    bits[y * target.BytesPerRow() + x * 4 + channel] = before(x, y, channel);
+            }
+        }
+        bool isDrawn = true;
+        for (auto& repaint : one.repaints.empty() ? std::vector<BRect> { target.Bounds() } : one.repaints) {
+            view->PushState();
+            view->ClipToRect(repaint);
+            if (one.clip)
+                one.clip(*view);
+            transform(*view, one.tx, one.ty, one.zoom, one.zoom);
+            isDrawn = painter.draw(*view, *plain, *source, one.rect, { }) && isDrawn;
+            view->PopState();
+            view->PopState();
+        }
+        view->Sync();
+        int most = 0, wrongAlpha = 0, wrongOutside = 0;
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                const uint8_t* pixel = bits + y * target.BytesPerRow() + x * 4;
+                if (!place.Contains(BPoint(x, y)) || !one.isVisible(x, y)) {
+                    for (int channel = 0; channel < 4; channel++)
+                        wrongOutside += pixel[channel] != before(x, y, channel);
+                    continue;
+                }
+                const uint8_t* right = static_cast<uint8_t*>(scaled.Bits()) + (y - static_cast<int>(place.top)) * scaled.BytesPerRow() + (x - static_cast<int>(place.left)) * 4;
+                for (int channel = 0; channel < 3; channel++)
+                    most = std::max(most, std::abs(pixel[channel] - right[channel]));
+                wrongAlpha += pixel[3] != 255;
+            }
+        }
+        target.Unlock();
+        const bool isRight = isDrawn && most <= 1 && !wrongAlpha && !wrongOutside; // 1: a scaler that starts elsewhere rounds differently.
+        failures += !isRight;
+        printf("%s: square, %s: drawn %d, largest difference %d, %d not opaque, %d changed outside\n", isRight ? "PASS" : "FAIL", one.name, isDrawn, most, wrongAlpha, wrongOutside);
+    }
+}
+
 void run()
 {
     BBitmap* noise = makeSource(160, 120, Pattern::Noise);
@@ -495,6 +592,7 @@ int main()
     printf("== on transparent ground\n");
     run();
     runRounded();
+    runSquare();
     printf("%s: %d failures\n", failures ? "FAILED" : "PASSED", failures);
     return !!failures;
 }

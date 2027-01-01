@@ -47,6 +47,8 @@ public:
     virtual void paint(GraphicsContext&, const FloatRect&, PaintTarget) = 0;
     /** @brief How many of the frames shown never got to the user's eyes although the video was in view: it could not keep up. */
     virtual uint32_t missedFrames() const = 0;
+    /** @brief The times between new pictures in the page since the last call, in microseconds. */
+    virtual std::vector<int64_t> takeGaps() = 0;
     /** @brief What it has cost so far. Times in microseconds. */
     struct Statistics {
         uint32_t converted { 0 };

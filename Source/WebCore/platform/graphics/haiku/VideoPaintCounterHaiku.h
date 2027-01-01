@@ -10,6 +10,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace WebCore {
 
@@ -41,6 +43,11 @@ public:
         if (m_lastPaint && time - *m_lastPaint <= longestGap)
             m_missed += m_replaced;
         m_lastPaint = time;
+        if (m_isUnpainted) {
+            if (m_lastPicture && m_gaps.size() < mostGaps)
+                m_gaps.push_back(time - *m_lastPicture);
+            m_lastPicture = time;
+        }
         m_replaced = 0;
         m_isUnpainted = false;
     }
@@ -49,6 +56,7 @@ public:
     void reset()
     {
         m_lastPaint.reset();
+        m_lastPicture.reset();
         m_replaced = 0;
         m_isUnpainted = false;
     }
@@ -56,8 +64,18 @@ public:
     /** @brief How many frames were missed. Each of them was shown once with frameShown(). */
     uint32_t missed() const { return m_missed; }
 
+    /**
+     * @brief The times from each new picture painted to the next since the last call: whether playback is even, which the
+     * number of missed frames does not say. Also the long ones that missed() leaves out. No more than mostGaps.
+     */
+    std::vector<int64_t> takeGaps() { return std::exchange(m_gaps, { }); }
+
 private:
+    static constexpr size_t mostGaps = 1000; // More than there are in an interval, for when nobody takes them.
+
     std::optional<int64_t> m_lastPaint;
+    std::optional<int64_t> m_lastPicture; /**< The last paint with a frame that was not painted before. */
+    std::vector<int64_t> m_gaps;
     uint32_t m_replaced { 0 }; /**< Since m_lastPaint. */
     uint32_t m_missed { 0 };
     bool m_isUnpainted { false }; /**< The frame shown now was not painted yet. */

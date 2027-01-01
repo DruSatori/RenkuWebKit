@@ -134,7 +134,7 @@ public:
 
 #if ENABLE(MEDIA_SOURCE)
     /**
-     * @brief Draws an opaque bitmap if there are rounded clips, but nothing else that needs the slow way: see RoundedClipPainterHaiku.
+     * @brief Draws an opaque bitmap if no more than rounded clips and regions limit it, and nothing else needs the slow way: see RoundedClipPainterHaiku.
      * @return false if not, and then nothing is drawn. If true, app_server is done with the bitmap.
      */
     bool drawOpaqueBitmapInRoundedClips(const BBitmap&, const FloatRect&);

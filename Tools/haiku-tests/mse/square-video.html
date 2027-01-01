@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Videos without rounded corners, paused at one picture, for screenshots to compare two builds: ?step=1 to 7. The title says "done" when it can
+  be taken. 1: its own size. 2: enlarged. 3: the whole window with bars. 4: 3, then smaller again (nothing of it may stay in the bars or around it). 5: half
+  transparent, over a coloured page. 6: in an element with opacity and one with a blend mode. 7: drawn into a canvas, which has to be opaque where the picture is and
+  transparent elsewhere; if not, the title says so.
+  Needs fixtures/video/colours-709.mp4 (video-test/make-fixtures.sh).
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 0; background: repeating-linear-gradient(45deg, #cde 0 20px, #edc 20px 40px); height: 1200px }
+#box { position: absolute; left: 40px; top: 30px; width: 640px; height: 360px } video { width: 100%; height: 100%; display: block; object-fit: contain }
+</style>
+<div id="box"><video id="video" muted></video></div>
+<script>
+const step = +(new URLSearchParams(location.search).get("step") ?? 1), pause = time => new Promise(done => setTimeout(done, time));
+(async () => {
+    const source = new MediaSource; video.src = URL.createObjectURL(source); await new Promise(done => source.onsourceopen = done);
+    const buffer = source.addSourceBuffer('video/mp4; codecs="avc1.64001f"'); buffer.appendBuffer(await (await fetch("fixtures/video/colours-709.mp4")).arrayBuffer());
+    await new Promise(done => buffer.onupdateend = done);
+    video.currentTime = 1.5; await new Promise(done => video.onseeked = done); await pause(300);
+    const whole = () => box.style.cssText = "position: fixed; inset: 0; width: auto; height: auto; background: #000";
+    if (step === 2) box.style.cssText = "width: 901px; height: 507px";
+    if (step === 3 || step === 4) whole();
+    if (step === 4) { await pause(400); box.style.cssText = "left: 200px; top: 100px; width: 500px; height: 400px"; }
+    if (step === 5) video.style.opacity = .5;
+    if (step === 6) { box.style.cssText = "opacity: .8; width: 800px; height: 450px"; video.style.mixBlendMode = "multiply"; }
+    if (step === 7) {
+        const canvas = document.createElement("canvas"); canvas.width = 700; canvas.height = 400; canvas.style.cssText = "position: absolute; left: 60px; top: 420px"; document.body.append(canvas);
+        const context = canvas.getContext("2d"); context.drawImage(video, 20, 10, 600, 338);
+        const at = (x, y) => [...context.getImageData(x, y, 1, 1).data].join(), inside = at(300, 150), outside = at(660, 380);
+        if (!/,255$/.test(inside) || outside !== "0,0,0,0")
+            throw `inside ${inside}, outside ${outside}`;
+    }
+    await pause(500); document.title = "done";
+})().catch(error => document.title = `done FAIL ${error}`);
+</script>

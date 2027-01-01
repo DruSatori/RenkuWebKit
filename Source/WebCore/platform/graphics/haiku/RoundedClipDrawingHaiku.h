@@ -26,6 +26,9 @@ namespace WebCore {
  * slower. But the mask only matters at the rim: the corners, and edges that are not on whole pixels. So the inside is drawn by
  * another view of the same target, which has no mask. The rim is scaled in the same way into a small bitmap first, tile by
  * tile, and goes from there through the mask, unscaled: masking a part of the large bitmap would still go through all of it.
+ *
+ * Without rounded clips all is inside. That is still faster than drawVideoBitmap(), which has to keep what a mask covers in part:
+ * the black it puts under a scaled bitmap, for the alpha, is blended pixel by pixel. Here it can be copied.
  */
 class RoundedClipPainterHaiku {
 public:
@@ -33,12 +36,12 @@ public:
      * @brief Draws @a bitmap into @a rect of @a masked, or returns false and draws nothing: then the usual way has to do.
      * @param masked the view with the clips, in the state to draw in. Its bitmap and the calling thread's lock on it stay.
      * @param plain a view of the same size on the same target, without transform, clips or anything else set.
-     * @param clips all that made the mask of @a masked. The rest of its clipping is a region, and app_server knows that.
+     * @param clips all that made the mask of @a masked; none if it has no mask. The rest of its clipping is a region, and app_server knows that.
      */
     bool draw(BView& masked, BView& plain, const BBitmap& bitmap, BRect rect, std::span<const RoundedClipHaiku> clips)
     {
         auto place = wholePixelsForBitmap(masked.TransformTo(B_VIEW_COORDINATES), rect);
-        if (!place || clips.empty())
+        if (!place)
             return false;
         BRegion inside;
         BRegion rim;

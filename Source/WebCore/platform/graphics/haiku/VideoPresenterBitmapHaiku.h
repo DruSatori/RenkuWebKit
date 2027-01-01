@@ -38,6 +38,7 @@ private:
     void setVisible(bool) final;
     void paint(GraphicsContext&, const FloatRect&, PaintTarget) final;
     uint32_t missedFrames() const final { return m_paintCounter.missed(); }
+    std::vector<int64_t> takeGaps() final { return m_paintCounter.takeGaps(); }
     Statistics statistics() const final;
 
     void didConvert(uint64_t number, std::shared_ptr<VideoConverterHaiku::Bitmap>&&);
