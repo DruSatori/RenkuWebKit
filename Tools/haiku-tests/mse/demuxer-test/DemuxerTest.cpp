@@ -21,6 +21,7 @@
 // - the result is the same whether the stream is appended in one piece, in 1000-byte pieces, byte by byte for
 //   the first 5000 bytes then in 7777-byte pieces, or in 3-byte pieces;
 // - WebM: frames of a track are contiguous (PTS + duration = next PTS, give or take the 1 ms timecode rounding);
+// - no frame but those at the beginning of the stream has samples cut off for the encoder delay;
 // - --expect: track ID has FRAMES frames of which SYNC are sync frames; --reordered: track ID has frames with
 //   PTS != DTS (B-frames);
 // - resetParserState() in the middle of a media segment, then appending again from that segment's start, gives
@@ -44,6 +45,7 @@
 
 extern "C" {
 #include <libavformat/avformat.h>
+#include <libavutil/intreadwrite.h>
 #include <libavutil/mem.h>
 }
 
@@ -92,6 +94,9 @@ public:
     void demuxerDidParseSample(MediaSourceDemuxerHaiku::Sample&& sample) final
     {
         check(sample.packet && sample.packet->size > 0, "sample without data");
+        size_t sideDataSize = 0;
+        auto* skipped = av_packet_get_side_data(sample.packet.get(), AV_PKT_DATA_SKIP_SAMPLES, &sideDataSize);
+        check(!skipped || sample.presentationTime <= 0 || !AV_RL32(skipped), "the frame at " + std::to_string(sample.presentationTime) + " loses samples at its start");
         m_result.timeBases[sample.trackID] = { sample.timeBase.numerator, sample.timeBase.denominator };
         m_result.frames[sample.trackID].push_back({ sample.presentationTime, sample.decodeTime, sample.duration, sample.isSync, sample.packet ? sample.packet->size : 0 });
     }
