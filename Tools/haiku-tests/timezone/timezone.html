@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Does JavaScript know the time zone of the system? ?expect=ZONE says which one it should be. Checks the zone's name and offsets, also
+  just before and after the changes of daylight saving time in 2026, in the page and in a worker. The title becomes PASS or FAIL.
+  ?watch shows the current zone every second instead, for changing it in the Time preferences by hand.
+-->
+<title>running</title><pre id="output"></pre>
+<script>
+// Offset in winter (January) and summer (July) in minutes as getTimezoneOffset() has them, and the changes: [UTC, offset before, after].
+const zones = {
+    "UTC": [0, 0],
+    "America/New_York": [300, 240, ["2026-03-08T07:00Z", 300, 240], ["2026-11-01T06:00Z", 240, 300]],
+    "Europe/Berlin": [-60, -120, ["2026-03-29T01:00Z", -60, -120], ["2026-10-25T01:00Z", -120, -60]],
+    "Asia/Kolkata": [-330, -330],
+    "Asia/Kathmandu": [-345, -345],
+    "Australia/Adelaide": [-630, -570, ["2026-04-04T16:30Z", -630, -570], ["2026-10-03T16:30Z", -570, -630]],
+    "Australia/Lord_Howe": [-660, -630, ["2026-04-04T15:00Z", -660, -630], ["2026-10-03T15:30Z", -630, -660]],
+    "America/Santiago": [180, 240, ["2026-04-05T03:00Z", 180, 240], ["2026-09-06T04:00Z", 240, 180]],
+};
+function test(expected, [winter, summer, ...changes]) {
+    const lines = [], check = (name, got, wanted) => lines.push(`${got === wanted ? "PASS" : "FAIL"}: ${name}: ${got}${got === wanted ? "" : `, expected ${wanted}`}`);
+    const offset = text => new Date(text).getTimezoneOffset(), options = new Intl.DateTimeFormat().resolvedOptions();
+    check("Intl", options.timeZone, expected);
+    check("January", offset("2026-01-15T12:00Z"), winter);
+    check("July", offset("2026-07-15T12:00Z"), summer);
+    for (const [when, before, after] of changes) {
+        const change = Date.parse(when);
+        check(`1 s before ${when}`, new Date(change - 1000).getTimezoneOffset(), before);
+        check(`at ${when}`, new Date(change).getTimezoneOffset(), after);
+    }
+    const noon = new Date(2026, 6, 15, 12);
+    check("local noon in July is", noon.getTime(), Date.UTC(2026, 6, 15, 12) + summer * 60000);
+    check("Intl formats it as", new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(noon), "12:00");
+    const sign = summer > 0 ? "-" : "+", minutes = Math.abs(summer), two = n => String(n).padStart(2, "0");
+    check("toString has", noon.toString().includes(`GMT${sign}${two(Math.floor(minutes / 60))}${two(minutes % 60)}`), true);
+    return lines;
+}
+const query = new URLSearchParams(location.search), expected = query.get("expect") || "UTC";
+if (query.has("watch"))
+    setInterval(() => { document.title = output.textContent = `${new Intl.DateTimeFormat().resolvedOptions().timeZone} ${new Date()}`; }, 1000);
+else {
+    const worker = new Worker(URL.createObjectURL(new Blob([`${test}; onmessage = event => postMessage(test(...event.data))`])));
+    worker.postMessage([expected, zones[expected]]);
+    worker.onmessage = event => {
+        const lines = ["In the page", ...test(expected, zones[expected]), "In a worker", ...event.data], failed = lines.filter(line => line.startsWith("FAIL")).length;
+        output.textContent = lines.join("\n");
+        document.title = `${failed ? "FAIL" : "PASS"} ${expected}: ${lines.length - 2 - failed} of ${lines.length - 2}`;
+        fetch("/log", { method: "POST", body: [document.title, ...lines.filter(line => line.startsWith("FAIL"))].join("; ") }).catch(() => { });
+    };
+}
+</script>
