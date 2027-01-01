@@ -40,6 +40,9 @@ typedef struct opaqueCMSampleBuffer *CMSampleBufferRef;
 typedef struct CF_BRIDGED_TYPE(id) __CVBuffer *CVPixelBufferRef;
 #endif
 typedef struct _GstSample GstSample;
+#if PLATFORM(HAIKU)
+struct AVPacket;
+#endif
 typedef const struct opaqueCMFormatDescription *CMFormatDescriptionRef;
 
 namespace WebCore {
@@ -56,6 +59,8 @@ public:
         , RetainPtr<CMSampleBufferRef>
 #elif USE(GSTREAMER)
         , GstSample*
+#elif PLATFORM(HAIKU)
+        , const AVPacket*
 #endif
     >;
     PlatformSample(VariantType&& sample)
@@ -68,6 +73,8 @@ public:
     CMSampleBufferRef cmSampleBuffer() const { return std::get<RetainPtr<CMSampleBufferRef>>(m_sample).get(); }
 #elif USE(GSTREAMER)
     GstSample* gstSample() const { return std::get<GstSample*>(m_sample); }
+#elif PLATFORM(HAIKU)
+    const AVPacket* avPacket() const { return std::get<const AVPacket*>(m_sample); }
 #endif
 
 private:
@@ -129,6 +136,7 @@ public:
         MockSampleBox,
         CMSampleBuffer,
         GStreamerSample,
+        AVPacket,
     };
     virtual Type type() const = 0;
 

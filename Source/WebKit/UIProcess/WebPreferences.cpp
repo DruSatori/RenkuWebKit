@@ -284,6 +284,11 @@ void WebPreferences::registerDefaultUInt32ValueForKey(const String& key, uint32_
 #if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE) && !PLATFORM(PLAYSTATION)
 void WebPreferences::platformInitializeStore()
 {
+#if PLATFORM(HAIKU) && ENABLE(MEDIA_SOURCE)
+    // This default depends on the environment. Registered, it is sent to the WebProcesses, which would otherwise each
+    // find it out for themselves.
+    registerDefaultBoolValueForKey(WebPreferencesKey::mediaSourceEnabledKey(), mediaSourceEnabled());
+#endif
     notImplemented();
 }
 #endif

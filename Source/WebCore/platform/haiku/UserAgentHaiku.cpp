@@ -27,6 +27,7 @@
 #include "config.h"
 #include "UserAgent.h"
 
+#include "MediaSourceSwitchHaiku.h"
 #include "RegistrableDomain.h"
 
 #include <sys/utsname.h>
@@ -97,13 +98,18 @@ String standardUserAgent(const String& applicationName, const String& applicatio
 
 String standardUserAgentForURL(const URL& url)
 {
-    // YouTube's desktop player needs Media Source Extensions, which the Haiku port does not have,
-    // and says "Your browser can't play this video". Its mobile site still serves a progressive
+#if ENABLE(MEDIA_SOURCE)
+    if (isMediaSourceEnabledByDefault())
+        return standardUserAgentStatic();
+#endif
+
+    // YouTube's desktop player needs Media Source Extensions, and says "Your browser can't play this
+    // video" when they are off. Its mobile site still serves a progressive
     // MP4 (itag 18, H.264 + AAC) that MediaPlayerPrivateHaiku plays, and it picks that path for
     // iPhones without MSE. Only used when site-specific quirks are on (WebPage::platformUserAgent).
     // It must claim iOS 17 or later: as of 2026-12-23, m.youtube gives iOS 15/16 Safari only
     // FairPlay HLS and DRM licenses (no itag 18) for nearly all videos, which shows as "can't play".
-    // shortcut: 360p and the mobile layout; drop this once the port implements MSE.
+    // shortcut: 360p and the mobile layout.
     if (RegistrableDomain(url).string() == "youtube.com"_s)
         return "Mozilla/5.0 (iPhone; CPU iPhone OS 17_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"_s;
     return standardUserAgentStatic();

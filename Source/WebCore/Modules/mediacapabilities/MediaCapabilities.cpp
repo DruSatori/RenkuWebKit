@@ -254,6 +254,21 @@ void MediaCapabilities::decodingInfo(ScriptExecutionContext& context, MediaDecod
         return;
     }
 
+#if !ENABLE(ENCRYPTED_MEDIA)
+    // Without EME no key system is supported.
+    if (configuration.keySystemConfiguration) {
+        if (configuration.type != MediaDecodingType::File && configuration.type != MediaDecodingType::MediaSource)
+            promise->reject(ExceptionCode::TypeError);
+        else if (!is<Document>(context))
+            promise->reject(ExceptionCode::InvalidStateError);
+        else if (!context.isSecureContext())
+            promise->reject(ExceptionCode::SecurityError);
+        else
+            promise->resolve<IDLDictionary<MediaCapabilitiesDecodingInfo>>({ { false, false, false }, WTF::move(configuration) });
+        return;
+    }
+#endif
+
     // 4. Let p be a new promise.
     // 5. In parallel, run the create a MediaCapabilitiesInfo algorithm with configuration and resolve p with its result.
     // 6. Return p.

@@ -147,11 +147,13 @@ list(APPEND WebCore_SOURCES
   platform/graphics/haiku/IntRectHaiku.cpp
   platform/graphics/haiku/IntSizeHaiku.cpp
   platform/graphics/haiku/MediaPlayerPrivateHaiku.cpp
+  platform/graphics/haiku/PlatformMediaEngineConfigurationFactoryHaiku.cpp
   platform/graphics/haiku/NativeImageHaiku.cpp
   platform/graphics/haiku/PathHaiku.cpp
   platform/graphics/haiku/PlatformDisplayHaiku.cpp
   platform/graphics/haiku/ShareableBitmapHaiku.cpp
   platform/graphics/haiku/SimpleFontDataHaiku.cpp
+  platform/graphics/haiku/SoundPlayerTeardownHaiku.cpp
   platform/graphics/haiku/SystemFontDatabaseHaiku.cpp
   platform/graphics/haiku/TileHaiku.cpp
   platform/graphics/haiku/TiledBackingStoreHaiku.cpp
@@ -265,6 +267,27 @@ if (ENABLE_VIDEO)
     )
 endif ()
 
+# Media Source Extensions: FFmpeg (ffmpeg6_devel) demuxes the appended fMP4/WebM and decodes audio and video;
+# see MediaSourceDemuxerHaiku.h, VideoDecoderHaiku.h and AudioRendererHaiku.h.
+if (ENABLE_MEDIA_SOURCE)
+    list(APPEND WebCore_SOURCES
+        platform/graphics/haiku/AudioDecoderHaiku.cpp
+        platform/graphics/haiku/AudioOutputSoundPlayerHaiku.cpp
+        platform/graphics/haiku/AudioRendererHaiku.cpp
+        platform/graphics/haiku/AudioTempoHaiku.cpp
+        platform/graphics/haiku/MediaPlayerPrivateHaikuMSE.cpp
+        platform/graphics/haiku/MediaSourceDemuxerHaiku.cpp
+        platform/graphics/haiku/MediaSourcePrivateHaiku.cpp
+        platform/graphics/haiku/SourceBufferPrivateHaiku.cpp
+        platform/graphics/haiku/VideoConverterHaiku.cpp
+        platform/graphics/haiku/VideoDecoderHaiku.cpp
+        platform/graphics/haiku/VideoPresenterBitmapHaiku.cpp
+    )
+    list(APPEND WebCore_LIBRARIES
+        avfilter avformat avcodec avutil swresample swscale
+    )
+endif ()
+
 if (ENABLE_WEB_AUDIO)
     #list(APPEND WebCore_INCLUDE_DIRECTORIES
     #    "${WEBCORE_DIR}/platform/audio/gstreamer"
@@ -314,7 +337,9 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     platform/graphics/haiku/GraphicsContextHaiku.h
     platform/graphics/haiku/ImageBufferDataHaiku.h
+    platform/graphics/haiku/MediaSourceSwitchHaiku.h
     platform/graphics/haiku/PlatformDisplayHaiku.h
+    platform/graphics/haiku/RoundedClipHaiku.h
     platform/graphics/Image.h
 
     inspector/LegacyWebSocketInspectorInstrumentation.h

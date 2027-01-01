@@ -367,6 +367,15 @@ void MediaSourcePrivate::bufferedChanged(PlatformTimeRanges&& buffered)
         m_buffered = WTF::move(buffered);
     }
     notifySeekableRangesChanged();
+
+    // A seek may have been waiting for this, e.g. for endOfStream() to extend the ranges of the shorter tracks. Always
+    // asynchronous: the caller may be MediaSource, in the middle of changing its readyState and duration.
+    m_dispatcher->dispatch([weakThis = ThreadSafeWeakPtr { *this }] {
+        if (RefPtr protectedThis = weakThis) {
+            assertIsCurrent(protectedThis->m_dispatcher.get());
+            protectedThis->tryCompleteWaitForTarget();
+        }
+    });
 }
 
 // seekable is computed from m_duration, m_buffered and m_liveSeekable. Duration is handled by

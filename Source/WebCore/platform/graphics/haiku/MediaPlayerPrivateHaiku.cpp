@@ -25,7 +25,9 @@
 #include "AV1Utilities.h"
 #include "GraphicsContext.h"
 #include "HEVCUtilities.h"
+#include "MediaSilenceHaiku.h"
 #include "NotImplemented.h"
+#include "SoundPlayerTeardownHaiku.h"
 #include "VP9Utilities.h"
 #include "wtf/text/CString.h"
 #include "wtf/NeverDestroyed.h"
@@ -50,9 +52,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
-#include <wtf/Condition.h>
 #include <wtf/Function.h>
-#include <wtf/Lock.h>
 #include <wtf/MainThread.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
@@ -124,40 +124,13 @@ static constexpr bigtime_t stallRetryInterval = 1000000;
 // spent paused (no attempts) does not count against it.
 static constexpr bigtime_t stallTimeout = 30000000;
 static constexpr int stallMinFailures = 3;
-// How long a new BSoundPlayer waits for those of aborted pipelines to be deleted (see waitForSoundPlayerTeardowns()).
-static constexpr Seconds soundPlayerTeardownWait = 2_s;
-
-// BSoundPlayers of aborted pipelines (in this process) that their teardown has not deleted yet.
-static Lock soundPlayerTeardownLock;
-static Condition soundPlayerTeardownDone;
-static int pendingSoundPlayerTeardowns WTF_GUARDED_BY_LOCK(soundPlayerTeardownLock) = 0;
-
-/**
- * @brief Waits up to soundPlayerTeardownWait until no BSoundPlayer of an aborted pipeline is left. Never the main thread.
- *
- * An old player stays connected to the system mixer until its teardown has deleted it, which can take as long as its
- * callback is stuck in a read (18 s seen, ADDON-SERVER-CRASH.md §2). Connecting a new player meanwhile is the overlap
- * seen before media_addon_server's `BTimeSource::GetTime: fBuf == NULL` crash, so a new player waits a little for it;
- * not longer, as audio should not stay out for as long as an old player is stuck. Mitigation, not a proven fix.
- */
+/** @brief waitForSoundPlayerTeardowns(), logged. */
 static void waitForSoundPlayerTeardowns(const void* pipeline)
 {
-    ASSERT(!isMainThread());
-    bigtime_t start = system_time();
-    int pending;
-    bool done;
-    {
-        Locker locker { soundPlayerTeardownLock };
-        pending = pendingSoundPlayerTeardowns;
-        if (!pending)
-            return;
-        done = soundPlayerTeardownDone.waitFor(soundPlayerTeardownLock, soundPlayerTeardownWait, [] {
-            assertIsHeld(soundPlayerTeardownLock);
-            return !pendingSoundPlayerTeardowns;
-        });
+    if (auto wait = waitForSoundPlayerTeardowns(); wait.pending) {
+        mediaLog(pipeline, "sound player: waited %.3f s for %d earlier sound player(s) to be deleted%s", wait.duration.seconds(),
+            wait.pending, wait.isDone ? "" : ", timed out, going ahead");
     }
-    mediaLog(pipeline, "sound player: waited %.3f s for %d earlier sound player(s) to be deleted%s", (system_time() - start) / 1000000.0,
-        pending, done ? "" : ", timed out, going ahead");
 }
 
 template<typename T>
@@ -262,6 +235,7 @@ public:
     const WeakPtr<MediaPlayerPrivate> owner; // created on the main thread, dereferenced only there
     const String url;
     const bool isLocalFile; // a read error of a local file is always the end of the stream
+    const bool isSilenced { isMediaSilenced() }; // read here, as playCallback() runs in real time
     thread_id loaderThread { -1 }; // set by the main thread before the loader runs
     thread_id videoThreadID { -1 }; // set by the loader
 
@@ -277,7 +251,7 @@ public:
     BMediaTrack* audioTrack { nullptr };
     BMediaTrack* videoTrack { nullptr };
     BSoundPlayer* soundPlayer { nullptr };
-    bool soundPlayerCounted { false }; // controlLock; counted in pendingSoundPlayerTeardowns (see countAbortedSoundPlayer())
+    bool soundPlayerCounted { false }; // controlLock; counted with soundPlayerTeardownBegan() (see countAbortedSoundPlayer())
     // An audio track whose BSoundPlayer failed at load; controlLock. Not audioTrack (so the video plays on the system
     // clock) until "media audio" has created a player for it, once, on the first play() (see retryAudio()).
     BMediaTrack* pendingAudioTrack { nullptr };
@@ -519,9 +493,12 @@ MediaPlayerPrivate::~MediaPlayerPrivate()
 }
 
 #if ENABLE(MEDIA_SOURCE)
-void MediaPlayerPrivate::load(const URL& url, const LoadOptions&, WebCore::MediaSourcePrivateClient&)
+void MediaPlayerPrivate::load(const URL&, const LoadOptions&, WebCore::MediaSourcePrivateClient&)
 {
-    load(url.string());
+    // MediaSource is MediaPlayerPrivateHaikuMSE's; supportsType() never selects this engine for one.
+    cancelLoad();
+    m_networkState = MediaPlayer::NetworkState::FormatError;
+    m_player.networkStateChanged();
 }
 #endif
 
@@ -593,8 +570,7 @@ void MediaPlayerPrivate::Pipeline::countAbortedSoundPlayer()
     if (!abort || !soundPlayer || soundPlayerCounted)
         return;
     soundPlayerCounted = true;
-    Locker locker { soundPlayerTeardownLock };
-    pendingSoundPlayerTeardowns++;
+    soundPlayerTeardownBegan();
 }
 
 /** @brief Stops all threads of an aborted pipeline and frees its Media Kit objects. Not on the main thread. */
@@ -629,11 +605,8 @@ void MediaPlayerPrivate::Pipeline::shutDown()
         sound->Stop();
         delete sound;
     }
-    if (counted) {
-        Locker locker { soundPlayerTeardownLock };
-        pendingSoundPlayerTeardowns--;
-        soundPlayerTeardownDone.notifyAll();
-    }
+    if (counted)
+        soundPlayerTeardownEnded();
     bigtime_t soundDeleted = system_time();
 
     if (videoThreadID >= 0)
@@ -682,7 +655,7 @@ void MediaPlayerPrivate::Pipeline::playCallback(void* cookie, void* buffer,
             filled = pipeline->readAudio(buffer, size, format);
         pipeline->mediaLock.Unlock();
     }
-    if (!filled)
+    if (!filled || pipeline->isSilenced)
         memset(buffer, format.format == media_raw_audio_format::B_AUDIO_UCHAR ? 128 : 0, size);
 }
 
@@ -1487,6 +1460,10 @@ static bool canDecodeCodec(StringView codec)
 MediaPlayer::SupportsType MediaPlayerPrivate::supportsType(const MediaEngineSupportParameters& parameters)
 {
     if (!parameters.type)
+        return MediaPlayer::SupportsType::IsNotSupported;
+
+    // MediaSource playback is MediaPlayerPrivateHaikuMSE's.
+    if (parameters.platformType == PlatformMediaDecodingType::MediaSource)
         return MediaPlayer::SupportsType::IsNotSupported;
 
     if (!mimeTypeCache().contains(parameters.type->essence()))

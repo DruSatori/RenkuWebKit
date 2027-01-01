@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  navigator.mediaCapabilities on Haiku: what it answers, and whether that is true. Every line goes to the console, the page and /log.
+  ?mode=ask (default): the answers alone. With &mse=off for a browser with MSE switched off.
+  ?mode=files: plays the files of make-files.sh and compares with the answers.
+  ?mode=clips: plays the 720p60, 1080p30 and 1080p60 clips of video-bench/make-clips.sh, with MSE and as files, and counts the
+    frames that were not shown. The window has to be larger than 1920x1080.
+  &only=TEXT: only the files or clips with TEXT in the name.
+  &cards: before and after each clip the window is purple for 3 s, for a script that looks whether it can be seen.
+-->
+<title>running</title>
+<style>body { margin: 0; font: 12px monospace; } video { display: block; } pre { margin: 4px; }</style>
+<video id="video" muted></video><pre id="output"></pre>
+<script>
+const query = new URLSearchParams(location.search);
+const isMSEOn = query.get("mse") !== "off";
+let checks = 0, failures = 0, sending = Promise.resolve();
+const log = line => {
+    output.textContent += line + "\n";
+    console.log(line);
+    sending = sending.then(() => fetch("/log", { method: "POST", body: line })).catch(() => { });
+};
+const check = (isGood, line) => { checks++; failures += !isGood; log(`${isGood ? "PASS" : "FAIL"}: ${line}`); return isGood; };
+const pause = time => new Promise(resolve => setTimeout(resolve, time));
+const until = async (condition, seconds) => {
+    for (const end = performance.now() + seconds * 1000; !condition() && performance.now() < end;)
+        await pause(20);
+    return condition();
+};
+
+/** decodingInfo() for one content type, as video or audio by its beginning; more goes into its configuration. "TypeError" and the like if it rejects. */
+async function ask(type, contentType, more = {}) {
+    const isVideo = contentType.startsWith("video/");
+    const configuration = isVideo ? { contentType, width: 1280, height: 720, bitrate: 2000000, framerate: 30, ...more } : { contentType, ...more };
+    try {
+        return await navigator.mediaCapabilities.decodingInfo({ type, [isVideo ? "video" : "audio"]: configuration });
+    } catch (error) {
+        return error.name;
+    }
+}
+const text = info => typeof info === "string" ? info : `${info.supported ? "supported" : "not supported"}${info.smooth ? ", smooth" : ""}${info.powerEfficient ? ", efficient" : ""}`;
+
+const av1 = "video/mp4; codecs=\"av01.0.09M.08\"", h264 = "video/mp4; codecs=\"avc1.64002a\"", vp9 = "video/webm; codecs=\"vp09.00.41.08\"";
+const aac = "audio/mp4; codecs=\"mp4a.40.2\"", opus = "audio/webm; codecs=\"opus\"";
+
+async function testAnswers() {
+    log(`=== answers, MSE ${isMSEOn ? "on" : "off"}`);
+    check(isMSEOn === !!window.MediaSource, `MediaSource is ${window.MediaSource ? "there" : "missing"}`);
+    // Containers with exactly one codec, as the API wants it.
+    const types = [av1, h264, vp9, aac, opus, "video/mp4; codecs=\"avc1.42001e\"", "video/mp4; codecs=\"avc1.6e0028\"", "video/mp4; codecs=\"av01.0.13M.10\"", "video/mp4; codecs=\"av01.2.13M.12\"",
+        "video/mp4; codecs=\"hvc1.1.6.L93.B0\"", "video/mp4; codecs=\"vp09.00.10.08\"", "video/webm; codecs=\"vp8\"", "video/webm; codecs=\"vp9\"", "video/webm; codecs=\"vp09.02.51.10.01.09.16.09.00\"",
+        "video/webm; codecs=\"av01.0.04M.08\"", "video/webm; codecs=\"avc1.42001e\"", "audio/mp4; codecs=\"mp4a.40.5\"", "audio/mp4; codecs=\"opus\"", "audio/mp4; codecs=\"flac\"", "audio/mp4; codecs=\"ac-3\"",
+        "audio/webm; codecs=\"vorbis\"", "audio/ogg; codecs=\"vorbis\"", "audio/mpeg", "audio/wav", "audio/flac", "video/mp4; codecs=\"av99.0.05M.08\"", "video/x-nonsense"];
+    for (const type of types) {
+        const stream = await ask("media-source", type), expected = isMSEOn && MediaSource.isTypeSupported(type);
+        check(stream.supported === expected, `media-source ${type}: ${text(stream)}; isTypeSupported ${expected}`);
+        const file = await ask("file", type), playable = video.canPlayType(type);
+        check(file.supported === (/codecs/.test(type) ? playable === "probably" : playable !== ""), `file ${type}: ${text(file)}; canPlayType "${playable}"`);
+    }
+    const isARM = /arm64/.test(navigator.userAgent); // which has a lower limit for smooth; navigator.platform is "Haiku" everywhere
+    // Everything else about the answers, for the kind of source that is there in any case.
+    for (const type of isMSEOn ? ["file", "media-source"] : ["file"]) {
+        for (const [name, contentType, width, height, framerate, isSmooth] of [["480p30", h264, 854, 480, 30, true], ["720p24", h264, 1280, 720, 24, true], ["720p30", h264, 1280, 720, 30, true], ["720p30 upright", h264, 720, 1280, 30, true],
+            ["720p50", h264, 1280, 720, 50, !isARM], ["720p60", h264, 1280, 720, 60, !isARM], ["1080p24", h264, 1920, 1080, 24, !isARM], ["1080p30", h264, 1920, 1080, 30, !isARM], ["1088p30", h264, 1920, 1088, 30, !isARM],
+            ["1080p30 upright", h264, 1080, 1920, 30, !isARM], ["1080p50", h264, 1920, 1080, 50, false], ["1080p60", h264, 1920, 1080, 60, false], ["1440p24", h264, 2560, 1440, 24, false], ["2160p60", h264, 3840, 2160, 60, false],
+            ["VP9 720p60", vp9, 1280, 720, 60, !isARM], ["VP9 1080p30", vp9, 1920, 1080, 30, !isARM], ["VP9 1080p60", vp9, 1920, 1080, 60, false], ["AV1 480p30", av1, 854, 480, 30, true], ["AV1 720p30", av1, 1280, 720, 30, true], ["AV1 720p60", av1, 1280, 720, 60, !isARM], ["AV1 1080p60", av1, 1920, 1080, 60, false]]) {
+            const info = await ask(type, contentType, { width, height, framerate });
+            check(info.supported && info.smooth === isSmooth && !info.powerEfficient, `${type} ${name}: ${text(info)}`);
+        }
+        const sound = await ask(type, aac, { channels: "2", samplerate: 48000 });
+        check(sound.supported && sound.smooth && sound.powerEfficient, `${type} AAC: ${text(sound)}`);
+        const both = await navigator.mediaCapabilities.decodingInfo({ type, video: { contentType: h264, width: 1280, height: 720, bitrate: 1, framerate: 30 }, audio: { contentType: aac } });
+        check(both.supported && both.smooth && !both.powerEfficient, `${type} H.264 with AAC: ${text(both)}`);
+        const half = await navigator.mediaCapabilities.decodingInfo({ type, video: { contentType: h264, width: 1280, height: 720, bitrate: 1, framerate: 30 }, audio: { contentType: "audio/mp4; codecs=\"ac-3\"" } });
+        check(!half.supported && !half.smooth && !half.powerEfficient, `${type} H.264 with AC-3: ${text(half)}`);
+        for (const more of [{ transferFunction: "pq" }, { transferFunction: "hlg" }, { colorGamut: "rec2020" }, { colorGamut: "p3" }, { hdrMetadataType: "smpteSt2086" }])
+            check((await ask(type, vp9, more)).supported === false, `${type} VP9 with ${JSON.stringify(more)}: not supported`);
+        check((await ask(type, vp9, { transferFunction: "srgb", colorGamut: "srgb" })).supported, `${type} VP9 with srgb: supported`);
+        check(await ask(type, h264, { framerate: 0 }) === "TypeError" && await ask(type, "video/mp4") === "TypeError" && await ask(type, "video/mp4; codecs=\"avc1.42001e, mp4a.40.2\"") === "TypeError", `${type}: no frame rate, no codec and two codecs are TypeErrors`);
+    }
+    // There is no EME, so whatever the key system, it is not supported.
+    const encrypted = async (type, keySystemConfiguration) => {
+        const video = { contentType: h264, width: 1280, height: 720, bitrate: 1, framerate: 30 };
+        return text(await navigator.mediaCapabilities.decodingInfo({ type, video, keySystemConfiguration }).catch(error => error.name));
+    };
+    for (const type of ["file", "media-source"]) {
+        for (const keySystem of ["org.w3.clearkey", "com.widevine.alpha", "nonsense", ""])
+            check(await encrypted(type, { keySystem }) === (isSecureContext ? "not supported" : "SecurityError"), `${type} encrypted with "${keySystem}": ${await encrypted(type, { keySystem })}`);
+        check(await encrypted(type, { }) === "TypeError" && await encrypted(type, null) === await encrypted(type, { }), `${type} encrypted without a keySystem: TypeError`);
+        check(await encrypted(type, undefined) === (type === "file" || isMSEOn ? "supported, smooth" : "not supported"), `${type} with keySystemConfiguration undefined: ${await encrypted(type, undefined)}, as without it`);
+    }
+    const worker = new Worker(URL.createObjectURL(new Blob([`(async () => {
+        const configuration = { type: "file", audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' } };
+        const ask = more => navigator.mediaCapabilities.decodingInfo({ ...configuration, ...more }).then(info => info.supported, error => error.name);
+        postMessage([await ask(), await ask({ keySystemConfiguration: { keySystem: "org.w3.clearkey" } })].join());
+    })()`])));
+    const answers = await new Promise(resolve => { worker.onmessage = event => resolve(event.data); worker.onerror = () => resolve("error"); setTimeout(() => resolve("no answer"), 5000); });
+    check(answers === "true,InvalidStateError", `in a worker, clear and encrypted: ${answers}`);
+}
+
+/** The colour in the middle of the video. */
+function colour() {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d");
+    context.drawImage(video, video.videoWidth / 2, video.videoHeight / 2, 1, 1, 0, 0, 1, 1);
+    return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+}
+
+async function testFiles() {
+    log("=== files: is what the browser says true?");
+    video.width = 320;
+    for (const [file, type] of [["h264.mp4", "video/mp4; codecs=\"avc1.42001e\""], ["h264-10.mp4", "video/mp4; codecs=\"avc1.6e001e\""], ["h264-444.mp4", "video/mp4; codecs=\"avc1.f4001e\""], ["h264.mov", "video/quicktime; codecs=\"avc1.42001e\""],
+        ["hevc.mp4", "video/mp4; codecs=\"hvc1.1.6.L60.90\""], ["hevc-10.mp4", "video/mp4; codecs=\"hvc1.2.4.L60.90\""], ["hevc-12.mp4", "video/mp4; codecs=\"hvc1.4.10.L60.98.8\""],
+        ["av1.mp4", "video/mp4; codecs=\"av01.0.00M.08\""], ["av1-10.mp4", "video/mp4; codecs=\"av01.0.00M.10\""], ["vp9.mp4", "video/mp4; codecs=\"vp09.00.10.08\""],
+        ["vp8.webm", "video/webm; codecs=\"vp8\""], ["vp9.webm", "video/webm; codecs=\"vp9\""], ["vp9-10.webm", "video/webm; codecs=\"vp09.02.10.10\""], ["av1.webm", "video/webm; codecs=\"av01.0.00M.08\""],
+        ["aac.mp4", aac], ["mp3.mp4", "audio/mp4; codecs=\"mp3\""], ["opus.mp4", "audio/mp4; codecs=\"opus\""], ["flac.mp4", "audio/mp4; codecs=\"flac\""], ["opus.webm", opus], ["vorbis.webm", "audio/webm; codecs=\"vorbis\""],
+        ["vorbis.ogg", "audio/ogg; codecs=\"vorbis\""], ["opus.ogg", "audio/ogg; codecs=\"opus\""], ["flac.ogg", "audio/ogg; codecs=\"flac\""], ["mp3.mp3", "audio/mpeg"], ["small.mp3", "audio/mpeg"], ["flac.flac", "audio/flac"], ["wav.wav", "audio/wav"]]) {
+        if (!file.includes(query.get("only") || ""))
+            continue;
+        const isVideo = type.startsWith("video/"), info = await ask("file", type, isVideo ? { width: 320, height: 240, framerate: 25 } : {});
+        video.src = `files/${file}`;
+        await until(() => video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA || video.error, 15);
+        let result = video.error ? `error ${video.error.code}` : `readyState ${video.readyState}`, isGood = false;
+        if (!video.error && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+            video.play().catch(() => { });
+            await until(() => video.currentTime > 0.6 || video.error, 5);
+            const seen = isVideo ? colour() : [];
+            // The Media Kit converts BT.709 as if it were BT.601: (32, 160, 64) comes out as (42, 180, 67). Decoded it is all the same.
+            const isColour = expected => expected.every((value, i) => Math.abs(value - seen[i]) < 10);
+            isGood = video.currentTime > 0.6 && (!isVideo || (video.videoWidth === 320 && (isColour([32, 160, 64]) || isColour([42, 180, 67]))));
+            result = `at ${video.currentTime.toFixed(2)}${isVideo ? `, ${video.videoWidth}x${video.videoHeight}, colour ${seen}` : ""}`;
+            video.pause();
+        }
+        // It may play more than it promises, not less.
+        check(!info.supported || isGood, `${file}: ${text(info)}, canPlayType "${video.canPlayType(type)}"; ${isGood ? "plays" : "DOES NOT PLAY"}: ${result}`);
+        video.removeAttribute("src");
+        video.load();
+        await pause(200);
+    }
+}
+
+/** Purple all over the window. Whether that is on the screen, only a screenshot can tell. */
+async function showCard() {
+    if (!query.has("cards"))
+        return;
+    const card = document.createElement("div");
+    card.style.cssText = "position: fixed; inset: 0; background: rgb(160, 32, 200)";
+    document.body.append(card);
+    await pause(500);
+    log("CARD");
+    await pause(2500);
+    card.remove();
+    await pause(500);
+}
+
+async function testClips() {
+    await until(() => innerWidth >= 1940 && innerHeight >= 1100, 20);
+    log(`=== clips, viewport ${innerWidth}x${innerHeight}`);
+    await showCard();
+    for (const [clip, width, height, rate, contentType] of [["720p60-h264.mp4", 1280, 720, 60, h264], ["720p60-av1.mp4", 1280, 720, 60, av1], ["1080p30-h264.mp4", 1920, 1080, 30, h264], ["1080p30-av1.mp4", 1920, 1080, 30, av1],
+        ["1080p60-h264.mp4", 1920, 1080, 60, h264], ["1080p60-av1.mp4", 1920, 1080, 60, av1], ["1080p30-h264-file.mp4", 1920, 1080, 30, h264], ["1080p30-av1-file.mp4", 1920, 1080, 30, av1]]) {
+        if (!clip.includes(query.get("only") || ""))
+            continue;
+        const isFile = clip.includes("-file"), info = await ask(isFile ? "file" : "media-source", contentType, { width, height, framerate: rate });
+        video.width = width;
+        video.height = height;
+        if (isFile)
+            video.src = `files/${clip}`;
+        else {
+            const mediaSource = new MediaSource, data = new Uint8Array(await (await fetch(`clips/${clip}`)).arrayBuffer());
+            video.src = URL.createObjectURL(mediaSource);
+            await new Promise(resolve => mediaSource.addEventListener("sourceopen", resolve, { once: true }));
+            const sourceBuffer = mediaSource.addSourceBuffer(contentType);
+            for (let at = 0; at < data.length; at += 1 << 20) {
+                sourceBuffer.appendBuffer(data.subarray(at, at + (1 << 20)));
+                await new Promise(resolve => sourceBuffer.addEventListener("updateend", resolve, { once: true }));
+            }
+            mediaSource.endOfStream();
+        }
+        await until(() => video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA || video.error, 15);
+        await pause(500);
+        log(`CLIP ${clip} start`);
+        const start = performance.now();
+        video.play().catch(() => { });
+        // When the time got near the end, and when "ended" came.
+        await until(() => video.currentTime > video.duration - 0.3 || video.ended || video.error, 40);
+        const played = (performance.now() - start) / 1000;
+        await until(() => video.ended || video.error, 40);
+        const seconds = (performance.now() - start) / 1000, { totalVideoFrames: total, droppedVideoFrames: dropped } = video.getVideoPlaybackQuality();
+        const isSmooth = total ? dropped / total <= 0.05 : undefined;
+        log(`CLIP ${clip}: ${total ? `${dropped} of ${total} frames not shown` : "frames are not counted"}, ${video.duration.toFixed(1)} s took ${played.toFixed(1)} s, and ${(seconds - played).toFixed(1)} s to the end; answer: ${text(info)}`);
+        check(played < video.duration * 1.05 + 0.5, `${clip} plays in time`);
+        check(video.ended && seconds - played < 2, `${clip} ends in time`);
+        // One way only: "not smooth" where it is smooth here is a slower machine's limit.
+        if (isSmooth !== undefined)
+            check(isSmooth || !info.smooth, `${clip}: ${info.smooth ? "smooth was promised" : "smooth was not promised"}, ${isSmooth ? "it is" : "it is not"}`);
+        video.removeAttribute("src");
+        video.load();
+        await pause(800);
+        await showCard();
+    }
+}
+
+onload = async () => {
+    const mode = query.get("mode") || "ask";
+    try {
+        await { ask: testAnswers, files: testFiles, clips: testClips }[mode]();
+    } catch (error) {
+        check(false, `exception: ${error}`);
+    }
+    const summary = `SUMMARY ${failures ? "FAIL" : "PASS"} mode=${mode} checks=${checks} failures=${failures}`;
+    log(summary);
+    await sending;
+    document.title = summary;
+};
+</script>

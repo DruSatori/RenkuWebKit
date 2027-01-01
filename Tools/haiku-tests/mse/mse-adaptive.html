@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<!--
+Copyright (c) 2026 Dru Satori @ Druware Software Designs
+SPDX-License-Identifier: MIT
+
+A small adaptive player (Haiku port, but nothing here depends on it): two or three qualities of the same material, a simulated
+network, a bounded buffer. The material is made by make-adaptive.sh; each picture says which frame of which quality it is.
+
+    mse-adaptive.html?mode=measure[&only=switch,seek,stall]   quality switches, seeks while loading, data that trickles in
+    mse-adaptive.html?mode=soak&minutes=120[&steady]          plays, switches, evicts and seeks from a fixed seed; one line a minute.
+                                                              steady: only plays and evicts. To find what uses memory,
+                                                              with steady: nowatch, nolook, without=audio or video,
+                                                              garbage (makes a lot of it halfway, to have it collected)
+    mse-adaptive.html?mode=control&minutes=10[&repaint]       the same page without MSE, to compare
+
+Every line of the log is also POSTed to "log" on the same server; the last one starts with SUMMARY. In measure mode most
+results are numbers to look at, not checks.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>MSE adaptive</title>
+<style>
+body { font: 13px sans-serif; margin: 0; }
+video { display: block; background: #000; }
+#log { font: 11px monospace; white-space: pre-wrap; height: 200px; overflow: auto; }
+</style>
+</head>
+<body>
+<video id="video" width="1280" height="720"></video>
+<div id="log"></div>
+<script>
+"use strict";
+const query = new URLSearchParams(location.search);
+const mode = query.get("mode") || "measure";
+const video = document.getElementById("video");
+const videoType = "video/mp4; codecs=\"avc1.640028\"";
+const audioType = "audio/mp4; codecs=\"mp4a.40.2\"";
+const length = 64; // Seconds of the 2 s material, after which it starts again.
+const frameRate = 30;
+let posted = Promise.resolve(), checks = 0, failures = 0;
+
+function log(message) {
+    posted = posted.then(() => fetch("log", { method: "POST", body: message })).catch(() => {});
+    const element = document.getElementById("log");
+    element.append(`${(performance.now() / 1000).toFixed(1)} ${message}\n`);
+    while (element.childNodes.length > 60)
+        element.firstChild.remove();
+    element.scrollTop = element.scrollHeight;
+}
+
+function check(good, message) {
+    checks++;
+    failures += !good;
+    log(`${good ? "PASS" : "FAIL"}: ${message}`);
+}
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(condition, seconds = 10, step = 5) {
+    for (const end = performance.now() + seconds * 1000; performance.now() < end; await pause(step)) {
+        if (condition())
+            return true;
+    }
+    return !!condition();
+}
+const once = (target, event) => new Promise(resolve => target.addEventListener(event, resolve, { once: true }));
+
+let seed = 20261228;
+/** 0 to 1, the same sequence in every run. */
+function random() {
+    seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+}
+
+const median = values => values.length ? [...values].sort((a, b) => a - b)[values.length >> 1] : 0;
+const spread = values => values.length ? `median ${median(values).toFixed(0)}, worst ${Math.max(...values).toFixed(0)} ms (${values.length})` : "none";
+
+/** A fragmented MP4 file: its initialization segment, and its fragments with their times. */
+class Material {
+    static async load(name) {
+        const response = await fetch(`adaptive/${name}.mp4`);
+        if (!response.ok)
+            throw new Error(`${name}: ${response.status}`);
+        return new Material(new Uint8Array(await response.arrayBuffer()));
+    }
+
+    constructor(data) {
+        const view = new DataView(data.buffer);
+        const type = at => String.fromCharCode(...data.subarray(at + 4, at + 8));
+        const find = (from, to, path) => { // The first box of that path.
+            for (let at = from; at < to; at += view.getUint32(at)) {
+                if (type(at) === path[0])
+                    return path.length === 1 ? at : find(at + 8, at + view.getUint32(at), path.slice(1));
+            }
+        };
+        this.fragments = [];
+        let at = 0;
+        while (type(at) !== "moof")
+            at += view.getUint32(at);
+        this.init = data.subarray(0, at);
+        const mdhd = find(0, at, ["moov", "trak", "mdia", "mdhd"]);
+        const timescale = view.getUint32(mdhd + (data[mdhd + 8] ? 28 : 20));
+        for (; at < data.length && type(at) === "moof";) {
+            const end = at + view.getUint32(at), next = end + view.getUint32(end);
+            const tfdt = find(at + 8, end, ["traf", "tfdt"]);
+            const time = data[tfdt + 8] ? Number(view.getBigUint64(tfdt + 12)) : view.getUint32(tfdt + 12);
+            this.fragments.push({ start: time / timescale, data: data.subarray(at, next) });
+            at = next;
+        }
+        this.fragments.forEach((fragment, i) => { fragment.end = this.fragments[i + 1]?.start ?? Math.floor(fragment.start) + (this.fragments.length < 20 ? 5 : 2); });
+        this.fragments[this.fragments.length - 1].end = Math.round(this.fragments[this.fragments.length - 1].end);
+        this.length = this.fragments[this.fragments.length - 1].end;
+    }
+
+    /** The fragment for a media time, and where it goes. The material repeats. */
+    at(time) {
+        const offset = Math.floor((time + 0.0005) / this.length) * this.length;
+        const index = this.fragments.findLastIndex(fragment => fragment.start <= time - offset + 0.0005);
+        const fragment = this.fragments[Math.max(index, 0)];
+        return { data: fragment.data, offset, start: offset + fragment.start, end: offset + fragment.end };
+    }
+}
+
+/** One SourceBuffer with a queue of its own. */
+class Track {
+    constructor(source, type, delay) {
+        this.buffer = source.addSourceBuffer(type);
+        this.delay = delay; // The material's first presentation time.
+        this.material = null;
+        this.queue = Promise.resolve();
+        this.position = 0; // What is appended next.
+        this.errors = 0;
+        this.buffer.addEventListener("error", () => { this.errors++; });
+    }
+
+    run(action) {
+        this.queue = this.queue.then(action).catch(e => { this.errors++; log(`  ${e}`); });
+        return this.queue;
+    }
+
+    async change(data) {
+        const done = once(this.buffer, "updateend");
+        this.buffer.appendBuffer(data);
+        await done;
+    }
+
+    /** Appends the fragment at this.position, or @a shift later, and goes on behind it. */
+    append(material, shift = 0) {
+        return this.run(async () => {
+            const part = material.at(this.position);
+            this.position = part.end;
+            await this.put(material, part, shift);
+        });
+    }
+
+    async put(material, part, shift = 0) {
+        if (this.material !== material) {
+            this.material = material;
+            await this.change(material.init);
+        }
+        const offset = part.offset - this.delay + shift;
+        if (this.buffer.timestampOffset !== offset)
+            this.buffer.timestampOffset = offset;
+        await this.change(part.data);
+    }
+
+    /** Ends an append; a remove() cannot be aborted, that throws. */
+    abort() {
+        try {
+            if (this.buffer.updating)
+                this.buffer.abort();
+        } catch { }
+    }
+
+    remove(from, to) {
+        return this.run(async () => {
+            const done = once(this.buffer, "updateend");
+            this.buffer.remove(from, to);
+            await done;
+        });
+    }
+
+    /** The end of the range that has the time. */
+    endOf(time) {
+        const ranges = this.buffer.buffered;
+        for (let i = 0; i < ranges.length; i++) {
+            if (ranges.start(i) <= time + 0.1 && time < ranges.end(i))
+                return ranges.end(i);
+        }
+        return time;
+    }
+}
+
+const materials = {};
+const videoDelay = 2 / frameRate; // B-frames.
+
+/** @param without "video" or "audio": that track gets no data and no SourceBuffer. */
+async function open(without) {
+    const source = new MediaSource();
+    const opened = once(source, "sourceopen");
+    video.src = URL.createObjectURL(source);
+    await opened;
+    const tracks = [without === "video" ? null : new Track(source, videoType, videoDelay), without === "audio" ? null : new Track(source, audioType, 0)];
+    source.duration = 100000; // Else only what is buffered is seekable.
+    return [source, ...tracks];
+}
+
+const canvas = document.createElement("canvas");
+canvas.width = 160;
+canvas.height = 4;
+const context = canvas.getContext("2d", { willReadFrequently: true });
+/** What is on the screen: number of the frame in the material, and quality; null if it cannot be read. */
+function picture() {
+    if (!video.videoWidth)
+        return null;
+    context.drawImage(video, 0, video.videoHeight * 0.93, video.videoWidth, video.videoHeight * 0.04, 0, 0, 160, 4);
+    const pixels = context.getImageData(0, 2, 160, 1).data;
+    const bit = i => pixels[(i * 10 + 5) * 4 + 1] > 128;
+    if (!bit(11) || bit(12))
+        return null;
+    let frame = 0;
+    for (let i = 0; i < 11; i++)
+        frame += bit(i) << i;
+    return { frame, quality: bit(13) + 2 * bit(14) };
+}
+/** How many frames the picture is behind the time; NaN if there is none. */
+function lateness(time = video.currentTime, seconds = length) {
+    const shown = picture();
+    if (!shown)
+        return NaN;
+    const count = seconds * frameRate;
+    const difference = Math.floor(time * frameRate + 0.01) % count - shown.frame;
+    return (difference + count * 1.5) % count - count / 2;
+}
+
+/** Watches the video until stop(): the longest time without a new picture, and how long the time stood still at once. */
+class Watch {
+    constructor() {
+        const now = performance.now();
+        Object.assign(this, { gap: 0, hold: 0, held: 0, back: 0, backBy: 0, waiting: 0, lastPicture: now, lastMove: now, frames: this.painted(), time: video.currentTime });
+        this.count = () => { this.waiting++; };
+        this.seeking = () => { this.time = video.currentTime; }; // Not the time's own doing.
+        video.addEventListener("waiting", this.count);
+        video.addEventListener("seeking", this.seeking);
+        this.timer = query.has("nowatch") ? 0 : setInterval(() => this.look(), 4);
+    }
+    painted() {
+        const { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
+        return totalVideoFrames - droppedVideoFrames;
+    }
+    look() {
+        const now = performance.now(), frames = this.painted(), time = video.currentTime;
+        if (frames !== this.frames) {
+            this.frames = frames;
+            this.lastPicture = now;
+        }
+        this.gap = Math.max(this.gap, now - this.lastPicture);
+        if (time !== this.time) {
+            if (now - this.lastMove > 30)
+                this.held += now - this.lastMove;
+            if (time < this.time && !video.seeking) {
+                this.back++;
+                this.backBy = Math.max(this.backBy, this.time - time);
+            }
+            this.time = time;
+            this.lastMove = now;
+        }
+        this.hold = Math.max(this.hold, now - this.lastMove);
+    }
+    stop() {
+        this.look();
+        clearInterval(this.timer);
+        video.removeEventListener("waiting", this.count);
+        video.removeEventListener("seeking", this.seeking);
+        return this;
+    }
+}
+
+async function fill(tracks, from, to) {
+    for (const [track, material] of tracks) {
+        track.position = from;
+        while (track.position < to)
+            await track.append(material);
+    }
+}
+
+/** A better quality is appended over what is buffered ahead, up to what the decoder has already. */
+async function measureSwitches() {
+    for (const [group, qualities] of [[2, ["low", "high"]], [2, ["low", "full"]], [5, ["low-5s", "high-5s"]], [5, ["low-5s", "full-5s"]], [5, ["full-5s", "full-5s"]], [2, ["high", "high"]]]) {
+        for (const name of qualities)
+            materials[name] ??= await Material.load(name);
+        const [, videoTrack, audioTrack] = await open();
+        await fill([[videoTrack, materials[qualities[0]]], [audioTrack, materials.audio]], 0, 16);
+        await video.play();
+        await pause(1500);
+        const baseline = new Watch();
+        await pause(2000);
+        baseline.stop();
+        const results = { up: [], down: [] }, late = { up: [], down: [] }, holds = [];
+        let wrong = 0, back = 0, quality = 0;
+        for (let i = 0; i < 12; i++) {
+            // Keep enough ahead, in the present quality.
+            for (const [track, material] of [[videoTrack, materials[qualities[quality]]], [audioTrack, materials.audio]]) {
+                while (track.position < video.currentTime + 14)
+                    await track.append(material);
+            }
+            // The replaced range begins 0.2 to 0.9 s from now.
+            const distance = 0.2 + 0.7 * random();
+            const boundary = Math.ceil((video.currentTime + 1.2) / group) * group;
+            await until(() => video.currentTime >= boundary - distance, 12, 3);
+            quality = 1 - quality;
+            const watch = new Watch(), start = performance.now();
+            videoTrack.position = boundary;
+            audioTrack.position = boundary;
+            for (let j = 0; j < Math.ceil(4 / group); j++) {
+                await videoTrack.append(materials[qualities[quality]]);
+                await audioTrack.append(materials.audio);
+            }
+            const appended = performance.now() - start;
+            await until(() => video.currentTime > boundary + 1, 6);
+            watch.stop();
+            const direction = quality ? "up" : "down";
+            results[direction].push(watch.gap);
+            late[direction].push(appended);
+            holds.push(watch.hold);
+            back += watch.back;
+            const behind = lateness(video.currentTime, materials[qualities[0]].length), shown = picture();
+            if (!shown || !(Math.abs(behind) <= 3) || (qualities[0] !== qualities[1] && !!shown.quality !== !!quality)) {
+                wrong++;
+                log(`  wrong after switch ${i} (${direction}): ${behind} frames late, quality ${shown && shown.quality}, at ${video.currentTime.toFixed(3)}, replaced from ${boundary}`);
+            }
+        }
+        log(`SWITCH ${qualities.join(" and ")}, groups of ${group} s: longest without a new picture: up ${spread(results.up)}, down ${spread(results.down)}; undisturbed ${baseline.gap.toFixed(0)} ms`);
+        log(`  the time stood still for at most ${spread(holds)}; appending 4 s took ${spread(late.up)} up, ${spread(late.down)} down`);
+        check(!wrong && !back && !video.error && !videoTrack.errors && !audioTrack.errors, `switches ${qualities.join("/")}: ${wrong} wrong pictures afterwards, ${back} times back`);
+    }
+}
+
+/** What sites do: seek while data is still coming in for the old position. */
+async function measureSeeks() {
+    const [, videoTrack, audioTrack] = await open();
+    const bytesPerSecond = 3e6, delay = 60;
+    const material = materials.high;
+    let generation = 0;
+    /** Loads from a time on, as from a network, until something else is wanted. */
+    async function load(from, seconds) {
+        const mine = ++generation;
+        for (const track of [videoTrack, audioTrack]) {
+            track.abort();
+            track.position = from;
+        }
+        for (const end = from + seconds; mine === generation && videoTrack.position < end;) {
+            for (const [track, what] of [[audioTrack, materials.audio], [videoTrack, material]]) {
+                while (mine === generation && track.position < Math.min(videoTrack.position + 2, end)) {
+                    const bytes = what.at(track.position).data.length;
+                    await pause(delay + bytes / bytesPerSecond * 1000);
+                    if (mine === generation)
+                        await track.append(what);
+                    if (track === videoTrack)
+                        break;
+                }
+            }
+        }
+    }
+    /** Seeks, and waits for the end of it, the right picture and the time going on. */
+    async function seek(target, action) {
+        const start = performance.now();
+        video.currentTime = target;
+        action?.();
+        const result = {};
+        await until(() => {
+            const now = performance.now() - start;
+            if (!video.seeking)
+                result.seeked ??= now;
+            if (!video.seeking && Math.abs(lateness()) <= 2)
+                result.picture ??= now;
+            if (!video.seeking && video.currentTime > target + 0.001)
+                result.time ??= now;
+            return result.picture !== undefined && result.time !== undefined;
+        }, 10, 3);
+        return result;
+    }
+    const report = (name, results) => {
+        const missing = results.filter(result => result.time === undefined || result.picture === undefined).length;
+        log(`SEEK ${name}: seeked after ${spread(results.map(r => r.seeked ?? 1e4))}; right picture ${spread(results.map(r => r.picture ?? 1e4))}; time and sound ${spread(results.map(r => r.time ?? 1e4))}`);
+        check(!missing && !video.error && !videoTrack.errors && !audioTrack.errors, `seeks, ${name}: ${missing} did not go on`);
+    };
+
+    load(0, 24);
+    await until(() => videoTrack.endOf(0) > 20, 30);
+    await video.play();
+    await pause(1000);
+    let results = [];
+    for (let i = 0; i < 15; i++) {
+        results.push(await seek(1 + random() * 17));
+        await pause(200);
+    }
+    report("buffered", results);
+
+    results = [];
+    for (let i = 0; i < 15; i++) {
+        const target = 100 + i * 100 + random() * 50;
+        results.push(await seek(target, () => load(Math.floor(target / 2) * 2, 12)));
+        await pause(300);
+    }
+    report("not buffered, loading at 3 MB/s", results);
+
+    results = [];
+    for (let i = 0; i < 20; i++) {
+        // The first one's data is on its way, and the old position goes, when the second comes.
+        const from = video.currentTime, first = 3000 + i * 100 + random() * 50, second = first + (random() - 0.5) * 60;
+        video.currentTime = first;
+        load(Math.floor(first / 2) * 2, 12);
+        await pause(random() * 400);
+        for (const track of [videoTrack, audioTrack]) {
+            if (random() < 0.5)
+                track.abort();
+            track.remove(Math.max(from - 20, 0), from + 20);
+        }
+        await pause(random() * 100);
+        results.push(await seek(second, () => load(Math.floor(second / 2) * 2, 12)));
+        await pause(random() * 300);
+    }
+    report("a second seek while the first loads, with abort() and remove()", results);
+    generation++;
+}
+
+/** Data that comes in small pieces, as fast as it is played or slower, and segments with small holes in between. */
+async function measureStalls() {
+    materials["low-pieces"] ??= await Material.load("low-pieces");
+    materials["audio-pieces"] ??= await Material.load("audio-pieces");
+    for (const speed of [0.8, 0.95, 1, 1.1]) {
+        const [, videoTrack, audioTrack] = await open();
+        const events = { waiting: 0, playing: 0 };
+        const start = performance.now();
+        // Each time the time stops or goes on, and each event: when, at what time, and readyState.
+        const timeline = [];
+        const note = what => timeline.push(`${what} ${((performance.now() - start) / 1000).toFixed(2)}@${video.currentTime.toFixed(2)}/${video.readyState}`);
+        const count = event => {
+            events[event.type]++;
+            note(event.type);
+        };
+        Object.keys(events).forEach(name => video.addEventListener(name, count));
+        video.play().catch(() => {});
+        const watch = new Watch();
+        const seconds = 20;
+        // A standstill is one of at least 40 ms.
+        let runs = 0, isMoving = false, last = video.currentTime, lastMove = start, stoodAt = 0, waitingBefore = 0;
+        let unannounced = 0, longestUnannounced = 0;
+        const looking = setInterval(() => {
+            const now = performance.now();
+            if (video.currentTime !== last) {
+                last = video.currentTime;
+                lastMove = now;
+                if (!isMoving) {
+                    if (runs && events.waiting === waitingBefore) {
+                        unannounced++;
+                        longestUnannounced = Math.max(longestUnannounced, now - stoodAt);
+                    }
+                    waitingBefore = events.waiting;
+                    runs++;
+                    isMoving = true;
+                    note("goes");
+                }
+            } else if (isMoving && now - lastMove > 40) {
+                isMoving = false;
+                stoodAt = lastMove;
+                note("stands");
+            }
+        }, 4);
+        while (performance.now() - start < seconds * 1000) {
+            const available = (performance.now() - start) / 1000 * speed;
+            for (const [track, material] of [[videoTrack, materials["low-pieces"]], [audioTrack, materials["audio-pieces"]]]) {
+                while (track.position < available)
+                    await track.append(material);
+            }
+            await pause(25);
+        }
+        clearInterval(looking);
+        watch.stop();
+        Object.keys(events).forEach(name => video.removeEventListener(name, count));
+        log(`STALL pieces of 0.2 s at ${speed} of real time, ${seconds} s: played ${video.currentTime.toFixed(1)} s in ${runs} runs; ${events.waiting} waiting, ${events.playing} playing; longest without a new picture ${watch.gap.toFixed(0)} ms`);
+        check(!watch.back && !video.error && video.currentTime > seconds * speed * 0.7, `at ${speed}: at ${video.currentTime.toFixed(1)}, ${watch.back} times back`);
+        // Each standstill is announced, and there are not many.
+        // The Haiku port does not announce it when only the audio has to catch up with data that is there already: that takes
+        // a moment, and announcing it would mean to wait for a second of data. The moment is what it takes to restart the sound,
+        // the output's latency (up to 245 ms), and for the next piece to arrive (200 ms), so below 500 ms. A longer standstill
+        // must be announced.
+        check(runs - unannounced <= 7 && longestUnannounced < 500, `at ${speed}: ${runs} runs, ${events.waiting} waiting, no long standstill without it`);
+        if (unannounced)
+            log(`  NOTE: ${unannounced} short ones not announced, at most ${longestUnannounced.toFixed(0)} ms: ${timeline.join(", ")}`);
+    }
+    for (const holes of [1, 2, 3, 4]) {
+        // Each segment comes some frames later than the one before ends, in both tracks.
+        const [, videoTrack, audioTrack] = await open();
+        const hole = holes / frameRate;
+        for (const [track, material] of [[videoTrack, materials.low], [audioTrack, materials.audio]]) {
+            for (let i = 0; i < 8; i++)
+                await track.append(material, i * hole);
+        }
+        const watch = new Watch();
+        video.play().catch(() => {});
+        await until(() => video.currentTime > 14 || (watch.look(), watch.hold > 3000), 20);
+        watch.stop();
+        const ranges = [...Array(video.buffered.length).keys()].map(i => `${video.buffered.start(i).toFixed(2)}-${video.buffered.end(i).toFixed(2)}`).slice(0, 3).join(" ");
+        log(`STALL holes of ${holes} frames between segments: got to ${video.currentTime.toFixed(2)} s, ${watch.waiting} waiting, stood still for at most ${watch.hold.toFixed(0)} ms, longest without a new picture ${watch.gap.toFixed(0)} ms; buffered ${ranges}${video.buffered.length > 3 ? " ..." : ""}`);
+        check(!watch.back && !video.error, `holes of ${holes} frames: ${watch.back} times back`);
+    }
+}
+
+/** Plays for a long time: a window of 30 s on both sides, switches and seeks from the fixed seed. */
+async function soak(minutes) {
+    const ahead = 30, behind = 30;
+    const [source, videoTrack, audioTrack] = await open(query.get("without"));
+    const qualities = [materials.low, materials.high];
+    let quality = 0;
+    const begin = performance.now(), end = begin + minutes * 60000;
+    let nextSwitch = begin + 10000, nextSeek = begin + 25000, nextLook = begin + 2000, quiet = begin + 2000;
+    let minute = 0, watch = new Watch();
+    let totals = video.getVideoPlaybackQuality();
+    let counts;
+    const reset = () => { counts = { switches: 0, fast: 0, seeks: [], failedSeeks: 0, looked: 0, late: 0, unreadable: 0, worst: 0, played: 0 }; };
+    reset();
+    let lastTime = 0, lastNow = begin, seeking = null, isBusy = false;
+
+    /** Whatever the buffers need now. */
+    async function feed() {
+        if (isBusy)
+            return;
+        isBusy = true;
+        try {
+            const time = video.currentTime;
+            for (const [track, material] of [[videoTrack, qualities[quality]], [audioTrack, materials.audio]]) {
+                if (!track)
+                    continue;
+                if (track.position < time - 2 || track.position > time + 2 * ahead)
+                    track.position = Math.floor(track.endOf(time) / 2) * 2;
+                if (track.position < time + ahead) {
+                    // 4 MB/s, and some time for the answer.
+                    await pause(20 + material.at(track.position).data.length / 4000);
+                    await track.append(material);
+                }
+                // There may have been a seek meanwhile: what is far from the time before it can be just what it waits for.
+                const present = video.currentTime;
+                if (Math.abs(present - time) > 5)
+                    break;
+                const ranges = track.buffer.buffered;
+                if (ranges.length && ranges.start(0) < present - behind - 10)
+                    await track.remove(0, present - behind);
+                if (ranges.length && ranges.end(ranges.length - 1) > present + 2 * ahead)
+                    await track.remove(present + 2 * ahead, Infinity);
+            }
+        } finally {
+            isBusy = false;
+        }
+    }
+
+    video.play().catch(() => {});
+    while (performance.now() < end && !video.error) {
+        await pause(50);
+        feed();
+        const now = performance.now(), time = video.currentTime;
+        if (!video.seeking && !seeking && time > lastTime && time - lastTime < 1)
+            counts.played += time - lastTime;
+        lastTime = time;
+        if (seeking && !video.seeking && time > seeking.target + 0.001) {
+            counts.seeks.push(now - seeking.start);
+            seeking = null;
+            quiet = now + 1000;
+        } else if (seeking && now - seeking.start > 15000) {
+            counts.failedSeeks++;
+            log(`  the seek to ${seeking.target.toFixed(1)} is not done after 15 s: seeking ${video.seeking}, readyState ${video.readyState}, at ${time.toFixed(2)}`);
+            seeking = null;
+        }
+        if (now > nextSwitch && !seeking && !query.has("steady")) {
+            nextSwitch = now + 8000 + random() * 12000;
+            quality = 1 - quality;
+            counts.switches++;
+            if (random() < 0.5) {
+                // At once: over what is buffered.
+                counts.fast++;
+                videoTrack.run(async () => { videoTrack.position = Math.ceil((video.currentTime + 0.3) / 2) * 2; });
+                quiet = now + 3000;
+            }
+        }
+        if (now > nextSeek && !seeking && !query.has("steady")) {
+            nextSeek = now + 15000 + random() * 45000;
+            // Two of three are not far, often within what is buffered.
+            const target = Math.max(0, time + (random() < 0.67 ? (random() - 0.5) * 50 : (random() - 0.3) * 600));
+            seeking = { start: now, target };
+            video.currentTime = target;
+            const isBuffered = videoTrack.endOf(target) > target + 1 && audioTrack.endOf(target) > target + 1;
+            for (const track of [videoTrack, audioTrack]) {
+                if (!isBuffered)
+                    track.run(async () => { track.position = Math.floor(target / 2) * 2; });
+            }
+        }
+        if (now > nextLook && !seeking && !video.seeking && now > quiet && !query.has("nolook")) {
+            nextLook = now + 250;
+            const late = lateness();
+            counts.looked++;
+            if (Number.isNaN(late))
+                counts.unreadable++;
+            else {
+                counts.late += Math.abs(late) > 3;
+                counts.worst = Math.max(counts.worst, Math.abs(late));
+            }
+        }
+        if (now - begin >= (minute + 1) * 60000) {
+            minute++;
+            watch.stop();
+            const { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
+            const ranges = (videoTrack || audioTrack).buffer.buffered;
+            log(`MINUTE ${minute}: at ${time.toFixed(1)}; played ${counts.played.toFixed(1)} s; painted ${totalVideoFrames - droppedVideoFrames - totals.totalVideoFrames + totals.droppedVideoFrames}, dropped ${droppedVideoFrames - totals.droppedVideoFrames}; `
+                + `pictures ${counts.looked} looked at, ${counts.late} late, ${counts.unreadable} unreadable, worst ${counts.worst} frames; ${counts.switches} switches (${counts.fast} at once); seeks ${spread(counts.seeks)}, ${counts.failedSeeks} failed; `
+                + `${watch.waiting} waiting, still for ${(watch.held / 1000).toFixed(1)} s in all, ${watch.hold.toFixed(0)} ms at once; ${watch.back} times back by at most ${(watch.backBy * 1000).toFixed(6)} ms; ${ranges.length} ranges ${ranges.length ? (ranges.end(ranges.length - 1) - ranges.start(0)).toFixed(0) : 0} s; errors ${(videoTrack?.errors ?? 0) + (audioTrack?.errors ?? 0)}`);
+            totals = { totalVideoFrames, droppedVideoFrames };
+            soak.failed = (soak.failed || 0) + counts.failedSeeks;
+            soak.late = (soak.late || 0) + counts.late + counts.unreadable;
+            soak.looked = (soak.looked || 0) + counts.looked;
+            soak.played = (soak.played || 0) + counts.played;
+            reset();
+            watch = new Watch();
+            if (minute === Math.ceil(minutes / 2) && query.has("garbage"))
+                await makeGarbage();
+        }
+    }
+    watch.stop();
+    check(!video.error, `no error (${video.error && video.error.message})`);
+    check(!soak.failed, `${soak.failed || 0} seeks failed`);
+    check(soak.late <= soak.looked / 50, `${soak.late} of ${soak.looked} pictures late or unreadable, at most 2 % expected`);
+    check(soak.played > minutes * 60 * 0.85, `played ${soak.played?.toFixed(0)} s of ${minutes * 60}`);
+    check(!videoTrack?.errors && !audioTrack?.errors, `${(videoTrack?.errors ?? 0) + (audioTrack?.errors ?? 0)} append errors`);
+}
+
+/** Makes 400 MB of garbage in small pieces, so that everything is collected. */
+async function makeGarbage() {
+    for (let i = 0; i < 200; i++) {
+        let last = null;
+        for (let j = 0; j < 20000; j++)
+            last = { last: j % 100 ? last : null, values: [j, j + 1, j + 2, j + 3] };
+        if (i % 10 === 9)
+            await pause(1);
+    }
+    log("GARBAGE made");
+}
+
+/**
+ * To compare the memory with soak: no MSE and no media data, but the same timers, questions to a video element, canvas, log and
+ * DOM updates; with &repaint also a box of the video's size that changes 30 times a second.
+ */
+async function control(minutes) {
+    const begin = performance.now();
+    const watch = new Watch();
+    const box = document.createElement("div");
+    box.style.cssText = "width: 1280px; height: 720px; background: rgb(0, 0, 0)";
+    video.style.display = "none";
+    video.before(box);
+    let repaints = 0;
+    if (query.has("repaint"))
+        setInterval(() => { box.style.background = `rgb(${++repaints % 256}, 0, 0)`; }, 1000 / frameRate);
+    for (let minute = 1; minute <= minutes; minute++) {
+        while (performance.now() - begin < minute * 60000) {
+            await pause(50);
+            for (let i = 0; query.has("fast") && i < 40; i++)
+                watch.look();
+            if (!query.has("nolook")) {
+                context.fillRect(0, 0, 160, 4);
+                context.getImageData(0, 2, 160, 1);
+            }
+        }
+        log(`MINUTE ${minute}: ${repaints} repaints`);
+        if (minute === Math.ceil(minutes / 2) && query.has("garbage"))
+            await makeGarbage();
+    }
+    watch.stop();
+}
+
+(async () => {
+    log(`mode=${mode} viewport ${innerWidth}x${innerHeight} ${navigator.userAgent}`);
+    try {
+        for (const name of ["low", "high", "audio"])
+            materials[name] = await Material.load(name);
+        if (mode === "control")
+            await control(Number(query.get("minutes") || 10));
+        else if (mode === "soak")
+            await soak(Number(query.get("minutes") || 10));
+        else {
+            const only = (query.get("only") || "switch,seek,stall").split(",");
+            for (const [name, action] of [["switch", measureSwitches], ["seek", measureSeeks], ["stall", measureStalls]]) {
+                if (only.includes(name)) {
+                    log(`=== ${name}`);
+                    await action();
+                }
+            }
+        }
+    } catch (e) {
+        failures++;
+        log(`FAIL: exception ${e} ${e.stack || ""}`);
+    }
+    log(`SUMMARY ${failures ? "FAIL" : "PASS"} mode=${mode} checks=${checks} failures=${failures}`);
+    await posted;
+    document.title = "MSE adaptive done";
+})();
+</script>
+</body>
+</html>

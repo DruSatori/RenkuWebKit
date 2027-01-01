@@ -114,6 +114,9 @@
 
 #if PLATFORM(HAIKU)
 #include "MediaPlayerPrivateHaiku.h"
+#if ENABLE(MEDIA_SOURCE)
+#include "MediaPlayerPrivateHaikuMSE.h"
+#endif
 #define PlatformMediaEngineClassName MediaPlayerPrivate
 #endif
 
@@ -358,6 +361,9 @@ static void buildMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
 
 #if PLATFORM(HAIKU)
     MediaPlayerPrivate::registerMediaEngine(addMediaEngine);
+#if ENABLE(MEDIA_SOURCE)
+    MediaPlayerPrivateHaikuMSE::registerMediaEngine(addMediaEngine);
+#endif
 #endif
 
 #if USE(MEDIA_FOUNDATION)

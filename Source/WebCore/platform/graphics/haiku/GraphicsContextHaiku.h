@@ -33,6 +33,7 @@
 
 #include "AffineTransform.h"
 #include "GraphicsContext.h"
+#include "RoundedClipHaiku.h"
 
 #include <Bitmap.h>
 #include <View.h>
@@ -49,6 +50,7 @@ namespace WebCore {
 
 struct AsyncBitmapReader;
 class BitmapRef;
+class RoundedClipPainterHaiku;
 
 // The color to draw with for a color and the global alpha. premultiplied: also scale the color channels, see
 // GraphicsContextHaiku::premultipliesGlobalAlpha.
@@ -107,8 +109,8 @@ public:
     void clip(const FloatRect&) override;
     void clipOut(const FloatRect&) override;
     void clipOut(const Path&) override;
-    void clipRoundedRect(const FloatRoundedRect&) override;
     void clipPath(const Path&, WindRule = WindRule::EvenOdd) override;
+    void clipRoundedRect(const FloatRoundedRect&) override;
     void clipToNativeImage(const NativeImage&, const FloatRect&) override;
     void resetClip() override;
     void drawLinesForText(const FloatPoint&, float thickness, std::span<const FloatSegment> lineSegments, bool printing, bool doubleLines = false, StrokeStyle = WebCore::StrokeStyle::SolidStroke) override;
@@ -129,6 +131,14 @@ public:
 
     void save(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) override;
     bool restore(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) override;
+
+#if ENABLE(MEDIA_SOURCE)
+    /**
+     * @brief Draws an opaque bitmap if no more than rounded clips and regions limit it, and nothing else needs the slow way: see RoundedClipPainterHaiku.
+     * @return false if not, and then nothing is drawn. If true, app_server is done with the bitmap.
+     */
+    bool drawOpaqueBitmapInRoundedClips(const BBitmap&, const FloatRect&);
+#endif
 
     void drawBitmap(BitmapRef*, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& = { });
     void drawBitmap(BitmapRef*, const FloatSize& imageSize, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, const RasterDrawingOptions& = { });
@@ -153,10 +163,15 @@ public:
         };
         std::optional<LineMode> lineMode; // likewise through setLineMode, known for a fresh view
         unsigned maskClips { 0 }; // clips of this state and those below it that app_server keeps as masks, see mayAddMaskClip
+#if ENABLE(MEDIA_SOURCE)
+        // The clips that app_server has as an alpha mask, in view pixels, if all of them are rounded rectangles.
+        std::optional<Vector<RoundedClipHaiku, 1>> roundedClips { Vector<RoundedClipHaiku, 1> { } };
+#endif
     };
     AffineTransform viewTransform() const { return m_cached.base * m_cached.local; }
     void setLocalTransform(const AffineTransform&);
     BRect clipFrame() const;
+    void didClipToMask();
     void setHighColor(rgb_color);
     rgb_color highColor() const;
     void setLowColor(rgb_color);
@@ -201,7 +216,8 @@ public:
     class DrawingScope {
         WTF_MAKE_NONCOPYABLE(DrawingScope);
     public:
-        DrawingScope(GraphicsContextHaiku&, const FloatRect& bounds);
+        enum class Kind : uint8_t { Shape, Video }; // Video: sees to rounded clips itself, wherever it is
+        DrawingScope(GraphicsContextHaiku&, const FloatRect& bounds, Kind = Kind::Shape);
         ~DrawingScope();
     private:
         GraphicsContextHaiku& m_context;
@@ -234,6 +250,11 @@ public:
     void pushLayer(float opacity, CompositeOperator, BlendMode, bool drawScope, const BRect* deviceBoundsHint = nullptr);
     void popLayer();
     Vector<Layer> m_layers;
+
+#if ENABLE(MEDIA_SOURCE)
+    BView* m_unclippedView { nullptr }; // on m_bitmap, without any state: for drawOpaqueBitmapInRoundedClips
+    std::unique_ptr<RoundedClipPainterHaiku> m_roundedClipPainter;
+#endif
 
     mutable bool m_hasPendingDrawing { true };
     RefPtr<AsyncBitmapReader> m_asyncReader; // what the bitmaps this context draws asynchronously point to

@@ -176,6 +176,7 @@ enum class MediaPlayerType {
     GStreamer,
     GStreamerMSE,
     Haiku,
+    HaikuMSE,
     HolePunch,
     WirelessPlayback,
     Remote

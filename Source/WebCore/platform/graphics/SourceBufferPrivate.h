@@ -197,6 +197,9 @@ protected:
     virtual Ref<MediaPromise> appendInternal(Ref<SharedBuffer>&&) = 0;
     virtual void resetParserStateInternal() = 0;
     virtual void flush(TrackID) { }
+    // Instead of flush(), if appended frames took the place of enqueued ones, and playback goes on with the same track.
+    // The TrackBuffer has the new frames already.
+    virtual void flushReplacedSamples(TrackID trackID, TrackBuffer&) { flush(trackID); }
     virtual void enqueueSample(Ref<MediaSample>&&, TrackID) { }
     virtual void allSamplesInTrackEnqueued(TrackID) { }
     virtual bool isReadyForMoreSamples(TrackID) { return false; }
@@ -259,7 +262,8 @@ private:
     void iterateTrackBuffers(NOESCAPE const Function<void(const TrackBuffer&)>&) const;
     bool isReenqueuePending() const;
 
-    void flushTracksThatNeedReenqueueing();
+    enum class ReenqueueingReason : bool { SamplesReplaced, SamplesRemoved };
+    void flushTracksThatNeedReenqueueing(ReenqueueingReason);
 
     using OperationPromise = NativePromise<void, PlatformMediaError, WTF::PromiseOption::Default | WTF::PromiseOption::NonExclusive>;
 

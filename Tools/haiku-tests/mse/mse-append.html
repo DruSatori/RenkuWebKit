@@ -1,0 +1,1275 @@
+<!DOCTYPE html>
+<!--
+Copyright (c) 2026 Dru Satori @ Druware Software Designs
+SPDX-License-Identifier: MIT
+
+MSE test (Haiku port): appends fMP4 / WebM segments to SourceBuffers, checks events, buffered ranges and duration, and
+plays video and audio: time, pause, end, running out of data, seeking, and the colours of the pictures. Sound cannot be
+checked from here, only that everything goes on as it should with it, and without a working audio output. In the Haiku port
+WEBKIT_MEDIA_SILENT=1 keeps the machine quiet, and WEBKIT_MEDIA_DEBUG=1 prints what the audio did.
+
+Setup: run demuxer-test/make-fixtures.sh fixtures, video-test/make-fixtures.sh fixtures/video and make-expected.py fixtures (next to this file, with a desktop
+ffmpeg, and audio-test/make-fixtures.sh fixtures/audio; make-expected.py writes the expected values), copy this directory to the test machine and serve it over HTTP
+(fetch() does not work from file:), e.g.
+    python3 -m http.server 8000
+then start a WebKit browser, e.g. MiniBrowser, without WEBKIT_MSE=0 in its environment (which turns the MSE engine off) and open
+http://localhost:8000/mse-append.html
+
+Unattended: ?auto=on runs every case and ?auto=off (for a browser with WEBKIT_MSE=0) checks that the MSE
+interfaces do not exist: in the page, a worker and iframes, and again after navigating to the page a second time. Every log line is then also POSTed to log on the same server; the last one starts with SUMMARY.
+?auto=bench plays the clips of video-bench/make-clips.sh from clips/ and logs the dropped frames of each.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Haiku MSE test</title>
+<style>
+body { font: 13px sans-serif; margin: 1em; }
+#log { font: 12px monospace; white-space: pre-wrap; border: 1px solid #aaa; padding: 0.5em; max-height: 60vh; overflow: auto; }
+.fail { color: #b00; font-weight: bold; }
+.pass { color: #070; font-weight: bold; }
+table { border-collapse: collapse; margin-bottom: 1em; }
+td, th { border: 1px solid #ccc; padding: 2px 6px; font: 12px monospace; }
+</style>
+</head>
+<body>
+<h3>Media Source Extensions on Haiku: appending and video playback</h3>
+<p>The browser must run without <code>WEBKIT_MSE=0</code>. How to make the fixtures is in this page's source.</p>
+<table id="types"><tr><th>type</th><th>MediaSource.isTypeSupported</th><th>expected</th></tr></table>
+<p>
+<select id="fixture"></select>
+<button id="run">Run</button>
+<button id="runAll">Run all</button>
+<button id="play">Playback</button>
+<button id="evict">Eviction (append until QuotaExceededError)</button>
+<button id="clear">Clear log</button>
+</p>
+<video id="video" width="320" height="240" controls></video>
+<div id="log"></div>
+<script>
+"use strict";
+
+// name: [ [type, [files...]], ... ] one entry per SourceBuffer. The expected values for each name are in
+// fixtures/expected.json, computed from the fixtures by make-expected.py.
+const fixtures = {
+    "fMP4 H.264 + AAC (one file, one SourceBuffer)": {
+        buffers: [["video/mp4; codecs=\"avc1.64000d, mp4a.40.2\"", ["avc-aac.mp4"]]],
+    },
+    "fMP4 DASH: H.264 and AAC in two SourceBuffers": {
+        buffers: [
+            ["video/mp4; codecs=\"avc1.64000d\"", ["dash-mp4/init-0.m4s", "dash-mp4/seg-0-001.m4s", "dash-mp4/seg-0-002.m4s", "dash-mp4/seg-0-003.m4s", "dash-mp4/seg-0-004.m4s"]],
+            ["audio/mp4; codecs=\"mp4a.40.2\"", ["dash-mp4/init-1.m4s", "dash-mp4/seg-1-001.m4s", "dash-mp4/seg-1-002.m4s", "dash-mp4/seg-1-003.m4s", "dash-mp4/seg-1-004.m4s", "dash-mp4/seg-1-005.m4s"]],
+        ],
+    },
+    "WebM VP9 + Opus (one file)": {
+        buffers: [["video/webm; codecs=\"vp9, opus\"", ["vp9-opus.webm"]]],
+    },
+    "WebM VP8 + Vorbis (one file)": {
+        buffers: [["video/webm; codecs=\"vp8, vorbis\"", ["vp8-vorbis.webm"]]],
+    },
+    "WebM live (unknown Segment size, no Cues)": {
+        buffers: [["video/webm; codecs=\"vp9, opus\"", ["vp9-opus-live.webm"]]],
+    },
+    "WebM DASH: VP9 and Opus in two SourceBuffers": {
+        buffers: [
+            ["video/webm; codecs=\"vp09.00.10.08\"", ["dash-webm/init-0.webm", "dash-webm/seg-0-001.webm", "dash-webm/seg-0-002.webm", "dash-webm/seg-0-003.webm", "dash-webm/seg-0-004.webm"]],
+            ["audio/webm; codecs=\"opus\"", ["dash-webm/init-1.webm", "dash-webm/seg-1-001.webm", "dash-webm/seg-1-002.webm", "dash-webm/seg-1-003.webm", "dash-webm/seg-1-004.webm", "dash-webm/seg-1-005.webm"]],
+        ],
+    },
+    "fMP4 AV1": {
+        buffers: [["video/mp4; codecs=\"av01.0.00M.08\"", ["av1.mp4"]]],
+    },
+};
+
+const typeChecks = [
+    ["video/mp4; codecs=\"avc1.42E01E\"", true],
+    ["video/mp4; codecs=\"avc1.64001f, mp4a.40.2\"", true],
+    ["audio/mp4; codecs=\"mp4a.40.2\"", true],
+    ["audio/mp4; codecs=\"avc1.42E01E\"", false],
+    ["video/webm; codecs=\"vp9\"", true],
+    ["video/webm; codecs=\"vp09.00.10.08\"", true],
+    ["video/webm; codecs=\"vp8, vorbis\"", true],
+    ["audio/webm; codecs=\"opus\"", true],
+    ["video/mp4; codecs=\"av01.0.05M.08\"", true],
+    ["video/webm; codecs=\"av01.0.05M.08\"", true],
+    ["video/mp4; codecs=\"vp09.00.10.08\"", false],
+    ["video/webm; codecs=\"avc1.42E01E\"", false],
+    ["video/mp4; codecs=\"hev1.1.6.L93.B0\"", false],
+    ["video/x-matroska", false],
+    ["video/mp4", true],
+];
+
+const logElement = document.getElementById("log");
+const video = document.getElementById("video");
+const auto = new URLSearchParams(location.search).get("auto");
+const tolerance = 0.03; // seconds; one AAC, Opus or Vorbis frame is at most 0.0214
+let failures = 0;
+let checks = 0;
+let posted = Promise.resolve();
+
+function log(message, cls) {
+    if (auto)
+        posted = posted.then(() => fetch("log", { method: "POST", body: message })).catch(() => {});
+    const line = document.createElement("div");
+    line.textContent = `${(performance.now() / 1000).toFixed(3)} ${message}`;
+    if (cls)
+        line.className = cls;
+    logElement.appendChild(line);
+    logElement.scrollTop = logElement.scrollHeight;
+}
+
+function check(condition, message) {
+    checks++;
+    if (!condition)
+        failures++;
+    log(`${condition ? "PASS" : "FAIL"}: ${message}`, condition ? "pass" : "fail");
+}
+
+function ranges(timeRanges) {
+    const parts = [];
+    for (let i = 0; i < timeRanges.length; i++)
+        parts.push(`[${timeRanges.start(i).toFixed(3)}, ${timeRanges.end(i).toFixed(3)})`);
+    return parts.length ? parts.join(" ") : "(empty)";
+}
+
+function checkRanges(actual, expected, what) {
+    const same = actual.length === expected.length
+        && expected.every(([start, end], i) => Math.abs(actual.start(i) - start) <= tolerance && Math.abs(actual.end(i) - end) <= tolerance);
+    check(same, `${what} ${ranges(actual)}, expected ${expected.map(([start, end]) => `[${start.toFixed(3)}, ${end.toFixed(3)})`).join(" ")}`);
+}
+
+// The element learns about size, readyState and duration asynchronously.
+async function checkSoon(condition, message) {
+    for (let i = 0; i < 50 && !condition(); i++)
+        await new Promise(resolve => setTimeout(resolve, 100));
+    check(condition(), message());
+}
+
+function waitFor(target, event) {
+    return new Promise((resolve, reject) => {
+        target.addEventListener(event, resolve, { once: true });
+        target.addEventListener("error", () => reject(new Error(`${event}: error event`)), { once: true });
+    });
+}
+
+async function appendBuffer(sourceBuffer, data) {
+    const done = new Promise((resolve, reject) => {
+        sourceBuffer.addEventListener("updateend", resolve, { once: true });
+        sourceBuffer.addEventListener("error", () => reject(new Error("SourceBuffer error event (parse error)")), { once: true });
+    });
+    sourceBuffer.appendBuffer(data);
+    await done;
+}
+
+function watch(target, name, events) {
+    for (const event of events)
+        target.addEventListener(event, () => log(`  event ${name}.${event}`));
+}
+
+for (const [type, expected] of typeChecks) {
+    const supported = window.MediaSource ? MediaSource.isTypeSupported(type) : false;
+    const row = document.getElementById("types").insertRow();
+    row.insertCell().textContent = type;
+    row.insertCell().textContent = supported;
+    row.insertCell().textContent = expected;
+    row.style.color = supported === expected ? "#070" : "#b00";
+}
+
+const select = document.getElementById("fixture");
+for (const name of Object.keys(fixtures))
+    select.add(new Option(name, name));
+
+async function setUp() {
+    const mediaSource = new MediaSource();
+    watch(mediaSource, "mediaSource", ["sourceopen", "sourceended", "sourceclose"]);
+    const opened = waitFor(mediaSource, "sourceopen");
+    video.src = URL.createObjectURL(mediaSource);
+    await opened;
+    return mediaSource;
+}
+
+let expectedValues;
+
+// Attaches a MediaSource and appends every segment of a fixture.
+async function append(name) {
+    const fixture = fixtures[name];
+    expectedValues ??= await (await fetch("fixtures/expected.json")).json();
+    const mediaSource = await setUp();
+    const sourceBuffers = [];
+    for (const [type, files] of fixture.buffers) {
+        if (!MediaSource.isTypeSupported(type))
+            throw new Error(`${type} not supported`);
+        const sourceBuffer = mediaSource.addSourceBuffer(type);
+        watch(sourceBuffer, `sb${sourceBuffers.length}`, ["updatestart", "abort", "error"]);
+        sourceBuffers.push([sourceBuffer, files]);
+    }
+    for (const [index, [sourceBuffer, files]] of sourceBuffers.entries()) {
+        for (const file of files) {
+            const response = await fetch(`fixtures/${file}`);
+            if (!response.ok)
+                throw new Error(`fetch fixtures/${file}: ${response.status}`);
+            const data = await response.arrayBuffer();
+            await appendBuffer(sourceBuffer, data);
+            log(`  sb${index} appended ${file} (${data.byteLength} bytes): buffered ${ranges(sourceBuffer.buffered)}`);
+        }
+    }
+    return [mediaSource, sourceBuffers.map(([sourceBuffer]) => sourceBuffer), expectedValues[name]];
+}
+
+async function run(name) {
+    log(`=== ${name}`);
+    const [mediaSource, sourceBuffers, expected] = await append(name);
+    for (const [index, sourceBuffer] of sourceBuffers.entries())
+        checkRanges(sourceBuffer.buffered, expected.sourceBuffers[index], `sb${index}.buffered`);
+    checkRanges(video.buffered, expected.element, "video.buffered");
+    await checkSoon(() => video.readyState >= HTMLMediaElement.HAVE_METADATA, () => `readyState ${video.readyState}, expected >= 1 (HAVE_METADATA)`);
+    await checkSoon(() => video.videoWidth === expected.width && video.videoHeight === expected.height,
+        () => `video size ${video.videoWidth}x${video.videoHeight}, expected ${expected.width}x${expected.height}`);
+    if (video.videoTracks && video.audioTracks) {
+        check(video.videoTracks.length === expected.videoTracks && video.audioTracks.length === expected.audioTracks,
+            `${video.videoTracks.length} video and ${video.audioTracks.length} audio tracks, expected ${expected.videoTracks} and ${expected.audioTracks}`);
+    }
+
+    // remove() extends to the next sync frame of each track and takes the frames that depend on a removed one.
+    const [first] = sourceBuffers;
+    const removed = waitFor(first, "updateend");
+    first.remove(0.5, 1.0);
+    await removed;
+    checkRanges(first.buffered, expected.afterRemove, "after remove(0.5, 1.0): sb0.buffered");
+
+    mediaSource.endOfStream();
+    check(mediaSource.readyState === "ended", `after endOfStream(): readyState ${mediaSource.readyState}, expected ended`);
+    check(Math.abs(mediaSource.duration - expected.endedDuration) <= tolerance, `duration ${mediaSource.duration.toFixed(3)}, expected ${expected.endedDuration.toFixed(3)}`);
+    await checkSoon(() => video.buffered.length === expected.endedElement.length, () => `${video.buffered.length} ranges in video.buffered, expected ${expected.endedElement.length}`);
+    checkRanges(video.buffered, expected.endedElement, "ended: video.buffered");
+}
+
+async function guarded(action, seconds = 1200) {
+    let timer;
+    try {
+        await Promise.race([action(), new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`timed out after ${seconds} s`)), seconds * 1000);
+        })]);
+    } catch (e) {
+        failures++;
+        log(`FAIL: exception ${e}`, "fail");
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+watch(video, "video", ["loadedmetadata", "loadeddata", "durationchange", "resize", "canplay", "canplaythrough", "playing", "waiting", "emptied", "error"]);
+video.addEventListener("error", () => log(`  video.error code ${video.error && video.error.code} "${video.error && video.error.message}"`));
+
+document.getElementById("run").onclick = () => guarded(async () => {
+    failures = 0;
+    await run(select.value);
+    log(failures ? `${failures} FAILED` : "ALL PASSED", failures ? "fail" : "pass");
+});
+document.getElementById("runAll").onclick = () => guarded(async () => {
+    failures = 0;
+    for (const name of Object.keys(fixtures))
+        await guarded(() => run(name));
+    log(failures ? `${failures} FAILED` : "ALL PASSED", failures ? "fail" : "pass");
+});
+const h264 = "video/mp4; codecs=\"avc1.64000d\"";
+const vp9 = "video/webm; codecs=\"vp9\"";
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Waits until a condition holds; false if it does not within the time. */
+async function until(condition, seconds = 15) {
+    for (const end = performance.now() + seconds * 1000; performance.now() < end; await pause(20)) {
+        if (condition())
+            return true;
+    }
+    return false;
+}
+
+const quality = () => {
+    const { totalVideoFrames, droppedVideoFrames, corruptedVideoFrames } = video.getVideoPlaybackQuality();
+    return `${totalVideoFrames} frames, ${droppedVideoFrames} dropped, ${corruptedVideoFrames} corrupted`;
+};
+
+/** Counts events of the video element until it is called. */
+function countEvents(...names) {
+    const counts = Object.fromEntries(names.map(name => [name, 0]));
+    const count = event => { counts[event.type]++; };
+    names.forEach(name => video.addEventListener(name, count));
+    return () => {
+        names.forEach(name => video.removeEventListener(name, count));
+        return counts;
+    };
+}
+
+/** The colour in the middle of the picture. */
+function colour() {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 40;
+    const context = canvas.getContext("2d");
+    context.drawImage(video, 0, 0, 40, 40);
+    return [...context.getImageData(20, 20, 1, 1).data.slice(0, 3)];
+}
+
+// The colour fixtures are red, green and blue for a second each, from their first frame on.
+const colours = [[200, 40, 40], [40, 160, 40], [40, 40, 200]];
+// This port draws the decoded colours as they are. Other browsers, which are used to check this page itself, convert to the
+// screen's colours.
+const isThisPort = /Haiku/.test(navigator.userAgent);
+const isColour = (actual, second) => actual.every((value, i) => Math.abs(value - colours[second][i]) <= (isThisPort ? 12 : 30));
+
+async function seekTo(time) {
+    video.currentTime = time; // Sets seeking at once.
+    return until(() => !video.seeking);
+}
+
+/** A MediaSource with one SourceBuffer that has the given fixture. */
+async function setUpWith(type, file) {
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer(type);
+    await appendBuffer(sourceBuffer, await load(file));
+    return [mediaSource, sourceBuffer];
+}
+
+async function testPlay() {
+    log("=== play(), pause(), ended");
+    const [mediaSource] = await append("fMP4 DASH: H.264 and AAC in two SourceBuffers");
+    mediaSource.endOfStream();
+    video.muted = true;
+    const stopCounting = countEvents("ended", "waiting", "error");
+    await video.play();
+    check(await until(() => video.currentTime > 0.5), `playing: currentTime ${video.currentTime.toFixed(3)}`);
+    const start = [performance.now(), video.currentTime];
+    await pause(500);
+    const speed = (video.currentTime - start[1]) * 1000 / (performance.now() - start[0]);
+    check(Math.abs(speed - 1) < 0.15, `speed ${speed.toFixed(2)}, expected 1`);
+    video.pause();
+    await pause(100);
+    const paused = video.currentTime;
+    await pause(500);
+    check(video.paused && video.currentTime === paused, `paused at ${paused.toFixed(3)}, 0.5 s later at ${video.currentTime.toFixed(3)}`);
+    await video.play();
+    check(await until(() => video.ended), `resumed, ended ${video.ended} at ${video.currentTime.toFixed(3)} of ${video.duration.toFixed(3)}`);
+    await until(() => video.paused, 2); // "ended" is computed; pausing is a task of its own.
+    check(video.paused && Math.abs(video.currentTime - video.duration) < (isThisPort ? 0.001 : 0.05), `at the duration (${video.currentTime} of ${video.duration}), and paused`);
+    await pause(300);
+    const counts = stopCounting();
+    check(counts.ended === 1 && !counts.waiting && !counts.error, `events: ${JSON.stringify(counts)}, expected one ended`);
+    const { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
+    const expected = expectedValues["fMP4 DASH: H.264 and AAC in two SourceBuffers"].endedDuration * 25;
+    check(Math.abs(totalVideoFrames - expected) <= 5 && droppedVideoFrames <= expected / 10, `${quality()}, expected about ${expected.toFixed(0)}, less than a tenth dropped`);
+    // Again from the beginning.
+    await video.play();
+    check(await until(() => video.currentTime > 0.2 && video.currentTime < 1.5), `play() after the end starts again: ${video.currentTime.toFixed(3)}`);
+}
+
+async function testUnderrun() {
+    log("=== running out of data while playing");
+    const [mediaSource, sourceBuffer] = await setUpWith(h264, "avc.mp4"); // 0.08 to 2.08 s
+    mediaSource.duration = 10;
+    // play() before there is a picture fires "waiting" too, as it should.
+    await until(() => video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA);
+    const stopCounting = countEvents("ended", "waiting", "error");
+    await video.play();
+    check(await until(() => video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA && video.currentTime > 1), `readyState ${video.readyState} at the end of the data`);
+    await pause(300);
+    const held = video.currentTime;
+    check(held > 1.9 && held <= 2.081, `waits at ${held.toFixed(3)}, expected close to 2.080`);
+    await pause(500);
+    check(Math.abs(video.currentTime - held) < 0.001 && !video.paused && !video.ended, `still there after 0.5 s: ${video.currentTime} (was ${held}), paused ${video.paused}, ended ${video.ended}, duration ${video.duration}`);
+    sourceBuffer.timestampOffset = 2;
+    await appendBuffer(sourceBuffer, await load("avc.mp4"));
+    check(await until(() => video.currentTime > 2.5), `goes on by itself: ${video.currentTime.toFixed(3)}`);
+    mediaSource.endOfStream();
+    check(await until(() => video.ended), `ended at ${video.currentTime.toFixed(3)} of ${video.duration.toFixed(3)}`);
+    await pause(300); // for the events
+    const counts = stopCounting();
+    check((isThisPort ? counts.waiting === 1 : counts.waiting) && counts.ended === 1 && !counts.error, `events: ${JSON.stringify(counts)}, expected one waiting, one ended`);
+}
+
+async function testPictures() {
+    for (const [type, file] of [[h264, "colours-601.mp4"], [h264, "colours-709.mp4"], [vp9, "colours-vp9.webm"], ["video/webm; codecs=\"vp8\"", "colours-vp8.webm"]]) {
+        log(`=== pictures of ${file}`);
+        const [mediaSource, sourceBuffer] = await setUpWith(type, `video/${file}`);
+        mediaSource.endOfStream();
+        const first = sourceBuffer.buffered.start(0);
+        check(await until(() => video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA), `readyState ${video.readyState}`);
+        // Forwards and backwards, in the middle of a group of pictures and close to a change of colour.
+        for (const [offset, second] of [[0.5, 0], [2.5, 2], [1.98, 1], [1.02, 1], [0.98, 0], [2.94, 2], [0, 0]]) {
+            const seeked = await seekTo(first + offset);
+            const actual = colour();
+            check(seeked && isColour(actual, second), `seek to ${(first + offset).toFixed(2)}: ${actual}, expected about ${colours[second]}`);
+        }
+        // Many seeks at once: the last one counts.
+        for (let i = 0; i < 30; i++) {
+            video.currentTime = first + i % 3 + 0.1 + i / 100;
+            if (i % 4 === 0)
+                await pause(i);
+        }
+        await until(() => !video.seeking);
+        const last = colour();
+        check(!video.seeking && Math.abs(video.currentTime - first - 2.39) < 0.01 && isColour(last, 2), `30 seeks: at ${video.currentTime.toFixed(3)}, ${last}`);
+        // While playing the picture follows the time.
+        await seekTo(first);
+        await video.play();
+        let wrong = 0, looked = 0;
+        while (!video.ended && looked < 1000) {
+            const time = video.currentTime - first;
+            // Not close to a change of colour: time goes on between asking for it and drawing.
+            if (time % 1 > 0.15 && time % 1 < 0.85 && time < 3) {
+                looked++;
+                wrong += !isColour(colour(), Math.floor(time));
+            }
+            await pause(50);
+        }
+        check(looked > 15 && !wrong, `while playing: ${wrong} of ${looked} pictures had the wrong colour`);
+    }
+}
+
+async function testSizeChange() {
+    log("=== the size changes in the middle");
+    const [mediaSource, sourceBuffer] = await setUpWith(h264, "video/colours-601.mp4"); // 320x240
+    sourceBuffer.timestampOffset = 3;
+    await appendBuffer(sourceBuffer, await load("video/colours-709.mp4")); // 640x360
+    sourceBuffer.timestampOffset = 6;
+    await appendBuffer(sourceBuffer, await load("video/colours-601.mp4"));
+    mediaSource.endOfStream();
+    const size = () => `${video.videoWidth}x${video.videoHeight}`;
+    for (const [time, expected, second] of [[0.5, "320x240", 0], [4.6, "640x360", 1], [8.6, "320x240", 2], [3.6, "640x360", 0]]) {
+        await seekTo(time);
+        await until(() => size() === expected, 3);
+        const actual = colour();
+        check(size() === expected && isColour(actual, second), `at ${time}: ${size()} ${actual}, expected ${expected} and about ${colours[second]}`);
+    }
+    await seekTo(2.5);
+    const stopCounting = countEvents("resize", "waiting", "error");
+    await video.play();
+    check(await until(() => video.currentTime > 3.6) && size() === "640x360", `played on to ${video.currentTime.toFixed(3)}: ${size()}`);
+    video.pause();
+    const counts = stopCounting();
+    check(counts.resize >= 1 && !(isThisPort && counts.waiting) && !counts.error, `events: ${JSON.stringify(counts)}`);
+}
+
+async function testRate() {
+    log("=== playbackRate");
+    const [mediaSource, sourceBuffer] = await setUpWith(h264, "video/colours-601.mp4");
+    mediaSource.endOfStream();
+    await video.play();
+    for (const rate of [2, 0.5]) {
+        await seekTo(0.2);
+        video.playbackRate = rate;
+        await until(() => video.currentTime > 0.3);
+        const start = [performance.now(), video.currentTime];
+        await pause(800);
+        const speed = (video.currentTime - start[1]) * 1000 / (performance.now() - start[0]);
+        check(Math.abs(speed / rate - 1) < 0.15, `playbackRate ${rate}: speed ${speed.toFixed(2)}`);
+    }
+    video.playbackRate = 1;
+    log("=== replacing and removing frames around the current time while playing");
+    await seekTo(0.5);
+    await appendBuffer(sourceBuffer, await load("video/colours-601.mp4"));
+    check(await until(() => video.currentTime > 1.3) && isColour(colour(), 1), `replaced: goes on to ${video.currentTime.toFixed(3)}, ${colour()}`);
+}
+
+async function testBadVideo() {
+    log("=== coded frames that are garbage, after 10 good ones");
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer(h264);
+    const data = await load("video/colours-601.mp4");
+    const view = new DataView(data.buffer);
+    // Only after the first fragment: without any sync frame that is recognized as one, nothing would even be buffered.
+    let random = 1, isFirst = true;
+    for (let at = 0; at + 8 <= data.length; at += view.getUint32(at)) {
+        if (view.getUint32(at + 4) !== 0x6D646174) // mdat
+            continue;
+        if (isFirst) {
+            isFirst = false;
+            continue;
+        }
+        for (let i = at + 8; i < at + view.getUint32(at); i++)
+            data[i] = random = (random * 1103515245 + 12345) >>> 16 & 0xFF | (random & 0x7F) << 8;
+    }
+    await appendBuffer(sourceBuffer, data).catch(() => {});
+    if (mediaSource.readyState === "open")
+        mediaSource.endOfStream();
+    const events = [];
+    const record = event => events.push(event.type);
+    const names = ["error", "canplay", "canplaythrough", "playing"];
+    names.forEach(name => video.addEventListener(name, record));
+    video.play().catch(() => {});
+    check(await until(() => video.error), `video.error ${video.error && video.error.code}`);
+    check(video.error && video.error.code === MediaError.MEDIA_ERR_DECODE, "it is MEDIA_ERR_DECODE");
+    await pause(700); // Longer than the player waits for anything.
+    names.forEach(name => video.removeEventListener(name, record));
+    const after = events.slice(events.indexOf("error") + 1);
+    check(events.includes("error") && !after.length, `events after the error: ${after.join(", ") || "none"}, expected none`);
+    await setUpWith(h264, "video/colours-601.mp4");
+    check(await until(() => video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) && isColour(colour(), 0), `a new MediaSource works afterwards: ${colour()}`);
+}
+
+/**
+ * Has a box of the given size painted again at the given rate, without any video. What this costs a video costs too,
+ * besides decoding, converting and drawing the frame: the page's part of painting it, up to the screen.
+ */
+async function benchmarkRepaint(height, rate) {
+    const box = document.createElement("div");
+    box.style.cssText = `width: ${2 * Math.round(height * 8 / 9)}px; height: ${height}px; background: rgb(0, 0, 0)`;
+    video.style.display = "none";
+    video.before(box);
+    await pause(1000);
+    log(`BENCH repaint ${height}p${rate} start`);
+    const start = performance.now();
+    let count = 0, elapsed = 0;
+    while (elapsed < 10000) {
+        const due = Math.floor(elapsed * rate / 1000);
+        if (due > count) {
+            box.style.background = `rgb(${due % 256}, 0, 0)`;
+            count = due;
+            await new Promise(resolve => requestAnimationFrame(resolve));
+        } else
+            await pause(1);
+        elapsed = performance.now() - start;
+    }
+    log(`BENCH repaint ${height}p${rate} end`);
+    box.remove();
+    video.style.display = "";
+    await pause(1000);
+}
+
+/** The initialization segment of an fMP4 file: all before the first "moof". */
+function initializationSegment(data) {
+    const view = new DataView(data.buffer);
+    let at = 0;
+    while (view.getUint32(at + 4) !== 0x6D6F6F66)
+        at += view.getUint32(at);
+    return data.slice(0, at);
+}
+
+/** Audio of about seconds, from 0 on, and a SourceBuffer for video. */
+async function setUpWithAudio(seconds) {
+    const mediaSource = await setUp();
+    const videoBuffer = mediaSource.addSourceBuffer(h264);
+    const audioBuffer = mediaSource.addSourceBuffer("audio/mp4; codecs=\"mp4a.40.2\"");
+    const audio = await load("aac.mp4");
+    // Both SourceBuffers have to know their tracks before there is a media duration.
+    await appendBuffer(videoBuffer, initializationSegment(await load("video/colours-601.mp4")));
+    for (let at = 0; at < seconds; at += 2) {
+        audioBuffer.timestampOffset = at;
+        await appendBuffer(audioBuffer, audio);
+    }
+    return [mediaSource, videoBuffer, audioBuffer];
+}
+
+async function testUnequalTracks() {
+    const colour601 = await load("video/colours-601.mp4"); // 0.08 to 3.08 s
+    {
+        log("=== a seek past the end of the video, which is shorter than the audio");
+        const [mediaSource, videoBuffer] = await setUpWithAudio(6);
+        await appendBuffer(videoBuffer, colour601);
+        // There is no frame for this time and none after it: the seek and readyState must not wait for one.
+        check(await seekTo(3.08) && await until(() => video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA, 3), `to its very end: seeking ${video.seeking}, readyState ${video.readyState}, expected 2`);
+        mediaSource.duration = 10; // Else only what is buffered is seekable.
+        video.currentTime = 5;
+        await pause(1000);
+        check(video.seeking && video.readyState <= HTMLMediaElement.HAVE_METADATA, `before endOfStream(): seeking ${video.seeking}, readyState ${video.readyState}, expected to wait for data`);
+        mediaSource.endOfStream();
+        check(await until(() => !video.seeking, 5) && Math.abs(video.currentTime - 5) < 0.01, `endOfStream() ends the seek: seeking ${video.seeking}, at ${video.currentTime}`);
+        check(isColour(colour(), 2), `the last picture: ${colour()}, expected about ${colours[2]}`);
+        await seekTo(0.5);
+        check(await seekTo(4.5) && isColour(colour(), 2), `once more, now after endOfStream(): seeking ${video.seeking}, at ${video.currentTime}, ${colour()}`);
+        await video.play();
+        check(await until(() => video.ended, 5), `plays on to the end without video: ended ${video.ended} at ${video.currentTime} of ${video.duration}`);
+    }
+    {
+        log("=== video that starts 0.5 s later than audio");
+        const [, videoBuffer] = await setUpWithAudio(4);
+        const stopCounting = countEvents("canplay", "waiting");
+        videoBuffer.timestampOffset = 0.42;
+        await appendBuffer(videoBuffer, colour601);
+        check(await until(() => video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA, 5), `readyState ${video.readyState}, expected at least 3`);
+        await pause(100);
+        check(stopCounting().canplay === 1, "canplay, once");
+        video.play().catch(() => {});
+        check(await until(() => video.currentTime > 1.2, 5) && isColour(colour(), 0), `plays: at ${video.currentTime.toFixed(3)}, ${colour()}`);
+    }
+    {
+        log("=== video that starts 2.5 s later than audio");
+        const [, videoBuffer] = await setUpWithAudio(6);
+        videoBuffer.timestampOffset = 2.42;
+        await appendBuffer(videoBuffer, colour601);
+        video.play().catch(() => {});
+        await pause(1000);
+        check(video.readyState <= HTMLMediaElement.HAVE_METADATA && video.currentTime === 0, `readyState ${video.readyState} at ${video.currentTime}, expected to wait at 0`);
+        check(await seekTo(3) && await until(() => video.currentTime > 3.2, 5) && isColour(colour(), 0), `after a seek to where video is: plays, at ${video.currentTime.toFixed(3)}, ${colour()}`);
+    }
+    {
+        log("=== a video track without frames, while there is audio");
+        const [, videoBuffer] = await setUpWithAudio(4);
+        video.play().catch(() => {});
+        await pause(1000);
+        check(video.readyState <= HTMLMediaElement.HAVE_METADATA && video.currentTime === 0, `readyState ${video.readyState} at ${video.currentTime}, expected to wait at 0`);
+        await appendBuffer(videoBuffer, colour601);
+        check(await until(() => video.currentTime > 0.5, 5) && isColour(colour(), 0), `with frames it plays: at ${video.currentTime.toFixed(3)}, ${colour()}`);
+
+        log("=== the video is removed at the current time, audio stays");
+        const removed = waitFor(videoBuffer, "updateend");
+        videoBuffer.remove(0, Infinity);
+        await removed;
+        await until(() => video.readyState <= HTMLMediaElement.HAVE_METADATA, 2);
+        const held = video.currentTime;
+        await pause(700);
+        check(video.readyState <= HTMLMediaElement.HAVE_METADATA && Math.abs(video.currentTime - held) < 0.001, `readyState ${video.readyState}, held at ${held.toFixed(3)}, 0.7 s later at ${video.currentTime.toFixed(3)}`);
+        await appendBuffer(videoBuffer, colour601);
+        check(await until(() => video.currentTime > held + 0.3, 5) && isColour(colour(), Math.floor(video.currentTime - 0.08)), `appended again it goes on: at ${video.currentTime.toFixed(3)}, ${colour()}`);
+    }
+}
+
+const aac = "audio/mp4; codecs=\"mp4a.40.2\"";
+const opus = "audio/webm; codecs=\"opus\"";
+
+/** Appends a file again and again, until there are at least so many seconds. */
+async function appendUntil(sourceBuffer, file, seconds) {
+    const data = await load(file);
+    for (let at = 0; at < seconds; at += 2) {
+        sourceBuffer.timestampOffset = at;
+        await appendBuffer(sourceBuffer, data);
+    }
+}
+
+/** Looks at the current time every few ms for a while. It must go on at the right speed and never back. */
+async function checkPace(element, seconds, rate, what) {
+    const start = [performance.now(), element.currentTime];
+    let backwards = 0, last = start[1];
+    while (performance.now() - start[0] < seconds * 1000) {
+        await pause(5);
+        backwards += element.currentTime < last;
+        last = element.currentTime;
+    }
+    const speed = (element.currentTime - start[1]) * 1000 / (performance.now() - start[0]);
+    check(Math.abs(speed / rate - 1) < 0.08 && !backwards, `${what}: speed ${speed.toFixed(3)}, expected ${rate}; ${backwards} times back`);
+}
+
+async function testAudioOnly() {
+    for (const [type, file] of [[aac, "aac.mp4"], [aac, "audio/aac-44100.mp4"], [aac, "audio/aac-51.mp4"], [opus, "audio/opus.webm"], ["audio/webm; codecs=\"vorbis\"", "audio/vorbis.webm"]]) {
+        log(`=== nothing but audio: ${file}`);
+        const mediaSource = await setUp();
+        await appendUntil(mediaSource.addSourceBuffer(type), file, 4);
+        mediaSource.endOfStream();
+        const stopCounting = countEvents("ended", "waiting", "error");
+        const start = performance.now();
+        await video.play();
+        check(await until(() => video.currentTime > 0.3, 3), `starts: at ${video.currentTime.toFixed(3)} after ${(performance.now() - start).toFixed(0)} ms`);
+        await checkPace(video, 1.5, 1, "plays");
+        check(await until(() => video.ended, 6) && Math.abs(video.currentTime - video.duration) < 0.05, `ended ${video.ended} at ${video.currentTime.toFixed(3)} of ${video.duration.toFixed(3)}`);
+        await pause(300);
+        const counts = stopCounting();
+        check(counts.ended === 1 && !(isThisPort && counts.waiting) && !counts.error, `events: ${JSON.stringify(counts)}, expected one ended`);
+    }
+}
+
+async function testAudioControls() {
+    log("=== volume, mute, pauses and seeks with sound");
+    const mediaSource = await setUp();
+    const videoBuffer = mediaSource.addSourceBuffer(h264);
+    const audioBuffer = mediaSource.addSourceBuffer(aac);
+    await appendUntil(audioBuffer, "aac.mp4", 12);
+    for (let at = 0; at < 12; at += 3) {
+        videoBuffer.timestampOffset = at;
+        await appendBuffer(videoBuffer, await load("video/colours-601.mp4"));
+    }
+    video.muted = false;
+    await video.play();
+    await until(() => video.currentTime > 0.5);
+    const changing = setInterval(() => {
+        video.volume = Math.random();
+        video.muted = Math.random() < 0.5;
+    }, 30);
+    await checkPace(video, 1.5, 1, "volume and mute change 30 times a second");
+    clearInterval(changing);
+    video.muted = false;
+    video.volume = 1;
+    let moved = 0;
+    for (let i = 0; i < 10; i++) {
+        video.pause();
+        const paused = video.currentTime;
+        await pause(20 + 40 * (i % 5));
+        moved += video.currentTime !== paused;
+        await video.play();
+        await pause(100);
+    }
+    check(!moved, `10 short pauses: the time moved in ${moved}, expected none`);
+    await until(() => !video.seeking);
+    await pause(700);
+    await checkPace(video, 1, 1, "after them");
+    for (let i = 0; i < 12; i++) {
+        video.currentTime = 1 + i * 7 % 10;
+        await pause(i % 3 * 120);
+    }
+    const target = 1 + 77 % 10;
+    check(await until(() => !video.seeking && video.currentTime > target + 0.4, 5) && video.currentTime < target + 2, `12 seeks while playing: at ${video.currentTime.toFixed(3)}, expected soon after ${target}`);
+    check(isColour(colour(), Math.floor((video.currentTime - 0.08) % 3)) || (video.currentTime - 0.08) % 1 < 0.1 || (video.currentTime - 0.08) % 1 > 0.9, `with the right picture: ${colour()}`);
+    await checkPace(video, 1, 1, "after them");
+
+    log("=== audio is replaced while it plays");
+    await seekTo(2);
+    await until(() => video.currentTime > 2.3);
+    const stopCounting = countEvents("waiting", "error", "ended");
+    audioBuffer.timestampOffset = 2;
+    await appendBuffer(audioBuffer, await load("aac.mp4"));
+    const at = video.currentTime;
+    check(await until(() => video.currentTime > at + 1, 3), `goes on: from ${at.toFixed(3)} to ${video.currentTime.toFixed(3)}`);
+    const counts = stopCounting();
+    check(!counts.error && !counts.ended, `events: ${JSON.stringify(counts)}`);
+
+    log("=== other rates with sound");
+    // 8 is silent in this port. Without preservesPitch the sound is resampled.
+    for (const [rate, preservesPitch] of [[2, true], [1, true], [0.5, true], [4, true], [8, true], [0.75, false], [1, true]]) {
+        await seekTo(0.5);
+        video.preservesPitch = preservesPitch;
+        video.playbackRate = rate;
+        await pause(300);
+        await checkPace(video, 1, rate, `playbackRate ${rate}${preservesPitch ? "" : ", not preserving the pitch"}`);
+    }
+    await seekTo(0.5);
+    await pause(700); // The time waits for the first sound.
+
+    log("=== the audio track is disabled and enabled again");
+    const [track] = video.audioTracks || [{}];
+    track.enabled = false;
+    await checkPace(video, 1, 1, "without it");
+    track.enabled = true;
+    await pause(300);
+    await checkPace(video, 1, 1, "with it again");
+}
+
+async function testUnequalAudio() {
+    log("=== audio that ends before the video");
+    const mediaSource = await setUp();
+    const videoBuffer = mediaSource.addSourceBuffer(h264);
+    const audioBuffer = mediaSource.addSourceBuffer(aac);
+    await appendBuffer(videoBuffer, await load("video/colours-601.mp4"));
+    await appendBuffer(audioBuffer, await load("aac.mp4"));
+    mediaSource.endOfStream();
+    const stopCounting = countEvents("ended", "error");
+    await video.play();
+    check(await until(() => video.ended, 6) && video.currentTime > 2.9, `plays on without it: ended ${video.ended} at ${video.currentTime.toFixed(3)}`);
+    await until(() => video.paused, 2); // As in testPlay(): a seek before that would leave out the event.
+    await seekTo(2.5);
+    await video.play();
+    check(await until(() => video.ended, 3), `from where there is no audio: ended ${video.ended} at ${video.currentTime.toFixed(3)}`);
+    await pause(200);
+    const counts = stopCounting();
+    check(counts.ended === 2 && !counts.error, `events: ${JSON.stringify(counts)}`);
+
+    log("=== audio runs out, more comes");
+    const second = await setUp();
+    second.duration = 20;
+    const sourceBuffer = second.addSourceBuffer(aac);
+    await appendBuffer(sourceBuffer, await load("aac.mp4"));
+    await video.play();
+    check(await until(() => video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA && video.currentTime > 1, 5), `readyState ${video.readyState} at ${video.currentTime.toFixed(3)}`);
+    await pause(600);
+    const held = video.currentTime;
+    check(held > 1.8 && held < 2.05, `waits at ${held.toFixed(3)}, expected close to 2.021`);
+    sourceBuffer.timestampOffset = 2;
+    await appendBuffer(sourceBuffer, await load("aac.mp4"));
+    check(await until(() => video.currentTime > 2.6, 4), `goes on by itself: ${video.currentTime.toFixed(3)}`);
+}
+
+/** After running out, playback waits for about a second of data, or what there is; and says so. */
+async function testStalls() {
+    log("=== data that comes in small pieces after playback ran out");
+    const data = await load("aac.mp4");
+    /** Appends the seconds from start to end. */
+    async function put(sourceBuffer, start, end) {
+        sourceBuffer.appendWindowStart = 0;
+        sourceBuffer.appendWindowEnd = Infinity;
+        sourceBuffer.appendWindowEnd = end;
+        sourceBuffer.appendWindowStart = start;
+        for (let at = start; at < end; at += 2) {
+            sourceBuffer.timestampOffset = at;
+            await appendBuffer(sourceBuffer, data);
+        }
+    }
+    const mediaSource = await setUp();
+    mediaSource.duration = 100;
+    const sourceBuffer = mediaSource.addSourceBuffer(aac);
+    await put(sourceBuffer, 0, 1.5);
+    await video.play();
+    const stopCounting = countEvents("waiting", "playing", "error");
+    /** How long the time stands still from now on, in ms. */
+    async function standstill() {
+        const start = performance.now(), from = video.currentTime;
+        await until(() => video.currentTime > from + 0.01, 5);
+        return performance.now() - start;
+    }
+    const ranOut = end => until(() => video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA && video.currentTime > end - 0.15, 6);
+    check(await ranOut(1.5), `ran out at ${video.currentTime.toFixed(3)}: readyState ${video.readyState}`);
+    await put(sourceBuffer, 1.5, 1.9);
+    const readyState = video.readyState;
+    let waited = await standstill();
+    // In other browsers it goes on at once.
+    check(!isThisPort || (waited > 700 && waited < 1700 && readyState === HTMLMediaElement.HAVE_CURRENT_DATA), `0.4 s and no more: goes on after ${waited.toFixed(0)} ms, readyState until then ${readyState}`);
+    check(await ranOut(1.9), `ran out again at ${video.currentTime.toFixed(3)}`);
+    await put(sourceBuffer, 1.9, 3.5);
+    waited = await standstill();
+    check(waited < 600, `1.6 s: goes on after ${waited.toFixed(0)} ms, the time until it is heard`);
+    check(await ranOut(3.5), `ran out a third time at ${video.currentTime.toFixed(3)}`);
+    await put(sourceBuffer, 3.5, 3.9);
+    mediaSource.endOfStream();
+    waited = await standstill();
+    check(waited < 600 && await until(() => video.ended, 3), `0.4 s and the end of the stream: after ${waited.toFixed(0)} ms, ended ${video.ended}`);
+    const counts = stopCounting();
+    check((!isThisPort || (counts.waiting === 3 && counts.playing >= 3)) && !counts.error, `events: ${JSON.stringify(counts)}, expected 3 waiting, each followed by playing`);
+
+    const second = await setUp();
+    second.duration = 100;
+    const other = second.addSourceBuffer(aac);
+    await put(other, 0, 1);
+    await put(other, 10, 10.4);
+    await video.play();
+    await ranOut(1);
+    video.currentTime = 10;
+    await until(() => !video.seeking, 3);
+    waited = await standstill();
+    check(waited < 600, `a seek away from a standstill, to 0.4 s of data: ${waited.toFixed(0)} ms`);
+}
+
+/** Each has an output of its own. */
+async function testSeveralPlayers() {
+    log("=== four players with sound at once, and gone again in the middle");
+    const others = [];
+    for (let i = 0; i < 4; i++) {
+        const element = document.createElement("audio");
+        const mediaSource = new MediaSource();
+        const opened = waitFor(mediaSource, "sourceopen");
+        element.src = URL.createObjectURL(mediaSource);
+        await opened;
+        await appendUntil(mediaSource.addSourceBuffer(i % 2 ? opus : aac), i % 2 ? "audio/opus.webm" : "aac.mp4", 8);
+        await element.play();
+        others.push(element);
+    }
+    check(await until(() => others.every(element => element.currentTime > 0.3), 5), `all play: ${others.map(element => element.currentTime.toFixed(2)).join(", ")}`);
+    await pause(700);
+    await checkPace(others[3], 1, 1, "the last one");
+    for (const element of others.slice(0, 3)) {
+        element.removeAttribute("src");
+        element.load();
+    }
+    await checkPace(others[3], 1, 1, "still, while the others are taken away");
+    others[3].removeAttribute("src");
+    others[3].load();
+    // At once after them: playback must not wait for their end.
+    const mediaSource = await setUp();
+    await appendUntil(mediaSource.addSourceBuffer(aac), "aac.mp4", 4);
+    const start = performance.now();
+    await video.play();
+    check(await until(() => video.currentTime > 0.1, 3), `a new one afterwards starts within ${(performance.now() - start).toFixed(0)} ms`);
+}
+
+/** Frames only count as dropped if the user should have seen them. */
+async function testDroppedFrames() {
+    log("=== dropped frames of a video that is out of view");
+    const [mediaSource, sourceBuffer] = await setUpWith(h264, "video/colours-601.mp4");
+    for (let at = 3; at < 12; at += 3) {
+        sourceBuffer.timestampOffset = at;
+        await appendBuffer(sourceBuffer, await load("video/colours-601.mp4"));
+    }
+    mediaSource.endOfStream();
+    const spacer = document.createElement("div");
+    spacer.style.height = "5000px";
+    document.body.append(spacer);
+    const counts = () => {
+        const { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality();
+        return [totalVideoFrames, droppedVideoFrames];
+    };
+    scrollTo(0, 0);
+    await video.play();
+    await until(() => video.currentTime > 1.5);
+    const [total1, dropped1] = counts();
+    check(total1 >= 25 && dropped1 <= 4, `in view: ${dropped1} of ${total1} dropped, expected next to none`);
+    scrollTo(0, 3000);
+    await pause(3000);
+    const [total2, dropped2] = counts();
+    check(video.getBoundingClientRect().bottom < 0 && total2 - total1 >= 60, `scrolled away it plays on: ${total2 - total1} frames in 3 s`);
+    check(dropped2 - dropped1 <= 2, `${dropped2 - dropped1} of them dropped, expected none`);
+    // A script that draws some of the frames into a canvas is not the user looking at the video.
+    for (let i = 0; i < 15; i++) {
+        colour();
+        await pause(100);
+    }
+    const [, dropped3] = counts();
+    check(dropped3 - dropped2 <= 2, `with drawImage() 10 times a second: ${dropped3 - dropped2} dropped, expected none`);
+    scrollTo(0, 0);
+    await pause(1000);
+    const [total4, dropped4] = counts();
+    check(dropped4 - dropped3 <= 2, `back in view: ${dropped4 - dropped3} dropped, expected next to none`);
+    video.pause();
+    await pause(700);
+    video.style.outline = "1px solid red"; // Has it painted again.
+    await pause(200);
+    video.style.outline = "";
+    const [total5, dropped5] = counts();
+    check(total5 - total4 <= 2 && dropped5 - dropped4 <= 1 && total5 >= dropped5, `paused: ${total5 - total4} frames, ${dropped5 - dropped4} dropped; in all ${dropped5} of ${total5}`);
+    spacer.remove();
+}
+
+/** The MediaSource of an iframe goes away with it, while a seek of this page's element waits for data. */
+async function testRejectedSeek() {
+    log("=== a seek whose MediaSource goes away");
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    const mediaSource = new frame.contentWindow.MediaSource();
+    const opened = waitFor(mediaSource, "sourceopen");
+    video.srcObject = mediaSource;
+    await opened;
+    mediaSource.duration = 100;
+    const sourceBuffer = mediaSource.addSourceBuffer(h264);
+    await appendBuffer(sourceBuffer, await load("video/colours-601.mp4"));
+    await seekTo(1.5);
+    video.currentTime = 50;
+    await pause(300);
+    check(video.seeking && video.currentTime === 50, `waits: seeking ${video.seeking}, at ${video.currentTime}`);
+    frame.remove();
+    await until(() => !video.seeking, 3);
+    await pause(300);
+    const after = `seeking ${video.seeking}, at ${video.currentTime}, error ${video.error && video.error.code}, readyState ${video.readyState}`;
+    if (isThisPort)
+        check(!video.seeking && Math.abs(video.currentTime - 1.5) < 0.001, `the iframe is gone: ${after}, expected not seeking, at 1.5`);
+    else
+        log(`  the iframe is gone: ${after}`);
+    video.srcObject = null;
+    await setUpWith(h264, "video/colours-601.mp4");
+    check(await until(() => video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) && isColour(colour(), 0), `a new MediaSource works afterwards: ${colour()}`);
+}
+
+/** Plays every clip in clips/ at the size of the element and logs how it went. */
+async function benchmark() {
+    // The script that started the browser enlarges its window.
+    await until(() => innerWidth >= 1940 && innerHeight >= 1100, 20);
+    log(`viewport ${innerWidth}x${innerHeight}`);
+    for (const [height, rate] of [[480, 30], [720, 30], [1080, 30], [1080, 60]])
+        await benchmarkRepaint(height, rate);
+    // The last one is shown smaller than it is.
+    for (const [clip, width, height] of [["480p30-h264.mp4"], ["480p30-vp9.webm"], ["720p30-h264.mp4"], ["720p30-vp9.webm"], ["1080p30-h264.mp4"], ["1080p30-vp9.webm"], ["1080p60-h264.mp4"],
+        ["1080p30-h264.mp4", 1280, 720]]) {
+        const name = width ? `${clip} at ${width}x${height}` : clip;
+        const mediaSource = await setUp();
+        const sourceBuffer = mediaSource.addSourceBuffer(clip.endsWith("webm") ? vp9 : "video/mp4; codecs=\"avc1.64002a\"");
+        const data = new Uint8Array(await (await fetch(`clips/${clip}`)).arrayBuffer());
+        await appendBuffer(sourceBuffer, data.subarray(0, 1 << 20));
+        await until(() => video.videoWidth);
+        video.width = width || video.videoWidth;
+        video.height = height || video.videoHeight;
+        const box = video.getBoundingClientRect();
+        log(`  ${name}: the video is at ${box.left},${box.top}, ${box.width}x${box.height}; ${Math.max(0, Math.min(box.right, innerWidth) - box.left)}x${Math.max(0, Math.min(box.bottom, innerHeight) - box.top)} of it is visible; ${box.width === video.videoWidth && box.height === video.videoHeight ? "not scaled" : "scaled"} (${video.videoWidth}x${video.videoHeight})`);
+        for (let at = 1 << 20; at < data.length; at += 1 << 20)
+            await appendBuffer(sourceBuffer, data.subarray(at, at + (1 << 20)));
+        mediaSource.endOfStream();
+        const stopCounting = countEvents("waiting");
+        log(`BENCH ${name} start`);
+        const start = performance.now();
+        await video.play();
+        // The main thread's delays, while video is painted on it.
+        let longest = 0, last = performance.now();
+        while (!video.ended && !video.error && performance.now() - start < 60000) {
+            await pause(10);
+            longest = Math.max(longest, performance.now() - last);
+            last = performance.now();
+        }
+        const seconds = (performance.now() - start) / 1000;
+        check(video.ended, `BENCH ${name}: ${quality()}, ${seconds.toFixed(1)} s for ${video.duration.toFixed(1)} s, ${stopCounting().waiting} waiting, longest timer delay ${longest.toFixed(0)} ms`);
+        await pause(1000);
+    }
+}
+
+async function testEviction() {
+    log("=== eviction: append avc.mp4 again and again at increasing timestampOffset");
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer("video/mp4; codecs=\"avc1.64000d\"");
+    const data = await (await fetch("fixtures/avc.mp4")).arrayBuffer();
+    // Every append adds 2 s. When the buffer is full, either frames are evicted (less is buffered than was appended)
+    // or appendBuffer() throws QuotaExceededError. WebKit's limit is 304 MB; losing frames far below that is a bug.
+    const enough = 100e6;
+    for (let i = 0; i < 20000; i++) {
+        sourceBuffer.timestampOffset = i * 2;
+        const appended = (i + 1) * data.byteLength;
+        const amount = `append ${i + 1} (${(appended / 1e6).toFixed(0)} MB)`;
+        try {
+            await appendBuffer(sourceBuffer, data);
+        } catch (e) {
+            check(e.name === "QuotaExceededError" && appended > enough, `${amount}: ${e}, buffered ${ranges(sourceBuffer.buffered)}`);
+            return;
+        }
+        let buffered = 0;
+        for (let j = 0; j < sourceBuffer.buffered.length; j++)
+            buffered += sourceBuffer.buffered.end(j) - sourceBuffer.buffered.start(j);
+        if (buffered < (i + 1) * 2 - 1) {
+            check(appended > enough, `${amount}: frames evicted, ${buffered.toFixed(1)} s of ${(i + 1) * 2} s left, buffered ${ranges(sourceBuffer.buffered)}`);
+            return;
+        }
+        if (!((i + 1) % 500))
+            log(`  ${amount}: buffered ${ranges(sourceBuffer.buffered)}`);
+    }
+    check(false, `no eviction after 20000 appends: buffered ${ranges(sourceBuffer.buffered)}`);
+}
+
+async function load(file, copies = 1) {
+    const data = new Uint8Array(await (await fetch(`fixtures/${file}`)).arrayBuffer());
+    const result = new Uint8Array(data.length * copies);
+    for (let i = 0; i < copies; i++)
+        result.set(data, i * data.length);
+    return result;
+}
+
+// Aborts appends at different moments. bigAppend takes long enough to be parsed that some aborts come during it.
+async function testAbort() {
+    log("=== abort() during an append");
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer(h264);
+    const small = await load("avc.mp4");
+    const bigAppend = await load("avc.mp4", 200);
+    await appendBuffer(sourceBuffer, small);
+    let late = 0, stuck = 0, during = 0;
+    for (let i = 0; i < 40; i++) {
+        sourceBuffer.timestampOffset = 100;
+        let ends = 0, aborts = 0;
+        const count = event => { event.type === "abort" ? aborts++ : ends++; };
+        sourceBuffer.addEventListener("abort", count);
+        sourceBuffer.addEventListener("updateend", count);
+        sourceBuffer.appendBuffer(bigAppend);
+        const until = performance.now() + i;
+        while (sourceBuffer.updating && performance.now() < until)
+            await pause(0);
+        const wasUpdating = sourceBuffer.updating;
+        sourceBuffer.abort();
+        const atAbort = ranges(sourceBuffer.buffered);
+        await pause(60);
+        if (wasUpdating) {
+            during++;
+            // Nothing of the aborted append may show up later; exactly one abort and one updateend event.
+            late += ranges(sourceBuffer.buffered) !== atAbort;
+            stuck += sourceBuffer.updating || aborts !== 1 || ends !== 1;
+        }
+        sourceBuffer.removeEventListener("abort", count);
+        sourceBuffer.removeEventListener("updateend", count);
+        if (sourceBuffer.buffered.length > 1) {
+            sourceBuffer.remove(50, Infinity);
+            await waitFor(sourceBuffer, "updateend");
+        }
+    }
+    log(`  ${during} of 40 aborts came during the append`);
+    check(during >= 5, `at least 5 aborts came during the append (${during})`);
+    check(!late, `frames of an aborted append appeared after abort() ${late} times, expected 0`);
+    check(!stuck, `wrong events or updating after abort() ${stuck} times, expected 0`);
+    // Shows frames that got into the SourceBuffer unnoticed, at 100 s.
+    sourceBuffer.timestampOffset = 2;
+    await appendBuffer(sourceBuffer, small);
+    checkRanges(sourceBuffer.buffered, [[0.08, 4.08]], "appending after the aborts: buffered");
+
+    // An append that is aborted in the middle of a segment leaves no partial data behind.
+    sourceBuffer.timestampOffset = 4;
+    await appendBuffer(sourceBuffer, small.subarray(0, 40000));
+    sourceBuffer.abort();
+    await appendBuffer(sourceBuffer, small);
+    checkRanges(sourceBuffer.buffered, [[0.08, 6.08]], "abort() after part of a segment, then all of it: buffered");
+}
+
+async function testOperationsAroundAppends() {
+    log("=== remove(), changeType() and several SourceBuffers around appends");
+    const mediaSource = await setUp();
+    const [video1, audio1] = [mediaSource.addSourceBuffer(h264), mediaSource.addSourceBuffer("audio/mp4; codecs=\"mp4a.40.2\"")];
+    const videoData = await load("avc.mp4", 20);
+    const audioData = await load("aac.mp4", 20);
+
+    // Both at once, without waiting for one another.
+    await Promise.all([appendBuffer(video1, videoData), appendBuffer(audio1, audioData)]);
+    checkRanges(video1.buffered, [[0.08, 2.08]], "two SourceBuffers at once: video buffered");
+    checkRanges(audio1.buffered, [[0, 2.021]], "two SourceBuffers at once: audio buffered");
+
+    // remove() in the updateend handler of an append, i.e. as early as it is allowed; during it, it throws.
+    video1.timestampOffset = 10;
+    let thrown = "nothing";
+    const removed = new Promise(resolve => {
+        video1.addEventListener("updateend", () => {
+            video1.remove(10, 20);
+            video1.addEventListener("updateend", resolve, { once: true });
+        }, { once: true });
+    });
+    video1.appendBuffer(videoData);
+    try {
+        video1.remove(0, 1);
+    } catch (e) {
+        thrown = e.name;
+    }
+    check(thrown === "InvalidStateError", `remove() during an append threw ${thrown}, expected InvalidStateError`);
+    await removed;
+    checkRanges(video1.buffered, [[0.08, 2.08]], "remove() straight after an append: buffered");
+
+    // changeType() within the container, also straight after aborting an append.
+    if (video1.changeType) {
+        video1.changeType("video/mp4; codecs=\"av01.0.00M.08\"");
+        video1.timestampOffset = 4;
+        await appendBuffer(video1, await load("av1.mp4"));
+        checkRanges(video1.buffered, [[0.08, 2.08], [4, 6]], "changeType() to AV1 in MP4: buffered");
+        video1.appendBuffer(await load("av1.mp4", 20));
+        await pause(0);
+        video1.abort();
+        video1.changeType(h264);
+        video1.timestampOffset = 8;
+        await appendBuffer(video1, await load("avc.mp4"));
+        checkRanges(video1.buffered, [[0.08, 2.08], [4, 6], [8.08, 10.08]], "abort(), changeType() back: buffered");
+        thrown = "nothing";
+        try {
+            video1.changeType("video/webm; codecs=\"vp9\"");
+        } catch (e) {
+            thrown = e.name;
+        }
+        log(`  changeType() to another container: ${thrown}`);
+    } else
+        check(false, "changeType() exists");
+}
+
+async function testTeardown() {
+    log("=== removeSourceBuffer() and losing the player during an append");
+    // Below the 16 MB a SourceBuffer accepts before it knows its tracks.
+    const data = await load("avc.mp4", 150);
+    const small = await load("avc.mp4");
+    let removals = 0, teardowns = 0;
+    for (let i = 0; i < 15; i++) {
+        const mediaSource = await setUp();
+        const [a, b] = [mediaSource.addSourceBuffer(h264), mediaSource.addSourceBuffer(h264)];
+        a.appendBuffer(data);
+        b.appendBuffer(data);
+        for (const until = performance.now() + i * 2; performance.now() < until;)
+            await pause(0);
+        removals += a.updating;
+        mediaSource.removeSourceBuffer(a);
+        await pause(0);
+        teardowns += b.updating;
+        if (i % 3 === 0)
+            video.removeAttribute("src");
+        if (i % 3 !== 1)
+            video.load();
+    }
+    await pause(200);
+    check(removals >= 3 && teardowns >= 3, `${removals} removals and ${teardowns} teardowns came during an append, expected at least 3 each`);
+    // Everything still works afterwards.
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer(h264);
+    await appendBuffer(sourceBuffer, small);
+    checkRanges(sourceBuffer.buffered, [[0.08, 2.08]], "a new MediaSource afterwards: buffered");
+}
+
+async function testTooLarge() {
+    log("=== a fragment declared larger than the parser accepts");
+    const mediaSource = await setUp();
+    const sourceBuffer = mediaSource.addSourceBuffer(h264);
+    await appendBuffer(sourceBuffer, await load("dash-mp4/init-0.m4s"));
+    // An empty "moof" (8 bytes), then an "mdat" header declaring 1 GB.
+    const errored = new Promise(resolve => sourceBuffer.addEventListener("error", () => resolve(true), { once: true }));
+    sourceBuffer.appendBuffer(new Uint8Array([0, 0, 0, 8, 0x6D, 0x6F, 0x6F, 0x66, 0x40, 0, 0, 0, 0x6D, 0x64, 0x61, 0x74]));
+    check(await Promise.race([errored, pause(5000)]) === true, "the append fails with an error event");
+    check(mediaSource.readyState !== "open", `readyState ${mediaSource.readyState}, expected not open`);
+}
+
+const interfaces = ["MediaSource", "ManagedMediaSource", "SourceBuffer", "ManagedSourceBuffer", "SourceBufferList",
+    "BufferedChangeEvent", "MediaSourceHandle", "WebKitMediaSource"];
+
+const interfacesIn = global => interfaces.filter(name => name in global);
+
+/** The interfaces that exist in a same-origin iframe, before and after it has loaded a document. */
+async function interfacesInFrame() {
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    const initial = interfacesIn(frame.contentWindow);
+    const loaded = new Promise(resolve => { frame.onload = resolve; });
+    frame.src = "fixtures/expected.json";
+    await loaded;
+    if (!frame.contentWindow.location.href.endsWith("expected.json"))
+        throw new Error(`the iframe is at ${frame.contentWindow.location.href}`);
+    const result = [initial, interfacesIn(frame.contentWindow)];
+    frame.remove();
+    return result;
+}
+
+/** The interfaces that exist in a dedicated worker. */
+function interfacesInWorker() {
+    const source = `postMessage(${JSON.stringify(interfaces)}.filter(name => name in self))`;
+    const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+    return new Promise((resolve, reject) => {
+        worker.onmessage = event => resolve(event.data);
+        worker.onerror = () => reject(new Error("worker error"));
+    });
+}
+
+document.getElementById("play").onclick = async () => {
+    for (const test of [testPlay, testUnderrun, testPictures, testSizeChange, testRate, testBadVideo, testUnequalTracks, testAudioOnly, testAudioControls, testUnequalAudio, testStalls, testSeveralPlayers, testDroppedFrames, testRejectedSeek])
+        await guarded(test, 120);
+};
+document.getElementById("evict").onclick = () => guarded(testEviction);
+document.getElementById("clear").onclick = () => { logElement.textContent = ""; };
+
+async function runUnattended() {
+    log(`auto=${auto} ${navigator.userAgent}`);
+    // On screen, or it would not be painted.
+    document.body.prepend(video);
+    scrollTo(0, 0);
+    log(`viewport ${innerWidth}x${innerHeight}, scale ${devicePixelRatio}`);
+    let cases = 1;
+    const query = new URLSearchParams(location.search);
+    if (auto === "off" && query.has("checks")) {
+        // The second load; the first one's counts are in the URL.
+        checks = Number(query.get("checks"));
+        failures = Number(query.get("failures"));
+        log("=== interfaces after a second navigation");
+        check(!interfacesIn(window).length, `in the page: ${interfacesIn(window).join(", ") || "none"}, expected none`);
+    } else if (auto === "off") {
+        log("=== interfaces");
+        for (const name of interfaces)
+            check(!(name in window), `${name} in window: ${name in window}, expected false`);
+        for (const [object, name] of [[TextTrack, "sourceBuffer"], [window.VideoTrack, "sourceBuffer"], [window.AudioTrack, "sourceBuffer"]])
+            check(!object || !(name in object.prototype), `${object && object.name}.${name} does not exist`);
+        const inWorker = await interfacesInWorker();
+        check(!inWorker.length, `in a worker: ${inWorker.join(", ") || "none"}, expected none`);
+        // The progressive player must not claim MediaSource playback either.
+        const info = navigator.mediaCapabilities && await navigator.mediaCapabilities.decodingInfo({ type: "media-source",
+            video: { contentType: "video/mp4; codecs=\"avc1.42E01E\"", width: 320, height: 240, bitrate: 100000, framerate: 25 } }).catch(() => null);
+        check(!info || !info.supported, `mediaCapabilities media-source supported: ${info ? info.supported : "(no answer)"}, expected not`);
+        const [initial, loaded] = await interfacesInFrame();
+        check(!initial.length, `in a new iframe: ${initial.join(", ") || "none"}, expected none`);
+        check(!loaded.length, `in a loaded iframe: ${loaded.join(", ") || "none"}, expected none`);
+        await posted;
+        location.search = `?auto=off&checks=${checks}&failures=${failures}`;
+        return;
+    } else if (auto === "bench") {
+        video.muted = true;
+        await guarded(benchmark);
+    } else {
+        log("=== types");
+        check(!!window.MediaSource, "window.MediaSource exists");
+        for (const [type, expected] of typeChecks) {
+            const actual = MediaSource.isTypeSupported(type);
+            check(actual === expected, `isTypeSupported(${type}) ${actual}, expected ${expected}`);
+        }
+        // MSE in workers and Managed Media Source are not part of this port.
+        const inWorker = await interfacesInWorker();
+        check(!inWorker.length, `in a worker: ${inWorker.join(", ") || "none"}, expected none`);
+        for (const name of Object.keys(fixtures)) {
+            await guarded(() => run(name), 60);
+            cases++;
+        }
+        for (const [test, seconds] of [[testPlay, 60], [testUnderrun, 60], [testPictures, 180], [testSizeChange, 60], [testRate, 60], [testBadVideo, 60], [testUnequalTracks, 90], [testAudioOnly, 90], [testAudioControls, 90], [testUnequalAudio, 60], [testStalls, 60], [testSeveralPlayers, 60], [testDroppedFrames, 60], [testRejectedSeek, 60], [testAbort, 120], [testOperationsAroundAppends, 60], [testTeardown, 120], [testTooLarge, 60], [testEviction, 1200]]) {
+            await guarded(test, seconds);
+            cases++;
+        }
+    }
+    log(`SUMMARY ${failures ? "FAIL" : "PASS"} auto=${auto} cases=${cases} checks=${checks} failures=${failures}`);
+    await posted;
+    document.title = failures ? "MSE FAIL" : "MSE PASS";
+}
+
+if (auto)
+    guarded(runUnattended, 3600);
+</script>
+</body>
+</html>
