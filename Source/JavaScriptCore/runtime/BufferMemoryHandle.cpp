@@ -41,6 +41,10 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Vector.h>
 
+#if OS(HAIKU)
+#include <sys/mman.h>
+#endif
+
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
@@ -163,7 +167,8 @@ bool BufferMemoryManager::tryMakeReadableAndWritable(void* address, size_t bytes
 {
     constexpr bool readable = true;
     constexpr bool writable = true;
-#if OS(WINDOWS)
+#if OS(WINDOWS) || OS(HAIKU)
+    // These set memory aside for whatever becomes accessible, and there may not be enough.
     return OSAllocator::tryProtect(address, bytes, readable, writable);
 #else
     OSAllocator::protect(address, bytes, readable, writable);
@@ -317,7 +322,18 @@ BufferMemoryHandle::~BufferMemoryHandle()
 #else
                 constexpr bool readable = true;
                 constexpr bool writable = true;
+#if OS(HAIKU)
+                // This sets memory aside for all of the capacity. If there is not enough, the allocator cannot get this
+                // back, as it would hand it out as accessible. Put an empty mapping without access there instead: that
+                // gives back the memory, and only the addresses are lost.
+                if (!OSAllocator::tryProtect(memory, m_mappedCapacity, readable, writable)) {
+                    void* result = mmap(memory, m_mappedCapacity, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+                    dataLogLn("Out of memory while freeing a resizable buffer, lost ", m_mappedCapacity, " bytes of address space", result == MAP_FAILED ? " and could not empty them" : "");
+                    break;
+                }
+#else
                 OSAllocator::protect(memory, m_mappedCapacity, readable, writable);
+#endif
                 BufferMemoryManager::singleton().freeGrowableBoundsCheckingMemory(memory, m_mappedCapacity);
 #endif
                 break;
