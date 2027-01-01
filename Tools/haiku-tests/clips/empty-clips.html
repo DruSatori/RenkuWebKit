@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2027 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Clips that leave nothing visible, or take nothing away, in all forms, on canvases and in the page: what is to be seen has to be seen, and nothing else. Reports to /log
+  if there is a server, and into the title and the list. All expected results are those of Safari.
+-->
+<meta charset="utf-8"><title>running</title>
+<style>body { margin: 8px; font: 13px sans-serif; } canvas { border: 1px solid #ccc; margin: 2px; } #page { position: relative; width: 600px; height: 120px; overflow: hidden; border-radius: 12px; background: #eee; }
+#page > div { position: absolute; }</style>
+<div id="canvases"></div>
+<div id="page">
+  <div style="left: 10px; top: 10px; width: 80px; height: 80px; background: #0a0; border-radius: 10px; box-shadow: 0 0 8px #000"></div>
+  <div style="left: 590px; top: 110px; width: 900px; height: 900px; transform: rotate(20deg); border: 10px solid red; border-radius: 40px; box-shadow: 0 0 20px blue; overflow: hidden"><div style="width: 300px; height: 300px; border-radius: 30px; overflow: hidden; background: #ff0">hidden</div></div>
+  <div style="left: 700px; top: 10px; width: 900px; height: 60px; border-radius: 20px; overflow: hidden; background: red; box-shadow: inset 0 0 9px #000">outside</div>
+  <div style="left: 110px; top: 10px; width: 80px; height: 80px; border-radius: 40px; overflow: hidden; background: #0a0"><div style="margin-left: 200px; width: 80px; height: 80px; border-radius: 10px; overflow: hidden; background: red"></div></div>
+  <div style="left: 210px; top: 10px; width: 80px; height: 80px; border-radius: 10px; clip-path: circle(0); background: red"></div>
+  <div style="left: 310px; top: 10px; width: 80px; height: 80px; clip-path: circle(20px at 300px 300px); background: red"><div style="width: 80px; height: 80px; border-radius: 9px; overflow: hidden; background: red"></div></div>
+</div>
+<ol id="list"></ol>
+<script>
+const W = 100, H = 80, results = [];
+const say = text => fetch("/log", { method: "POST", body: text }).catch(() => { });
+const check = (good, name) => { results.push(good); const li = document.createElement("li"); li.textContent = `${good ? "PASS" : "FAIL"}: ${name}`; li.style.color = good ? "" : "red"; list.append(li); if (!good) say(`FAIL: ${name}`); };
+const circle = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, 7); };
+const box = (c, x, y, w, h) => { c.beginPath(); c.moveTo(x, y); c.lineTo(x + w, y); c.lineTo(x + w, y + h); c.lineTo(x, y + h); c.closePath(); };
+// Everything but a shape: a large box around it, by the even-odd rule.
+const allBut = (c, x, y, w, h) => { c.beginPath(); c.rect(-5000, -5000, 10000, 10000); c.moveTo(x, y); c.lineTo(x + w, y); c.lineTo(x + w, y + h); c.lineTo(x, y + h); c.closePath(); c.clip("evenodd"); };
+const image = document.createElement("canvas"); image.width = image.height = 20; image.getContext("2d").fillRect(0, 0, 20, 20);
+
+// Each kind of drawing. Nothing of it may be seen if all is clipped away; each on its own.
+const drawings = {
+    fillRect: c => c.fillRect(0, 0, W, H), strokeRect: c => c.strokeRect(5, 5, W - 10, H - 10), fill: c => { circle(c, 50, 40, 60); c.fill(); }, stroke: c => { box(c, 10, 10, 80, 60); c.stroke(); },
+    fillText: c => c.fillText("MMMMMM", 5, 50), strokeText: c => c.strokeText("MMMMMM", 5, 50), drawImage: c => c.drawImage(image, 0, 0, W, H), pattern: c => { c.fillStyle = c.createPattern(image, "repeat"); c.fillRect(0, 0, W, H); },
+    gradient: c => { const g = c.createLinearGradient(0, 0, W, 0); g.addColorStop(0, "red"); g.addColorStop(1, "blue"); c.fillStyle = g; c.fillRect(0, 0, W, H); },
+    conic: c => { const g = c.createConicGradient(0, 50, 40); g.addColorStop(0, "red"); g.addColorStop(1, "blue"); c.fillStyle = g; c.fillRect(0, 0, W, H); },
+    shadow: c => { c.shadowColor = "red"; c.shadowBlur = 5; c.shadowOffsetX = 5; c.fillRect(20, 20, 40, 40); }, shadowText: c => { c.shadowColor = "red"; c.shadowBlur = 3; c.fillText("MMM", 20, 50); },
+    multiply: c => { c.globalCompositeOperation = "multiply"; c.fillRect(0, 0, W, H); }, copy: c => { c.globalCompositeOperation = "copy"; c.fillRect(0, 0, W, H); }, filter: c => { c.filter = "blur(2px)"; c.fillRect(0, 0, W, H); },
+    clearRect: c => c.clearRect(0, 0, W, H), translucent: c => { c.globalAlpha = .5; c.fillRect(0, 0, W, H); }, underOther: c => { circle(c, 50, 40, 30); c.clip(); c.fillRect(0, 0, W, H); }, inState: c => { c.save(); c.translate(3, 3); c.scale(2, 2); circle(c, 20, 20, 15); c.clip(); c.fillRect(0, 0, W, H); c.restore(); }
+};
+// Nothing is left visible.
+const nothing = {
+    "two circles that do not meet": c => { circle(c, 20, 20, 10); c.clip(); circle(c, 80, 60, 10); c.clip(); }, "a circle outside": c => { circle(c, 300, 300, 20); c.clip(); }, "a large circle outside": c => { circle(c, 900, 900, 400); c.clip(); },
+    "far outside": c => { circle(c, 1e7, 1e7, 50); c.clip(); }, "a box and a circle that do not meet": c => { c.beginPath(); c.rect(0, 0, 20, 20); c.clip(); circle(c, 70, 50, 15); c.clip(); }, "a circle and a box that do not meet": c => { circle(c, 70, 50, 15); c.clip(); c.beginPath(); c.rect(0, 0, 20, 20); c.clip(); },
+    "an empty path": c => { c.beginPath(); c.clip(); }, "a line": c => { c.beginPath(); c.moveTo(40, 0); c.lineTo(40, 80); c.clip(); }, "a box without width": c => { c.beginPath(); c.rect(40, 0, 0, 80); c.clip(); }, "a turned box outside": c => { c.rotate(.4); c.beginPath(); c.rect(500, 0, 300, 300); c.clip(); c.rotate(-.4); },
+    "scaled to nothing": c => { c.save(); circle(c, 50, 40, 20); c.scale(1e-4, 1e-4); c.beginPath(); c.arc(-9e5, 40, 20, 0, 7); c.clip(); c.scale(1e4, 1e4); }, "three in one another": c => { circle(c, 30, 30, 25); c.clip(); circle(c, 60, 30, 10); c.clip(); circle(c, 30, 60, 10); c.clip(); }
+};
+// A clip that takes nothing away of what the second one leaves: the middle has to be painted.
+const everything = {
+    "all but a box outside": c => allBut(c, 500, 500, 20, 20), "all but a large box outside": c => allBut(c, 500, 500, 900, 900), "all but a large box just beside": c => allBut(c, 100, 0, 900, 900), "all but a large box below": c => allBut(c, 0, 80, 900, 900), "all but one far outside": c => allBut(c, 40000, 40000, 50, 50),
+    "all but a turned one outside": c => { c.rotate(.3); allBut(c, 700, 300, 300, 300); c.rotate(-.3); }, "a circle around all": c => { circle(c, 50, 40, 500); c.clip(); }, "numbers that are none are ignored": c => { c.beginPath(); c.arc(NaN, 40, 20, 0, 7); c.rect(-10, -10, 200, 200); c.clip(); }
+};
+const make = () => { const e = document.createElement("canvas"); e.width = W; e.height = H; canvases.append(e); const c = e.getContext("2d"); c.font = "bold 30px sans-serif"; c.lineWidth = 6; c.fillStyle = "#fc0"; c.fillRect(0, 0, W, H); c.fillStyle = c.strokeStyle = "#00f"; return c; };
+const pixels = c => c.getImageData(0, 0, W, H).data;
+const isGround = d => { for (let i = 0; i < d.length; i += 4) if (d[i] !== 255 || d[i + 1] !== 204 || d[i + 2] !== 0 || d[i + 3] !== 255) return false; return true; };
+(async () => {
+    for (const [name, clip] of Object.entries(nothing)) {
+        const bad = [];
+        for (const [what, draw] of Object.entries(drawings)) { const c = make(); c.save(); clip(c); draw(c); c.restore(); if (!isGround(pixels(c))) bad.push(what); else { c.canvas.remove(); } }
+        check(!bad.length, `${name}: nothing to be seen${bad.length ? `, but of ${bad.join(", ")}` : ""}`);
+        const c = make(); c.save(); c.save(); clip(c); c.fillRect(0, 0, W, H); for (let i = 0; i < 4; i++) c.restore(); c.fillRect(40, 30, 20, 20);
+        const p = c.getImageData(50, 40, 1, 1).data; check(p[2] === 255 && p[0] === 0, `${name}: after restore() it draws again`); c.canvas.remove();
+    }
+    for (const [name, clip] of Object.entries(everything)) {
+        const c = make(); c.save(); clip(c); circle(c, 50, 40, 30); c.clip(); c.fillRect(0, 0, W, H); c.restore(); const d = pixels(c), at = (x, y) => { const i = 4 * (y * W + x); return d[i + 2] === 255 && !d[i]; };
+        check(at(50, 40) && at(30, 40) && at(50, 15) && !at(5, 5) && !at(95, 75), `${name}: the circle is there, and no more`); c.canvas.remove();
+    }
+    // Changing the canvas and what was clipped before must not last.
+    { const c = make(); circle(c, 300, 300, 5); c.clip(); c.fillRect(0, 0, W, H); c.canvas.width = 200; c.fillStyle = "#00f"; c.fillRect(0, 0, 200, H); const p = c.getImageData(150, 40, 1, 1).data; check(p[2] === 255, "a new size takes the clip away"); c.canvas.remove(); }
+    const good = results.filter(r => r).length; say(`SUMMARY ${good === results.length ? "PASS" : "FAIL"} empty-clips checks=${results.length} failures=${results.length - good}`); document.title = `done, ${good} of ${results.length}`;
+})();
+</script>

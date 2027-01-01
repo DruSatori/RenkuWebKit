@@ -500,7 +500,7 @@ bool GraphicsContextHaiku::mayAddMaskClip()
     return true;
 }
 
-// A box that contains the shape. BShape::Bounds() does not do for arcs: it takes their radii for points.
+// A box that contains the shape, empty if a number in it is none. BShape::Bounds() does not do for arcs: it takes their radii for points.
 static FloatRect boxContaining(BShape& shape)
 {
     class Box final : public BShapeIterator {
@@ -521,12 +521,17 @@ static FloatRect boxContaining(BShape& shape)
             add(2, corners);
             return add(1, &end);
         }
-        FloatRect rect() const { return m_isEmpty ? FloatRect() : FloatRect(m_left, m_top, m_right - m_left, m_bottom - m_top); }
+        FloatRect rect() const
+        {
+            return m_isEmpty || !m_isFinite ? FloatRect() : FloatRect(m_left, m_top, m_right - m_left, m_bottom - m_top);
+        }
 
     private:
         status_t add(int32 count, BPoint* points)
         {
             for (int32 i = 0; i < count; i++) {
+                if (!std::isfinite(points[i].x) || !std::isfinite(points[i].y))
+                    m_isFinite = false;
                 m_last = points[i];
                 m_left = m_isEmpty ? m_last.x : std::min(m_left, m_last.x);
                 m_top = m_isEmpty ? m_last.y : std::min(m_top, m_last.y);
@@ -540,7 +545,54 @@ static FloatRect boxContaining(BShape& shape)
         BPoint m_last;
         float m_left { 0 }, m_top { 0 }, m_right { 0 }, m_bottom { 0 };
         bool m_isEmpty { true };
+        bool m_isFinite { true };
     } box;
+    box.Iterate(&shape);
+    return box.rect();
+}
+
+// The box of the shape's points under the transform, as app_server determines it for the mask it makes: with the radii and angles of arcs as
+// if they were points, and not the box of a turned box. Empty if a number is none.
+static FloatRect boxOfPoints(BShape& shape, const BAffineTransform& transform)
+{
+    class Box final : public BShapeIterator {
+    public:
+        explicit Box(const BAffineTransform& transform)
+            : m_transform(transform)
+        {
+        }
+        status_t IterateMoveTo(BPoint* point) final { return add(*point); }
+        status_t IterateLineTo(int32 count, BPoint* points) final { return add(count, points); }
+        status_t IterateBezierTo(int32 count, BPoint* points) final { return add(count * 3, points); }
+        status_t IterateArcTo(float& rx, float& ry, float& angle, bool, bool, BPoint& end) final
+        {
+            add(BPoint(rx, ry));
+            add(BPoint(angle, 0));
+            return add(end);
+        }
+        FloatRect rect() const { return m_isFinite && m_left <= m_right ? FloatRect(m_left, m_top, m_right - m_left, m_bottom - m_top) : FloatRect(); }
+
+    private:
+        status_t add(int32 count, const BPoint* points)
+        {
+            for (int32 i = 0; i < count; i++)
+                add(points[i]);
+            return B_OK;
+        }
+        status_t add(BPoint point)
+        {
+            m_transform.Apply(&point);
+            m_isFinite &= std::isfinite(point.x) && std::isfinite(point.y);
+            m_left = std::min(m_left, point.x);
+            m_top = std::min(m_top, point.y);
+            m_right = std::max(m_right, point.x);
+            m_bottom = std::max(m_bottom, point.y);
+            return B_OK;
+        }
+        const BAffineTransform m_transform;
+        float m_left { INFINITY }, m_top { INFINITY }, m_right { -INFINITY }, m_bottom { -INFINITY };
+        bool m_isFinite { true };
+    } box(transform);
     box.Iterate(&shape);
     return box.rect();
 }
@@ -572,25 +624,75 @@ void GraphicsContextHaiku::clipToBox(const FloatRect& box)
         m_cached.clip = *m_cached.clip & pixels;
 }
 
-// For a clip that becomes an alpha mask. The box is only asked for beyond the limit.
-void GraphicsContextHaiku::clipToMask(Function<void(BView&)>&& call, const ClipBox& box)
+// Whether a clip to what is inside or outside of a shape can change what is visible, by its box in view pixels alone. If not, app_server
+// does not get it: a mask costs it as much as all of the shape, however much of it is in view. If nothing stays visible, it gets an empty
+// region instead, once, and WebKit draws nothing any more until the state is restored.
+bool GraphicsContextHaiku::mayChangeVisible(const FloatRect& pixels, Keeps keeps)
 {
-    // Where nothing is visible in this state and those on top of it, a mask cannot change that.
-    if (m_cached.clip && !m_cached.clip->IsValid())
-        return;
-    if (mayAddMaskClip())
+    if (isNothingVisible())
+        return false;
+
+    BRect visible = m_cached.clip ? *m_cached.clip : m_view->Bounds();
+    if (m_cached.maskBox)
+        visible = visible & *m_cached.maskBox;
+    // With numbers that are none, or without an area, the shape contains nothing.
+    const bool hasArea = !pixels.isEmpty() && std::isfinite(pixels.x()) && std::isfinite(pixels.y()) && std::isfinite(pixels.maxX()) && std::isfinite(pixels.maxY());
+
+    if (keeps == Keeps::Outside) {
+        // It has to take something away: a shape just beside what is visible does not. Larger numbers do not fit into app_server's.
+        static constexpr float largest = 1 << 24;
+        static constexpr float least = 1.f / 256;
+        return hasArea && pixels.x() >= -largest && pixels.y() >= -largest && pixels.maxX() <= largest && pixels.maxY() <= largest
+            && pixels.x() <= visible.right + 1 - least && pixels.y() <= visible.bottom + 1 - least
+            && pixels.maxX() >= visible.left + least && pixels.maxY() >= visible.top + least;
+    }
+
+    // One pixel more on each side for the edges.
+    const BRect kept(std::max(std::floor(pixels.x()) - 1, visible.left), std::max(std::floor(pixels.y()) - 1, visible.top),
+        std::min(std::ceil(pixels.maxX()), visible.right), std::min(std::ceil(pixels.maxY()), visible.bottom));
+    if (hasArea && kept.IsValid()) {
+        m_cached.maskBox = kept;
+        return true;
+    }
+    changeView([](BView& view) { view.ClipToRect(BRect()); });
+    m_cached.clip = BRect();
+    return false;
+}
+
+// For a clip that becomes an alpha mask. Returns whether it does.
+bool GraphicsContextHaiku::clipToMask(Function<void(BView&)>&& call, BShape& shape, Keeps keeps)
+{
+    const FloatRect box = keeps == Keeps::Inside ? boxContaining(shape) : FloatRect();
+    if (!mayChangeVisible(keeps == Keeps::Inside ? viewTransform().mapRect(box) : boxOfPoints(shape, viewTransform()), keeps))
+        return false;
+    if (mayAddMaskClip()) {
         addWaitingCall({ WTF::move(call), false, true });
-    else if (auto rect = box())
-        clipToBox(*rect);
+        return true;
+    }
+    if (keeps == Keeps::Inside)
+        clipToBox(box);
+    return false;
 }
 
 // For a clip to a rectangle: part of the clipping region, or a mask as well if it is turned.
-void GraphicsContextHaiku::changeClip(Function<void(BView&)>&& call, const ClipBox& box)
+void GraphicsContextHaiku::changeClip(Function<void(BView&)>&& call, const FloatRect& rect, Keeps keeps)
 {
+    if (isNothingVisible())
+        return;
     if (BAffineTransform(viewTransform()).IsDilation())
         changeView(WTF::move(call));
-    else
-        clipToMask(WTF::move(call), box);
+    else {
+        // As a BRect it ends one pixel earlier, and app_server turns its corners. What is taken away has to be there by that measure, too.
+        const BRect corners = keeps == Keeps::Inside ? BRect(rect.x(), rect.y(), rect.maxX(), rect.maxY()) : BRect(rect);
+        BShape shape;
+        shape.MoveTo(corners.LeftTop());
+        shape.LineTo(corners.RightTop());
+        shape.LineTo(corners.RightBottom());
+        shape.LineTo(corners.LeftBottom());
+        shape.Close();
+        if (clipToMask(WTF::move(call), shape, keeps))
+            didClipToMask();
+    }
 }
 
 void GraphicsContextHaiku::sendWaitingCalls() const
@@ -702,6 +804,8 @@ GraphicsContextHaiku::DrawingScope::~DrawingScope()
 // Draws a filled rectangle with a stroked border.
 void GraphicsContextHaiku::drawRect(const FloatRect& rect, float borderThickness)
 {
+    if (isNothingVisible())
+        return;
     willDraw();
     HGTRACE(("drawRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     if (m_state.fillBrush().pattern())
@@ -717,6 +821,8 @@ void GraphicsContextHaiku::drawRect(const FloatRect& rect, float borderThickness
 
 void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const FloatRect& destRect, const FloatRect& srcRect, RasterDrawingOptions options)
 {
+    if (isNothingVisible())
+        return;
     HGTRACE(("drawNativeImage:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("                 dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
     RefPtr<BitmapRef> bitmap = image.platformImage();
@@ -736,6 +842,8 @@ void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const Float
 
 void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& options)
 {
+    if (isNothingVisible())
+        return;
     // The call has an operator and a blend mode of its own, whatever the state's are.
     std::optional<DrawingScope> drawing;
     if (options.compositeOperator() == CompositeOperator::SourceOver && options.blendMode() == BlendMode::Normal)
@@ -813,6 +921,8 @@ void GraphicsContextHaiku::applyGlobalAlphaToBitmaps()
 // the edges, but opposite corners of the rectangle containing the line.
 void GraphicsContextHaiku::drawLine(const FloatPoint& point1, const FloatPoint& point2)
 {
+    if (isNothingVisible())
+        return;
     willDraw();
     HGTRACE(("drawline: [%f:%f] [%f:%f])\n", point1.x(), point1.y(), point2.x(), point2.y()));
     if (strokeStyle() == WebCore::StrokeStyle::NoStroke || !strokeColor().isVisible())
@@ -837,6 +947,8 @@ void GraphicsContextHaiku::drawLine(const FloatPoint& point1, const FloatPoint& 
 // This method is only used to draw the little circles used in lists.
 void GraphicsContextHaiku::drawEllipse(const FloatRect& rect)
 {
+    if (isNothingVisible())
+        return;
     willDraw();
     HGTRACE(("drawEllipse: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     if (m_state.fillBrush().pattern() || m_state.fillBrush().gradient() || fillColor().isVisible()) {
@@ -857,6 +969,8 @@ void GraphicsContextHaiku::drawEllipse(const FloatRect& rect)
 
 void GraphicsContextHaiku::strokeRect(const FloatRect& rect, float width)
 {
+    if (isNothingVisible())
+        return;
     willDraw();
     HGTRACE(("strokeRect: [%f:%f] [%f:%f] width:%f\n", rect.x(), rect.y(), rect.width(), rect.height(), width));
     if (strokeStyle() == WebCore::StrokeStyle::NoStroke || width <= 0.0f || !strokeColor().isVisible())
@@ -881,6 +995,8 @@ FloatRect GraphicsContextHaiku::boundsForDrawing(const Path& path, float reach) 
 
 void GraphicsContextHaiku::strokePath(const Path& path)
 {
+    if (isNothingVisible())
+        return;
     // A mitre can be as long as the limit allows, a square cap reaches as far as the corner of a square.
     const auto& lineMode = m_cached.lineMode;
     const float longest = !lineMode || lineMode->join == B_MITER_JOIN ? std::max(lineMode ? lineMode->miterLimit : 10.f, 1.5f) : 1.5f;
@@ -910,6 +1026,8 @@ void GraphicsContextHaiku::strokePath(const Path& path)
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 {
+    if (isNothingVisible())
+        return;
     DrawingScope drawing(*this, rect);
     HGTRACE(("fillRect(color): [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
@@ -1000,6 +1118,8 @@ BitmapRef& GraphicsContextHaiku::fillBitmap(uint32_t color)
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect requiresClipToRect)
 {
+    if (isNothingVisible())
+        return;
     DrawingScope drawing(*this, rect);
     HGTRACE(("fillRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
@@ -1087,6 +1207,8 @@ void GraphicsContextHaiku::fillRectWithConicGradient(const FloatRect& rect, cons
 
 void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::Gradient& g, const WebCore::AffineTransform& gradientSpaceTransform, RequiresClipToRect)
 {
+    if (isNothingVisible())
+        return;
     DrawingScope drawing(*this, r);
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, r);
@@ -1109,6 +1231,8 @@ void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::
 
 void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect, const Color& color)
 {
+    if (isNothingVisible())
+        return;
     FloatRect bounds = roundRect.rect();
     bounds.inflate(1); // its soft edge
     std::optional<DrawingScope> drawing;
@@ -1180,6 +1304,8 @@ void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect
 
 void GraphicsContextHaiku::fillRectWithRoundedHole(const FloatRect& rect, const FloatRoundedRect& roundedHoleRect, const Color& color)
 {
+    if (isNothingVisible())
+        return;
     HGTRACE(("fillRectWithRoundedHole: [%f:%f] [%f:%f] hole: [%f:%f] [%f:%f]\n",
         rect.x(), rect.y(), rect.width(), rect.height(),
         roundedHoleRect.rect().x(), roundedHoleRect.rect().y(), roundedHoleRect.rect().width(), roundedHoleRect.rect().height()));
@@ -1215,6 +1341,8 @@ void GraphicsContextHaiku::fillRectWithRoundedHole(const FloatRect& rect, const 
 
 void GraphicsContextHaiku::fillPath(const Path& path)
 {
+    if (isNothingVisible())
+        return;
     std::optional<DrawingScope> drawing;
     if (drawsOnPage())
         drawing.emplace(*this, boundsForDrawing(path), DrawingScope::Kind::Path);
@@ -1306,9 +1434,7 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
 {
     HGTRACE(("clip: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     BRect r(rect);
-    changeClip([r](BView& view) { view.ClipToRect(r); }, [&] () -> std::optional<FloatRect> { return rect; });
-    if (!BAffineTransform(viewTransform()).IsDilation())
-        didClipToMask();
+    changeClip([r](BView& view) { view.ClipToRect(r); }, rect);
     if (!m_cached.clip)
         return; // read from app_server when needed, which then includes this clip
     // As app_server's DrawState::ClipToRect: only an axis-aligned rect narrows the clipping region
@@ -1330,14 +1456,15 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
 void GraphicsContextHaiku::clipPath(const Path& path, WindRule windRule)
 {
     HGTRACE(("clipPath: (--todo print values)\n"));
-    clipToMask([path, windRule, stateFillRule = fillRule()](BView& view) {
+    const bool isMask = clipToMask([path, windRule, stateFillRule = fillRule()](BView& view) {
         view.SetFillRule(windRule == WindRule::EvenOdd ? B_EVEN_ODD : B_NONZERO);
         view.ClipToShape(path.platformPath());
 
         // The view's fill rule is the state's (didUpdateState, fillPath).
         view.SetFillRule(stateFillRule == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
-    }, [&] () -> std::optional<FloatRect> { return boxContaining(*path.platformPath()); });
-    didClipToMask();
+    }, *path.platformPath());
+    if (isMask)
+        didClipToMask();
 }
 
 /** A clip that app_server makes part of the alpha mask, and of which nothing more is known. */
@@ -1386,6 +1513,8 @@ void GraphicsContextHaiku::clipRoundedRect(const FloatRoundedRect& rect)
 #if ENABLE(MEDIA_SOURCE)
 bool GraphicsContextHaiku::drawOpaqueBitmapInRoundedClips(const BBitmap& bitmap, const FloatRect& rect)
 {
+    if (isNothingVisible())
+        return true;
     // In a layer there is an opacity or a blend mode to come, and its view has not the clips from outside.
     if (!m_bitmap || !m_layers.isEmpty() || !m_cached.roundedClips
         || alpha() != 1 || compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal } || hasDropShadow())
@@ -1410,6 +1539,8 @@ bool GraphicsContextHaiku::drawOpaqueBitmapInRoundedClips(const BBitmap& bitmap,
 void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, const FloatRect& destRect)
 {
     HGTRACE(("clipToNativeImage [%f:%f] [%f:%f]\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
+    if (!mayChangeVisible(viewTransform().mapRect(destRect), Keeps::Inside))
+        return;
     if (!mayAddMaskClip()) {
         clipToBox(destRect); // the picture leaves nothing visible outside
         return;
@@ -1451,6 +1582,8 @@ void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const WebCore::FloatSize
     const FloatRect& tileRect, const AffineTransform&,
     const FloatPoint& phase, const FloatSize&, const RasterDrawingOptions& options)
 {
+    if (isNothingVisible())
+        return;
     std::optional<DrawingScope> drawing;
     if (options.compositeOperator() == CompositeOperator::SourceOver && options.blendMode() == BlendMode::Normal)
         drawing.emplace(*this, destRect);
@@ -1485,22 +1618,20 @@ void GraphicsContextHaiku::clipOut(const Path& path)
     if (path.isEmpty())
         return;
 
-    clipToMask([path](BView& view) { view.ClipToInverseShape(path.platformPath()); },
-        [] () -> std::optional<FloatRect> { return std::nullopt; }); // all but the path has no box
-    didClipToMask();
+    if (clipToMask([path](BView& view) { view.ClipToInverseShape(path.platformPath()); }, *path.platformPath(), Keeps::Outside))
+        didClipToMask();
 }
 
 void GraphicsContextHaiku::clipOut(const FloatRect& rect)
 {
     HGTRACE(("clipOut: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
-    changeClip([r = BRect(rect)](BView& view) { view.ClipToInverseRect(r); },
-        [] () -> std::optional<FloatRect> { return std::nullopt; });
-    if (!BAffineTransform(viewTransform()).IsDilation())
-        didClipToMask();
+    changeClip([r = BRect(rect)](BView& view) { view.ClipToInverseRect(r); }, rect, Keeps::Outside);
 }
 
 void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float)
 {
+    if (isNothingVisible())
+        return;
     willDraw();
     HGTRACE(("drawFocusRing(path): (--todo print values)\n"));
     if (width <= 0 || !color.isVisible())
@@ -1517,6 +1648,8 @@ void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Co
 
 void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float width, const Color& color, float)
 {
+    if (isNothingVisible())
+        return;
     willDraw();
     HGTRACE(("drawFocusRing(rects): (--todo print values)\n"));
     if (width <= 0 || !color.isVisible())
@@ -1568,6 +1701,8 @@ void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
     float thickness, const std::span<const FloatSegment> widths, bool printing,
     bool, WebCore::StrokeStyle style)
 {
+    if (isNothingVisible())
+        return;
     HGTRACE(("drawLinesForText: (--todo print values)\n"));
     if (widths.empty() || style == WebCore::StrokeStyle::NoStroke)
         return;
@@ -1627,6 +1762,8 @@ void GraphicsContextHaiku::drawDotsForDocumentMarker(WebCore::FloatRect const&,
 /* Used by canvas.clearRect. Must clear the given rectangle with transparent black. */
 void GraphicsContextHaiku::clearRect(const FloatRect& rect)
 {
+    if (isNothingVisible())
+        return;
     willDraw();
     HGTRACE(("clearRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     // B_OP_COPY writes alpha 255 once a transform is set (app_server then takes the AGG path),
