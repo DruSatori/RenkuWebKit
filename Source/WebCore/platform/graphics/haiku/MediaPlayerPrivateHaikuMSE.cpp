@@ -395,9 +395,12 @@ void MediaPlayerPrivateHaikuMSE::update()
     else
         m_timer.stop();
 
-    if (time < mediaSourcePrivate->duration())
-        m_hasReportedEnd = false;
-    else if (canRun && mediaSourcePrivate->isEnded() && !std::exchange(m_hasReportedEnd, true)) {
+    // Tools/haiku-tests/mse/end-model.py goes through all orders of the events for these conditions.
+    if (time < mediaSourcePrivate->duration() || !mediaSourcePrivate->isEnded())
+        m_hasReportedEnd = false; // Not ended: data that is appended after endOfStream() opens the MediaSource again.
+    else if ((m_isPlaying || wasRunning) && !m_lastSeekTarget && !m_hasFailed && m_rate > 0 && !std::exchange(m_hasReportedEnd, true)) {
+        // Also if it was paused since the end was reached: HTMLMediaElement does that if it looks at the time before it hears
+        // of the end, but fires "ended" only when it hears of it. And also while a picture is still awaited.
         logStatistics();
         notifyPlayerSoon([](auto& player) {
             player.timeChanged();
