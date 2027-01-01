@@ -294,6 +294,18 @@ void CSSFilterRenderer::computeEnclosingFilterRegion(OptionSet<FilterRenderingOp
 #endif
 }
 
+// The first function is SourceGraphic, which draws the source image into an image of its own. If that has the same size and place, the
+// next effect can take the source image itself: effects only read their inputs. But they convert them in place to the color space they
+// work in, and the source image is used again for the next paint, so that has to be the same already.
+bool CSSFilterRenderer::wouldCopySourceGraphic(const FilterImage& sourceImage) const
+{
+    if (m_functions.size() < 2 || m_functions.first()->filterType() != FilterEffect::Type::SourceGraphic)
+        return false;
+    RefPtr next = dynamicDowncast<FilterEffect>(m_functions[1]);
+    return next && next->operatingColorSpace() == sourceImage.colorSpace()
+        && clipToMaxEffectRect(sourceImage.imageRect(), sourceImage.primitiveSubregion()) == sourceImage.imageRect();
+}
+
 RefPtr<FilterImage> CSSFilterRenderer::apply(FilterImage* sourceImage, FilterResults& results)
 {
     ASSERT(filterRenderingModes().contains(FilterRenderingMode::Software));
@@ -304,8 +316,8 @@ RefPtr<FilterImage> CSSFilterRenderer::apply(FilterImage* sourceImage, FilterRes
     LOG_WITH_STREAM(Filters, stream << "\nCSSFilterRenderer " << this << " apply - filterRegion " << filterRegion() << " scale " << filterScale());
     RefPtr<FilterImage> result = sourceImage;
 
-    for (auto& function : m_functions) {
-        result = function->apply(*this, *result, results);
+    for (size_t i = wouldCopySourceGraphic(*sourceImage) ? 1 : 0; i < m_functions.size(); ++i) {
+        result = m_functions[i]->apply(*this, *result, results);
         if (!result)
             return nullptr;
     }

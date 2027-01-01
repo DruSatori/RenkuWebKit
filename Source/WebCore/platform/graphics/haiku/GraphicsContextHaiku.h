@@ -32,6 +32,7 @@
 #if USE(HAIKU)
 
 #include "AffineTransform.h"
+#include "Gradient.h"
 #include "GraphicsContext.h"
 #include "RoundedClipHaiku.h"
 
@@ -186,6 +187,10 @@ public:
     rgb_color viewColor(const Color& color) const { return alpha() == 1 ? color : withGlobalAlpha(color); }
     void applyGlobalAlphaToBitmaps();
     template<typename Draw> void eraseForCopy(const Draw&);
+    // The shadow of a text or of the line under it, in its final color: the same once more, moved by the offset.
+    // If it is blurred, the offset is as ShadowBlur takes it.
+    std::optional<GraphicsDropShadow> textShadow() const;
+    void fillRectWithConicGradient(const FloatRect&, const Gradient&, const Gradient::ConicData&, const AffineTransform& gradientSpaceTransform);
     BitmapRef& fillBitmap(uint32_t color);
     bool readAsync(BitmapRef&);
     void syncAsyncReads();
@@ -211,20 +216,32 @@ public:
     bool mayAddMaskClip();
     void clipToBox(const FloatRect&);
     void sendWaitingCalls() const;
+    bool isWaiting() const { return !m_waitingCalls.isEmpty(); } // without that there is no need to know the bounds
+    // And not on a layer, a canvas or the bitmap of a filter. Without a mask app_server uses subpixel antialiasing, whatever is below. Its
+    // colors are only right on something opaque.
+    bool drawsOnPage() const { return !m_isForImageBuffer && m_layers.isEmpty(); }
+    bool isForImageBuffer() const { return m_isForImageBuffer; }
+    void setIsForImageBuffer() { m_isForImageBuffer = true; }
     // For a drawing call that touches nothing outside of bounds: instead of willDraw(), as long as it lives. Leaves out the
     // waiting masks if each of them covers all of bounds.
     class DrawingScope {
         WTF_MAKE_NONCOPYABLE(DrawingScope);
     public:
-        enum class Kind : uint8_t { Shape, Video }; // Video: sees to rounded clips itself, wherever it is
+        // Text, Path: have a limit of their own for repeated calls, as they look different under a mask: a box should not have both.
+        // Text: bounds contain its shadow, if there is one.
+        // Video: sees to rounded clips itself, wherever it is.
+        enum class Kind : uint8_t { Shape, Path, Text, Video };
         DrawingScope(GraphicsContextHaiku&, const FloatRect& bounds, Kind = Kind::Shape);
         ~DrawingScope();
     private:
         GraphicsContextHaiku& m_context;
         unsigned m_pushedStates { 0 }; // none: the drawing goes to the view as it is
     };
+    FloatRect boundsForDrawing(const Path&, float reach = 0) const;
+    bool m_isForImageBuffer { false };
     std::optional<Vector<WaitingCall>> m_keptCalls; // what waits, while a DrawingScope leaves out some of it
     size_t m_replayedCalls { 0 }; // by DrawingScopes since something waits
+    size_t m_replayedSoftCalls { 0 }; // likewise for text and paths
     mutable Vector<WaitingCall> m_waitingCalls; // for m_view
 
     CachedState m_cached;

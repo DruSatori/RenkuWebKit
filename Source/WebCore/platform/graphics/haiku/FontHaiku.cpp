@@ -29,8 +29,11 @@
 
 #include "FontCascade.h"
 #include "FontDescription.h"
+#include "FontInlines.h"
 #include "FontSelector.h"
 #include "GraphicsContextHaiku.h"
+#include "ImageBuffer.h"
+#include "ShadowBlur.h"
 #include "TextEncoding.h"
 #include "NotImplemented.h"
 #include <wtf/text/CString.h>
@@ -42,20 +45,52 @@
 
 namespace WebCore {
 
+// What the glyphs can touch. app_server may take a glyph from another font, so their outlines alone don't tell: it is
+// at least a box of the font's height with half of its size more at the sides.
+static FloatRect boundsOfGlyphs(const FontBase& fontBase, std::span<const GlyphBufferGlyph> glyphs, std::span<const GlyphBufferAdvance> advances, const FloatPoint& point)
+{
+    auto& font = static_cast<const Font&>(fontBase); // SharedFont, the other one, is only for the GPU process, which this port does not have
+    FloatRect bounds;
+    float x = point.x();
+    for (size_t i = 0; i < glyphs.size(); i++) {
+        FloatRect outline = font.boundsForGlyph(glyphs[i]);
+        outline.move(x, point.y());
+        bounds.unite(outline);
+        x += advances[i].width();
+    }
+    const float size = font.platformData().size();
+    const auto& metrics = font.fontMetrics();
+    const float left = std::min(point.x(), x);
+    bounds.unite(FloatRect(left - size / 2, point.y() - metrics.ascent() - size / 4, std::abs(x - point.x()) + size, metrics.ascent() + metrics.descent() + size / 2));
+    bounds.inflate(1); // soft edges
+    return bounds;
+}
+
+// Their shadow as well.
+static FloatRect boundsForDrawing(const GraphicsContext& context, const FontBase& font, std::span<const GlyphBufferGlyph> glyphs, std::span<const GlyphBufferAdvance> advances, const FloatPoint& point)
+{
+    FloatRect bounds = boundsOfGlyphs(font, glyphs, advances, point);
+    if (auto shadow = context.dropShadow()) {
+        FloatRect shadowBounds = bounds;
+        shadowBounds.move(shadow->offset);
+        shadowBounds.inflate(std::ceil(1.4f * shadow->radius) + 2); // as Style::paintingExtent(), and what ShadowBlur leaves empty around it
+        bounds.unite(shadowBounds);
+    }
+    return bounds;
+}
+
 void FontCascade::drawGlyphs(GraphicsContext& graphicsContext, const FontBase& font,
     std::span<const GlyphBufferGlyph> glyphs, std::span<const GlyphBufferAdvance> advances,
     const FloatPoint& point, WebCore::FontSmoothingMode smoothing)
 {
+    auto& context = static_cast<GraphicsContextHaiku&>(graphicsContext);
+    using DrawingScope = GraphicsContextHaiku::DrawingScope;
+    std::optional<DrawingScope> drawing;
+    if (context.isWaiting() && context.drawsOnPage())
+        drawing.emplace(context, boundsForDrawing(context, font, glyphs, advances, point), DrawingScope::Kind::Text);
     BView* view = graphicsContext.platformContext();
     view->PushState();
 
-    rgb_color color = static_cast<GraphicsContextHaiku&>(graphicsContext).viewColor(graphicsContext.fillColor());
-
-    if (color.alpha < 255 || graphicsContext.isInTransparencyLayer())
-        view->SetDrawingMode(B_OP_ALPHA);
-    else
-        view->SetDrawingMode(B_OP_OVER);
-    view->SetHighColor(color);
     BFont bfont = *font.platformData().font();
 
     if (smoothing == FontSmoothingMode::None)
@@ -90,7 +125,44 @@ void FontCascade::drawGlyphs(GraphicsContext& graphicsContext, const FontBase& f
         realGlyphCount++;
     }
 
-    view->DrawString(utf8, offsets, realGlyphCount);
+    auto draw = [&](rgb_color color, const BPoint& offset, bool isShadow) {
+        // B_OP_OVER takes what is below for opaque: on a transparent canvas the soft edges would be mixed with black.
+        view->SetDrawingMode(isShadow || color.alpha < 255 || context.isInTransparencyLayer() || context.isForImageBuffer() ? B_OP_ALPHA : B_OP_OVER);
+        view->SetHighColor(color);
+        for (int32 i = 0; i < realGlyphCount; i++)
+            offsets[i] += offset;
+        view->DrawString(utf8, offsets, realGlyphCount);
+    };
+    // Each run draws its own shadow, as in the other ports. A text that is not filled casts none.
+    BPoint back;
+    auto shadow = context.textDrawingMode().contains(TextDrawingMode::Fill) ? context.textShadow() : std::nullopt;
+    if (shadow && shadow->isBlurred()) {
+        // The glyphs into a bitmap, of which ShadowBlur takes the alpha alone: subpixel antialiasing leaves no colors in the shadow.
+        // Nothing is kept for the next time: what is found by its text could tell one site what another one shows.
+        ShadowBlur blur(*shadow, context.shadowsIgnoreTransforms());
+        blur.drawShadowLayer(context.getCTM(), context.clipBounds(), boundsOfGlyphs(font, glyphs, advances, point),
+            [&](GraphicsContext& shadowContext) {
+                BView* shadowView = shadowContext.platformContext();
+                shadowView->PushState();
+                shadowView->SetFont(&bfont);
+                shadowView->SetDrawingMode(B_OP_ALPHA);
+                shadowView->SetHighColor(0, 0, 0);
+                shadowView->DrawString(utf8, offsets, realGlyphCount);
+                shadowView->PopState();
+            },
+            [&](ImageBuffer& image, const FloatPoint& origin, const FloatSize& size) {
+                GraphicsContextStateSaver stateSaver(context);
+                context.clearDropShadow();
+                if (context.alpha() != 1)
+                    context.setAlpha(1); // is in the shadow's color
+                context.drawImageBuffer(image, FloatRect(origin, size), FloatRect({ }, size));
+            });
+    } else if (shadow) {
+        const BPoint offset(shadow->offset.width(), shadow->offset.height());
+        draw(shadow->color, offset, true);
+        back = -offset;
+    }
+    draw(context.viewColor(context.fillColor()), back, false);
     view->PopState();
 }
 

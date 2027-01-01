@@ -70,6 +70,8 @@ private:
     RefPtr<FilterFunction> buildFilterFunction(RenderElement&, const Style::FilterValue&, OptionSet<FilterRenderingMode>, OptionSet<FilterRenderingOption>, const GraphicsContext& destinationContext);
     bool buildFilterFunctions(RenderElement&, const Style::Filter&, OptionSet<FilterRenderingMode>, OptionSet<FilterRenderingOption>, const GraphicsContext& destinationContext);
 
+    bool wouldCopySourceGraphic(const FilterImage& sourceImage) const;
+
     void computeEnclosingFilterRegion(OptionSet<FilterRenderingOption>);
     void expandFilterRegionForSVGReferences();
 

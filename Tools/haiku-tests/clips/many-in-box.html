@@ -3,7 +3,7 @@
   Copyright (c) 2026 Dru Satori @ Druware Software Designs
   SPDX-License-Identifier: MIT
   One rounded box with ?n=1000 small things in it, none near its corners, painted again and again: does the time for one grow with their number?
-  ?kind=colours: rectangles of changing colours, translucent: translucent ones, pictures: bitmaps, mixed: in turn, svg: rectangles of an SVG picture in the page, whose colours stay in the state, canvas: rectangles in a canvas with a
+  ?kind=colours: rectangles of changing colours, translucent: translucent ones, pictures: bitmaps, mixed: in turn, text: words, each drawn for itself, svg: rectangles of an SVG picture in the page, whose colours stay in the state, canvas: rectangles in a canvas with a
   rounded clip. ?layers: each is positioned, and so a layer with a state of its own; otherwise all are drawn in one state, one after the other.
   ?plain: the box is not rounded, to compare. The title says how long a frame takes, and per thing.
 -->
@@ -31,6 +31,8 @@ if (kind === "canvas") {
 } else {
     box.innerHTML = Array.from({ length: n }, (_, i) => {
         const [x, y] = at(i), what = kind === "mixed" ? ["colours", "translucent", "pictures"][i % 3] : kind, place = `left:${x}px;top:${y}px`;
+        if (what === "text")
+            return `<div style="${place};font:7px sans-serif;color:${colour(i)}">ab</div>`;
         return what === "pictures" ? `<img src='${picture(i % 7 * 50)}' style="${place}">` : `<div style="${place};background:${colour(i, what === "translucent" ? .5 : 1)}"></div>`;
     }).join("");
 }

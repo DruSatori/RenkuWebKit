@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Conic gradients. At the top canvases that read their own pixels: 24 points around the center must have the color that the angle says. Below it gradients of a page; each is drawn by CSS on the left and
+  on the right on a canvas pixel by pixel, without a gradient. Title: PASS or FAIL. Every line goes to /log, too. conic.html?time: how long a picture takes, in four sizes.
+-->
+<meta charset="utf-8"><title>running</title>
+<style>body { margin: 10px; font: 12px sans-serif; background: #fff; width: 1100px } .row { display: inline-flex; gap: 8px; margin: 4px 12px 4px 0; width: 330px; align-items: center } .row div, .row canvas { width: 100px; height: 100px; flex: none } pre { margin: 4px 0 }</style>
+<pre id="output"></pre><div id="rows"></div>
+<script>
+let checks = 0, failures = 0, sending = Promise.resolve();
+const log = line => { output.textContent += line + "\n"; sending = sending.then(() => fetch("/log", { method: "POST", body: line })).catch(() => { }); };
+const check = (isGood, line) => { checks++; failures += !isGood; log(`${isGood ? "PASS" : "FAIL"}: ${line}`); };
+const mod = (a, b) => (a % b + b) % b;
+// The color of stops ([offset, r, g, b, a]) at a part of the turn, interpolated premultiplied as CSS does if premultiplied, else as a canvas does.
+function colorAt(stops, t, premultiplied) {
+    let i = 0;
+    while (i < stops.length && stops[i][0] <= t) i++;
+    if (!i) return stops[0].slice(1);
+    if (i == stops.length) return stops[i - 1].slice(1);
+    const [o, ...p] = stops[i - 1], [q, ...n] = stops[i], f = (t - o) / (q - o), a = p[3] * (1 - f) + n[3] * f;
+    return [0, 1, 2].map(k => premultiplied ? (a ? (p[k] * p[3] * (1 - f) + n[k] * n[3] * f) / a : 0) : p[k] * (1 - f) + n[k] * f).concat(a);
+}
+// Canvas: start in degrees clockwise from 3 o'clock. draw(g) fills; map() says where a point 30 pixels from the center in a direction comes out.
+function canvas(name, start, stops, draw = g => g.fillRect(0, 0, 120, 120), { mirrored = false, turned = 0 } = {}) {
+    const c = document.createElement("canvas"); c.width = c.height = 120;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.translate(60, 60); if (mirrored) g.scale(-1, 1); g.rotate(turned * Math.PI / 180); g.translate(-60, -60);
+    const gradient = g.createConicGradient(start * Math.PI / 180, 60, 60);
+    for (const [o, r, green, b, a] of stops) gradient.addColorStop(o, `rgba(${r},${green},${b},${a})`);
+    g.fillStyle = gradient; draw(g);
+    let worst = 0, where = "";
+    for (let d = 7; d < 360; d += 15) {
+        const w = d * Math.PI / 180, p = g.getImageData(Math.floor(60 + 30 * Math.cos(w)), Math.floor(60 + 30 * Math.sin(w)), 1, 1).data;
+        const x = Math.floor(60 + 30 * Math.cos(w)) + .5 - 60, y = Math.floor(60 + 30 * Math.sin(w)) + .5 - 60, screen = Math.atan2(y, x) * 180 / Math.PI;
+        const t = mod((mirrored ? 180 - screen : screen) - turned - start, 360) / 360, e = colorAt(stops, t, false);
+        const off = Math.max(Math.abs(p[3] - e[3] * 255), ...[0, 1, 2].map(k => Math.abs(p[k] - e[k]) * e[3]));
+        if (off > worst) { worst = off; where = `at ${d} degrees ${[...p]}, expected ${e.map((v, k) => Math.round(k == 3 ? v * 255 : v))}`; }
+    }
+    check(worst <= 8, `${name}: off by ${worst.toFixed(1)} at most${worst > 8 ? ", " + where : ""}`);
+}
+const wheel = [[0, 255, 0, 0, 1], [1 / 3, 0, 255, 0, 1], [2 / 3, 0, 0, 255, 1], [1, 255, 0, 0, 1]], pie = [[0, 255, 0, 0, 1], [.25, 255, 0, 0, 1], [.25, 0, 160, 0, 1], [.6, 0, 160, 0, 1], [.6, 0, 0, 255, 1], [1, 0, 0, 255, 1]];
+canvas("from 3 o'clock", 0, wheel);
+canvas("from 90 degrees", 90, wheel);
+canvas("from -400 degrees", -400, wheel);
+canvas("hard edges", 0, pie);
+canvas("hard edges from 200 degrees", 200, pie);
+canvas("stops only in the middle", 0, [[.3, 255, 0, 0, 1], [.7, 0, 0, 255, 1]]);
+canvas("half transparent", 0, [[0, 255, 0, 0, .5], [1, 0, 0, 255, .5]]);
+canvas("turned by 30 degrees", 10, wheel, undefined, { turned: 30 });
+canvas("mirrored", 10, wheel, undefined, { mirrored: true });
+canvas("in a circle", 0, pie, g => { g.beginPath(); g.arc(60, 60, 50, 0, 7); g.fill(); });
+
+// Numbers that are of no use: nothing to see is fine, but the page has to go on, and what is drawn after that is right.
+{
+    const g = document.createElement("canvas").getContext("2d"); let n = 0;
+    for (const [angle, x, y, scale, shift] of [[1e30, 60, 60, 1, 0], [-1e300, 60, 60, 1, 0], [0, 1e38, -1e38, 1, 0], [0, 60, 60, 1e30, 0], [0, 60, 60, 1e-30, 0], [0, 60, 60, 1, 1e38], [1e38, 1e38, 1e38, 1e20, 1e38]]) {
+        g.save(); g.setTransform(scale, 0, 0, scale, shift, shift);
+        try { const q = g.createConicGradient(angle, x, y); q.addColorStop(0, "#f00"); q.addColorStop(1, "#00f"); g.fillStyle = q; } catch { } // the angle may be refused
+        g.fillRect(0, 0, 120, 120); g.beginPath(); g.arc(60, 60, 50, 0, 7); g.fill(); g.restore(); g.getImageData(0, 0, 1, 1); n++;
+    }
+    check(n == 7, `${n} of 7 gradients with useless numbers survived`);
+}
+canvas("after that", 0, pie);
+
+const css = stops => stops.map(([o, r, g, b, a]) => `rgba(${r},${g},${b},${a}) ${o * 360}deg`).join(",");
+function row(what, style, stops, { from = 0, x = 50, y = 50, compared = true } = {}) {
+    const r = document.createElement("div"); r.className = "row"; r.innerHTML = `<div style="${style}"></div>`;
+    const c = document.createElement("canvas"); c.width = c.height = 100; const g = c.getContext("2d");
+    if (compared) {
+        const image = g.createImageData(100, 100);
+        for (let i = 0; i < 10000; i++) {
+            const t = mod(Math.atan2(Math.floor(i / 100) + .5 - y, i % 100 + .5 - x) * 180 / Math.PI + 90 - from, 360) / 360, [p, q, b, a] = colorAt(stops, t, true);
+            image.data.set([p, q, b, a * 255], 4 * i);
+        }
+        g.putImageData(image, 0, 0);
+    }
+    r.append(c, what); rows.append(r);
+}
+row("color wheel, from the top", `background:conic-gradient(${css(wheel)})`, wheel);
+row("from 90 degrees", `background:conic-gradient(from 90deg,${css(wheel)})`, wheel, { from: 90 });
+row("pie", `background:conic-gradient(${css(pie)})`, pie);
+row("center at 20% 30%", `background:conic-gradient(at 20% 30%,${css(pie)})`, pie, { x: 20, y: 30 });
+row("round", `border-radius:50%;background:conic-gradient(${css(pie)})`, pie);
+row("fading out", `background:conic-gradient(${css([[0, 255, 0, 0, 1], [1, 0, 0, 255, 0]])})`, [[0, 255, 0, 0, 1], [1, 0, 0, 255, 0]]);
+const rays = Array.from({ length: 24 }, (_, i) => { const c = Math.floor(i / 2) % 2 ? [238, 238, 238, 1] : [0, 0, 128, 1]; return [Math.ceil(i / 2) / 12, ...c]; });
+row("repeating", "background:repeating-conic-gradient(rgb(0,0,128) 0 30deg,rgb(238,238,238) 30deg 60deg)", rays);
+row("chess board of 20 pixels", "background:conic-gradient(#000 25%,#fff 0 50%,#000 0 75%,#fff 0) 0 0/40px 40px", pie, { compared: false });
+row("in oklch, the long way round", "background:conic-gradient(in oklch longer hue,red,red)", pie, { compared: false });
+row("text", `background:conic-gradient(${css(wheel)});-webkit-background-clip:text;color:transparent;font:bold 40px/50px sans-serif`, wheel, { compared: false }); rows.lastChild.firstChild.textContent = "Text here";
+if (location.search == "?time") for (const [width, height] of [[40, 40], [300, 300], [640, 360], [1280, 720]]) {
+    const c = document.createElement("canvas"); c.width = width; c.height = height; const g = c.getContext("2d"), x = width / 2, y = height / 2;
+    const time = make => {
+        g.getImageData(0, 0, 1, 1); const begin = performance.now();
+        for (let i = 0; i < 20; i++) { const q = make(i); for (const [o, r, green, b] of wheel) q.addColorStop(o, `rgb(${r},${green},${b})`); g.fillStyle = q; g.fillRect(0, 0, width, height); g.getImageData(0, 0, 1, 1); }
+        return ((performance.now() - begin) / 20).toFixed(2);
+    };
+    log(`TIME ${width}x${height}, each picture waited for: conic ${time(i => g.createConicGradient(i / 10, x, y))} ms, linear ${time(i => g.createLinearGradient(0, 0, width, i + 1))} ms, radial ${time(i => g.createRadialGradient(x, y, 0, x, y, x + i))} ms`);
+}
+sending.then(() => setTimeout(() => { log(`SUMMARY ${failures ? "FAIL" : "PASS"} conic checks=${checks} failures=${failures}`); document.title = `${failures ? "FAIL" : "PASS"} ${checks - failures} of ${checks}`; }, 300));
+</script>

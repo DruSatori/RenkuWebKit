@@ -32,6 +32,7 @@
 
 #include "AffineTransform.h"
 #include "Color.h"
+#include "ColorInterpolation.h"
 #include "DisplayListRecorder.h"
 #include "Gradient.h"
 #include "ImageBuffer.h"
@@ -477,7 +478,7 @@ void GraphicsContextHaiku::addWaitingCall(WaitingCall&& waiting)
 {
     static constexpr size_t mostWaitingCalls = 1024;
     if (m_waitingCalls.isEmpty())
-        m_replayedCalls = 0;
+        m_replayedCalls = m_replayedSoftCalls = 0;
     if (m_waitingCalls.size() >= mostWaitingCalls)
         sendWaitingCalls();
     m_waitingCalls.append(WTF::move(waiting));
@@ -641,14 +642,14 @@ bool GraphicsContextHaiku::RoundedClip::covers(const FloatRect& drawn) const
 // after which everything is handed over once, and the drawings that follow go to the view directly.
 // Masks that were sent already stay. What the drawing itself changes in the state is noted and waits, too.
 //
-// Only for rectangles and bitmaps, which come out the same with a full mask and without one. In app_server text
-// loses its subpixel antialiasing under a mask, and shapes with curves are moved by a part of a pixel.
+// Rectangles and bitmaps come out the same with a full mask and without one. Text and shapes do not: app_server cannot do subpixel
+// antialiasing under a mask. Without it they look as they do where nothing is clipped (see drawsOnPage()).
 GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, const FloatRect& bounds, Kind kind)
     : m_context(context)
 {
     // With other operators, a layer to blend or a shadow, more is touched than the bounds.
     auto& waiting = context.m_waitingCalls;
-    if (waiting.isEmpty() || context.m_keptCalls || context.hasDropShadow() || context.compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal }) {
+    if (waiting.isEmpty() || context.m_keptCalls || (context.hasDropShadow() && kind != Kind::Text) || context.compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal }) {
         context.willDraw();
         return;
     }
@@ -666,11 +667,13 @@ GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, 
     }
     static constexpr size_t mostReplayedCalls = 64; // see Tools/haiku-tests/clips/many-in-box.html
     if (kind != Kind::Video) { // It is one drawing, and its mask is the dearest.
-        if (context.m_replayedCalls + waiting.size() > mostReplayedCalls) {
+        static constexpr size_t mostReplayedSoftCalls = 4096;
+        size_t& replayedCalls = kind != Kind::Shape ? context.m_replayedSoftCalls : context.m_replayedCalls;
+        if (replayedCalls + waiting.size() > (kind != Kind::Shape ? mostReplayedSoftCalls : mostReplayedCalls)) {
             context.willDraw();
             return;
         }
-        context.m_replayedCalls += waiting.size();
+        replayedCalls += waiting.size();
     }
 
     auto kept = std::exchange(waiting, { });
@@ -866,9 +869,26 @@ void GraphicsContextHaiku::strokeRect(const FloatRect& rect, float width)
     setPenSize(oldSize);
 }
 
+// What a path can touch, with a pixel for its soft edge. Path::fastBoundingRect() doesn't contain all of an arc. Only asked for if something waits.
+FloatRect GraphicsContextHaiku::boundsForDrawing(const Path& path, float reach) const
+{
+    if (!isWaiting())
+        return { };
+    FloatRect bounds = boxContaining(*path.platformPath());
+    bounds.inflate(reach + 1);
+    return bounds;
+}
+
 void GraphicsContextHaiku::strokePath(const Path& path)
 {
-    willDraw();
+    // A mitre can be as long as the limit allows, a square cap reaches as far as the corner of a square.
+    const auto& lineMode = m_cached.lineMode;
+    const float longest = !lineMode || lineMode->join == B_MITER_JOIN ? std::max(lineMode ? lineMode->miterLimit : 10.f, 1.5f) : 1.5f;
+    std::optional<DrawingScope> drawing;
+    if (drawsOnPage())
+        drawing.emplace(*this, boundsForDrawing(path, std::max(strokeThickness(), 1.f) / 2 * longest), DrawingScope::Kind::Path);
+    else
+        willDraw();
     HGTRACE(("strokePath: (--todo print values)\n"));
     FloatRect strokeBounds = path.fastBoundingRect();
     strokeBounds.inflate(strokeThickness());
@@ -998,11 +1018,82 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
     fillRectWithColor(rect, state().fillBrush().color());
 }
 
-void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
+// Conic gradients are painted here and not by app_server: for years it has ignored their angle and run the colors half way around and
+// back, and a version that is right takes another angle. This is the same with each.
+void GraphicsContextHaiku::fillRectWithConicGradient(const FloatRect& rect, const Gradient& gradient, const Gradient::ConicData& data, const AffineTransform& gradientSpaceTransform)
+{
+    const FloatRect visible = intersection(rect, clipBounds());
+    const auto inverse = gradientSpaceTransform.inverse();
+    const auto& stops = gradient.stops().stops();
+    if (visible.isEmpty() || !inverse || stops.isEmpty())
+        return;
+
+    // A page decides about these numbers, and below they become sizes and places in a table.
+    const AffineTransform transform = getCTM();
+    const double scaleX = transform.xScale(), scaleY = transform.yScale();
+    const double numbers[] = { visible.x(), visible.y(), visible.width(), visible.height(), scaleX, scaleY, data.point0.x(), data.point0.y(), data.angleRadians,
+        inverse->a(), inverse->b(), inverse->c(), inverse->d(), inverse->e(), inverse->f() };
+    if (!std::ranges::all_of(numbers, [](double number) { return std::isfinite(number); }))
+        return;
+
+    // A pixel of the bitmap for each of the target, as far as that is turned or skewed about as many.
+    constexpr float longest = 4096;
+    const int width = std::clamp<float>(std::ceil(visible.width() * scaleX), 1, longest);
+    const int height = std::clamp<float>(std::ceil(visible.height() * scaleY), 1, longest);
+    Ref bitmap = adoptRef(*new BitmapRef(BRect(0, 0, width - 1, height - 1), 0, B_RGBA32));
+    if (!bitmap->IsValid())
+        return;
+
+    // The colors of a full turn, at least two for each pixel along the edge.
+    Vector<uint32_t> colors(std::max(256, 4 * (width + height)));
+    size_t next = 0; // the first stop behind the color
+    for (size_t i = 0; i < colors.size(); i++) {
+        const float offset = (i + 0.5f) / colors.size();
+        while (next < stops.size() && stops[next].offset <= offset)
+            next++;
+        rgb_color color;
+        if (!next)
+            color = stops.first().color;
+        else if (next == stops.size())
+            color = stops.last().color;
+        else {
+            const auto& from = stops[next - 1];
+            const auto& to = stops[next];
+            const float part = (offset - from.offset) / (to.offset - from.offset);
+            color = interpolateColors(gradient.colorInterpolationMethod(), from.color, 1 - part, to.color, part);
+        }
+        colors[i] = static_cast<uint32_t>(color.alpha) << 24 | color.red << 16 | color.green << 8 | color.blue;
+    }
+
+    // From the bitmap's pixels to the gradient, in which the angle is clockwise from the top.
+    AffineTransform toGradient = *inverse;
+    toGradient.translate(visible.location());
+    toGradient.scale(visible.width() / width, visible.height() / height);
+    const float start = data.angleRadians / radiansPerTurnFloat - 0.25f;
+    for (int y = 0; y < height; y++) {
+        auto* pixels = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(bitmap->Bits()) + y * bitmap->BytesPerRow());
+        for (int x = 0; x < width; x++) {
+            const FloatPoint point = toGradient.mapPoint(FloatPoint(x + 0.5f, y + 0.5f));
+            const float turn = std::atan2(point.y() - data.point0.y(), point.x() - data.point0.x()) / radiansPerTurnFloat - start;
+            if (!std::isfinite(turn)) { // large numbers may still have become too large for a float
+                pixels[x] = 0;
+                continue;
+            }
+            pixels[x] = colors[std::min<size_t>((turn - std::floor(turn)) * colors.size(), colors.size() - 1)];
+        }
+    }
+    drawBitmap(bitmap.ptr(), visible, FloatRect(0, 0, width, height), { compositeOperation(), compositeMode().blendMode });
+}
+
+void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::Gradient& g, const WebCore::AffineTransform& gradientSpaceTransform, RequiresClipToRect)
 {
     DrawingScope drawing(*this, r);
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, r);
+    if (auto* conic = std::get_if<Gradient::ConicData>(&g.data())) {
+        fillRectWithConicGradient(r, g, *conic, gradientSpaceTransform);
+        return;
+    }
     // No ClipToRect: FillRect already stays inside r, and an unbalanced ClipToRect here
     // clipped every later draw in this context to r.
 
@@ -1018,7 +1109,13 @@ void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::
 
 void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect, const Color& color)
 {
-    willDraw();
+    FloatRect bounds = roundRect.rect();
+    bounds.inflate(1); // its soft edge
+    std::optional<DrawingScope> drawing;
+    if (drawsOnPage())
+        drawing.emplace(*this, bounds, DrawingScope::Kind::Path);
+    else
+        willDraw();
     HGTRACE(("fillRoundedRectImpl: [%f:%f] [%f:%f]\n", roundRect.rect().x(), roundRect.rect().y(), roundRect.rect().width(), roundRect.rect().height()));
     if (!color.isVisible())
         return;
@@ -1118,7 +1215,11 @@ void GraphicsContextHaiku::fillRectWithRoundedHole(const FloatRect& rect, const 
 
 void GraphicsContextHaiku::fillPath(const Path& path)
 {
-    willDraw();
+    std::optional<DrawingScope> drawing;
+    if (drawsOnPage())
+        drawing.emplace(*this, boundsForDrawing(path), DrawingScope::Kind::Path);
+    else
+        willDraw();
 #if 0
     TextStream ts;
     ts << "fillPath " << path;
@@ -1176,6 +1277,14 @@ void GraphicsContextHaiku::fillPath(const Path& path)
 #endif
     HGTRACE(("fillPath: (--todo print values)\n"));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, path.fastBoundingRect());
+    if (RefPtr gradient = fillGradient()) {
+        if (auto* conic = std::get_if<Gradient::ConicData>(&gradient->data())) {
+            GraphicsContextStateSaver stateSaver(*this);
+            clipPath(path, fillRule());
+            fillRectWithConicGradient(path.fastBoundingRect(), *gradient, *conic, fillGradientSpaceTransform());
+            return;
+        }
+    }
     m_view->SetFillRule(fillRule() == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
     m_view->MovePenTo(B_ORIGIN);
 
@@ -1430,33 +1539,80 @@ void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float w
         m_view->StrokeRect(rects[i], B_SOLID_HIGH);
 }
 
+std::optional<GraphicsDropShadow> GraphicsContextHaiku::textShadow() const
+{
+    auto shadow = dropShadow();
+    if (!shadow || !shadow->isVisible())
+        return std::nullopt;
+
+    float opacity = shadow->opacity * alpha();
+    if (shadowsIgnoreTransforms()) {
+        // A canvas: what is half transparent casts such a shadow, and the offset is in pixels, however the text is turned or scaled.
+        opacity *= fillColor().alphaAsFloat();
+        if (!shadow->isBlurred()) {
+            AffineTransform transform = getCTM();
+            transform.setE(0);
+            transform.setF(0);
+            auto inverse = transform.inverse();
+            if (!inverse)
+                return std::nullopt;
+            shadow->offset = toFloatSize(inverse->mapPoint(FloatPoint(shadow->offset.width(), shadow->offset.height())));
+        }
+    }
+    shadow->color = shadow->color.colorWithAlphaMultipliedBy(opacity);
+    shadow->opacity = 1;
+    return shadow;
+}
+
 void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
     float thickness, const std::span<const FloatSegment> widths, bool printing,
     bool, WebCore::StrokeStyle style)
 {
-    willDraw();
     HGTRACE(("drawLinesForText: (--todo print values)\n"));
     if (widths.empty() || style == WebCore::StrokeStyle::NoStroke)
         return;
 
+    // As the text itself. A mask that is sent for the line under a link stays for all of the text behind it.
+    std::optional<DrawingScope> drawing;
+    if (drawsOnPage() && !hasDropShadow()) {
+        FloatRect drawn(point, FloatSize(widths.back().end, thickness));
+        drawn.inflate(std::max(thickness, 1.f) + 1);
+        drawing.emplace(*this, drawn, DrawingScope::Kind::Text);
+    } else
+        willDraw();
+
     Color lineColor(strokeColor());
     FloatRect bounds = computeLineBoundsAndAntialiasingModeForText(
-        FloatRect(point, FloatSize(widths.end()->end, thickness)),
+        FloatRect(point, FloatSize(widths.back().end, thickness)),
         printing, lineColor);
-    if (bounds.isEmpty() || !strokeColor().isVisible())
+    auto shadow = textShadow();
+    if (bounds.isEmpty() || (!strokeColor().isVisible() && !shadow))
         return;
-
-    float y = bounds.center().y();
 
     float oldSize = penSize();
     setPenSize(bounds.height());
 
     // TODO would be faster to use BeginLineArray/EndLineArray here
-    for (const auto& width: widths)
-    {
-        m_view->StrokeLine(BPoint(bounds.x() + width.begin, y),
-            BPoint(bounds.x() + width.end, y));
+    auto draw = [&](const FloatSize& offset) {
+        const float x = bounds.x() + offset.width(), y = bounds.center().y() + offset.height();
+        for (const auto& width : widths)
+            m_view->StrokeLine(BPoint(x + width.begin, y), BPoint(x + width.end, y));
+    };
+    if (shadow && shadow->isBlurred()) {
+        GraphicsContextStateSaver stateSaver(*this);
+        if (alpha() != 1)
+            setAlpha(1); // is in the shadow's color
+        ShadowBlur blur(*shadow, shadowsIgnoreTransforms());
+        for (const auto& width : widths)
+            blur.drawRectShadow(*this, FloatRoundedRect(FloatRect(bounds.x() + width.begin, bounds.y(), width.length(), bounds.height())));
+    } else if (shadow) {
+        rgb_color previous = highColor();
+        setHighColor(shadow->color);
+        draw(shadow->offset);
+        setHighColor(previous);
     }
+    if (strokeColor().isVisible()) // for a line through the text only the shadow is wanted at first
+        draw({ });
 
     setPenSize(oldSize);
 }
