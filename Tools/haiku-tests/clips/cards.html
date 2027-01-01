@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Cards with rounded corners and much in them, as shops and video sites have: how many masks, and how many frames a second? A clip that is handed
+  over to app_server only for something drawn must not be handed over more often than one that is handed over at once.
+  ?layers=1: each part of a card is a layer of its own. ?empty=N: and N empty ones. ?mode=scroll scrolls, repaint lets a bar move over the cards.
+  A bar of colour #0a0a07 is painted once for each paint, to count those (maskcount.cpp). ?frames=N: for how
+  long. The title gives the frames per second.
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 8px; font: 13px/17px sans-serif; background: #f6f6f6; width: 1230px }
+#cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px }
+.card { border-radius: 14px; overflow: hidden; background: #fff; height: 250px; position: relative }
+.layers .card > * { position: relative; z-index: 1 }
+.picture { height: 130px; border-radius: 10px; overflow: hidden; margin: 6px }
+.avatar { width: 34px; height: 34px; border-radius: 17px; overflow: hidden; float: left; margin: 0 8px }
+.badge { position: absolute !important; right: 14px; top: 110px; border-radius: 6px; background: #000c; color: #fff; padding: 1px 6px }
+#bar { position: fixed; left: 0; top: 0; background: #0a0a07; z-index: 5 }
+</style>
+<div id="cards"></div><div id="bar"></div>
+<script>
+const query = new URLSearchParams(location.search), scrolls = query.get("mode") !== "repaint", cards = document.getElementById("cards"), bar = document.getElementById("bar"), frames = +(query.get("frames") ?? 400);
+const picture = hue => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="230" height="130"><rect width="230" height="130" fill="hsl(${hue},60%,50%)"/><circle cx="115" cy="65" r="50" fill="#fff8"/></svg>`);
+if (query.has("layers"))
+    cards.className = "layers";
+for (let i = 0; i < 100; i++)
+    cards.insertAdjacentHTML("beforeend", `<div class="card"><div class="picture"><img src='${picture(i * 37 % 360)}'></div><div class="badge">${i}:07</div><div class="avatar"><img width="34" height="34" src='${picture(i * 71 % 360)}'></div>
+        <div><b>A title of a card that takes two lines</b></div><div>By somebody, ${i} hours ago</div><button>Follow</button>${"<div style='position:absolute;inset:0'></div>".repeat(+(query.get("empty") ?? 0))}</div>`);
+bar.style.width = scrolls ? "30px" : "60px";
+bar.style.height = scrolls ? "30px" : "100%";
+let frame = 0, y = 0, down = 6, since = 0;
+(function tick(now) {
+    if (frame === 60)
+        since = now;
+    if (frame === 60 + frames) {
+        document.title = `done ${(frames * 1000 / (now - since)).toFixed(1)} frames/s`;
+        return;
+    }
+    if (scrolls) {
+        y += down;
+        if (y > 2400 || y < 0)
+            down = -down;
+        scrollTo(0, y);
+        bar.style.left = `${frame % 2 * 30}px`;
+    } else
+        bar.style.left = `${frame * 9 % 1200}px`;
+    frame++;
+    requestAnimationFrame(tick);
+})();
+</script>

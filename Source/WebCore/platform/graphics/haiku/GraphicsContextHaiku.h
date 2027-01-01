@@ -43,12 +43,18 @@
 
 #include <span>
 #include <stack>
+#include <wtf/Function.h>
+#include <wtf/ScopedLambda.h>
 
 namespace WebCore {
 
 struct AsyncBitmapReader;
 class BitmapRef;
 class RoundedClipPainterHaiku;
+
+// The color to draw with for a color and the global alpha. premultiplied: also scale the color channels, see
+// GraphicsContextHaiku::premultipliesGlobalAlpha.
+Color colorWithGlobalAlpha(const Color&, float globalAlpha, bool premultiplied);
 
 class GraphicsContextHaiku: public GraphicsContext {
 public:
@@ -149,7 +155,6 @@ public:
         AffineTransform local; // the current BView state's own transform
         mutable std::optional<BRect> clip; // frame of the view's clipping region (GetClippingRegion), read once when unknown
         std::optional<rgb_color> highColor; // last set through setHighColor, unknown until then
-        std::optional<rgb_color> lowColor; // likewise through setLowColor
         std::optional<float> penSize; // likewise through setPenSize
         struct LineMode {
             cap_mode cap;
@@ -157,6 +162,7 @@ public:
             float miterLimit;
         };
         std::optional<LineMode> lineMode; // likewise through setLineMode, known for a fresh view
+        unsigned maskClips { 0 }; // clips of this state and those below it that app_server keeps as masks, see mayAddMaskClip
 #if ENABLE(MEDIA_SOURCE)
         // The clips that app_server has as an alpha mask, in view pixels, if all of them are rounded rectangles.
         std::optional<Vector<RoundedClipHaiku, 1>> roundedClips { Vector<RoundedClipHaiku, 1> { } };
@@ -169,16 +175,57 @@ public:
     void setHighColor(rgb_color);
     rgb_color highColor() const;
     void setLowColor(rgb_color);
-    rgb_color lowColor() const;
     void setPenSize(float);
     float penSize() const;
     void setLineMode(const CachedState::LineMode&);
     CachedState::LineMode lineMode() const;
     void fillRectWithColor(const FloatRect&, const Color&);
+    alpha_function viewAlphaFunction() const;
+    bool premultipliesGlobalAlpha() const;
+    Color withGlobalAlpha(const Color& color) const { return colorWithGlobalAlpha(color, alpha(), premultipliesGlobalAlpha()); }
+    rgb_color viewColor(const Color& color) const { return alpha() == 1 ? color : withGlobalAlpha(color); }
+    void applyGlobalAlphaToBitmaps();
+    template<typename Draw> void eraseForCopy(const Draw&);
     BitmapRef& fillBitmap(uint32_t color);
     bool readAsync(BitmapRef&);
     void syncAsyncReads();
     void willDraw() const;
+
+    // A rounded rectangle in view pixels, for a mask that changes nothing where it covers all of what is drawn.
+    struct RoundedClip {
+        FloatRoundedRect rect;
+        bool covers(const FloatRect&) const;
+    };
+    // What waits for the next drawing: see changeView.
+    struct WaitingCall {
+        Function<void(BView&)> call;
+        bool isPushState { false };
+        bool isMask { false };
+        std::optional<RoundedClip> roundedClip { }; // the shape of the mask, if it is known
+    };
+    template<typename Call> void changeView(Call&&);
+    void addWaitingCall(WaitingCall&&);
+    using ClipBox = ScopedLambda<std::optional<FloatRect>()>; // contains what stays visible; none if there is no such box
+    void clipToMask(Function<void(BView&)>&&, const ClipBox&);
+    void changeClip(Function<void(BView&)>&&, const ClipBox&);
+    bool mayAddMaskClip();
+    void clipToBox(const FloatRect&);
+    void sendWaitingCalls() const;
+    // For a drawing call that touches nothing outside of bounds: instead of willDraw(), as long as it lives. Leaves out the
+    // waiting masks if each of them covers all of bounds.
+    class DrawingScope {
+        WTF_MAKE_NONCOPYABLE(DrawingScope);
+    public:
+        DrawingScope(GraphicsContextHaiku&, const FloatRect& bounds);
+        ~DrawingScope();
+    private:
+        GraphicsContextHaiku& m_context;
+        unsigned m_pushedStates { 0 }; // none: the drawing goes to the view as it is
+    };
+    std::optional<Vector<WaitingCall>> m_keptCalls; // what waits, while a DrawingScope leaves out some of it
+    size_t m_replayedCalls { 0 }; // by DrawingScopes since something waits
+    mutable Vector<WaitingCall> m_waitingCalls; // for m_view
+
     CachedState m_cached;
     Vector<CachedState> m_cachedStack; // one per save()
     BPoint m_deviceOrigin; // where the current view's pixel (0, 0) is in the context's device space (layers)
@@ -197,6 +244,7 @@ public:
         bool drawScope; // a single draw call with a software blend mode, see SoftwareBlendScope
         CachedState parentCached;
         BPoint parentDeviceOrigin;
+        Vector<WaitingCall> parentWaitingCalls { };
     };
     void pushLayer(float opacity, CompositeOperator, BlendMode, bool drawScope, const BRect* deviceBoundsHint = nullptr);
     void popLayer();

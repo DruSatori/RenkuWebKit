@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  One rounded box with ?n=1000 small things in it, none near its corners, painted again and again: does the time for one grow with their number?
+  ?kind=colours: rectangles of changing colours, translucent: translucent ones, pictures: bitmaps, mixed: in turn, svg: rectangles of an SVG picture in the page, whose colours stay in the state, canvas: rectangles in a canvas with a
+  rounded clip. ?layers: each is positioned, and so a layer with a state of its own; otherwise all are drawn in one state, one after the other.
+  ?plain: the box is not rounded, to compare. The title says how long a frame takes, and per thing.
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 8px; background: #fff } #box { position: relative; width: 1200px; height: 760px; border-radius: 24px; overflow: hidden; background: #eee } #box > * { float: left; width: 9px; height: 7px; margin: 0 1px 1px 0 } #box.layers > * { position: absolute; margin: 0 }
+#box { box-sizing: border-box; padding: 40px 60px }
+#mover { position: absolute; left: 0; top: 0; width: 1px; height: 1px }
+</style>
+<div id="box"></div>
+<script>
+const query = new URLSearchParams(location.search), n = +(query.get("n") ?? 1000), kind = query.get("kind") ?? "colours", frames = +(query.get("frames") ?? 60), box = document.getElementById("box");
+if (query.has("layers"))
+    box.className = "layers";
+if (query.has("plain"))
+    box.style.borderRadius = 0;
+const picture = hue => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="9" height="7"><rect width="9" height="7" fill="hsl(${hue},60%,50%)"/></svg>`);
+const colour = (i, alpha = 1) => `hsla(${i * 47 % 360},60%,50%,${alpha})`, at = i => [40 + i % 110 * 10, 40 + Math.floor(i / 110) * 8 % 680];
+let context;
+if (kind === "canvas") {
+    box.innerHTML = '<canvas width="1200" height="760" style="width:1200px;height:760px;left:0;top:0"></canvas>';
+    context = box.firstChild.getContext("2d");
+} else if (kind === "svg") {
+    box.innerHTML = `<svg width="1200" height="760" style="width:1200px;height:760px;margin:-40px -60px">${Array.from({ length: n }, (_, i) => `<rect x="${at(i)[0]}" y="${at(i)[1]}" width="9" height="7" fill="${colour(i)}"/>`).join("")}</svg>`;
+} else {
+    box.innerHTML = Array.from({ length: n }, (_, i) => {
+        const [x, y] = at(i), what = kind === "mixed" ? ["colours", "translucent", "pictures"][i % 3] : kind, place = `left:${x}px;top:${y}px`;
+        return what === "pictures" ? `<img src='${picture(i % 7 * 50)}' style="${place}">` : `<div style="${place};background:${colour(i, what === "translucent" ? .5 : 1)}"></div>`;
+    }).join("");
+}
+onload = async () => {
+    await new Promise(done => setTimeout(done, 500));
+    const frame = () => new Promise(done => requestAnimationFrame(() => setTimeout(done)));
+    const times = [];
+    for (let k = 0; k < frames; k++) {
+        const start = performance.now();
+        if (context) {
+            context.save(); context.beginPath(); context.roundRect(0, 0, 1200, 760, 24); context.clip();
+            for (let i = 0; i < n; i++) {
+                context.fillStyle = colour(i + k); context.fillRect(...at(i), 9, 7);
+            }
+            context.restore(); context.getImageData(50, 50, 1, 1);
+        } else {
+            box.style.backgroundColor = k % 2 ? "#eee" : "#eef"; // All of it is painted again.
+            await frame(); await frame();
+        }
+        times.push(performance.now() - start);
+        if (context)
+            await frame();
+    }
+    times.sort((a, b) => a - b);
+    const median = times[times.length >> 1];
+    document.title = `done ${kind}${query.has("layers") ? " layers" : ""}${query.has("plain") ? " plain" : ""} ${n}: ${median.toFixed(1)} ms, ${(median / n * 1000).toFixed(1)} us for each`;
+};
+</script>

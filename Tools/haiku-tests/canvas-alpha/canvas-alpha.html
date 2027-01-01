@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<!--
+Copyright (c) 2026 Dru Satori @ Druware Software Designs
+SPDX-License-Identifier: MIT
+
+globalAlpha test for the 2D canvas (Haiku port): draws every kind of operation at several alphas, reads the pixels back
+with getImageData() and compares them with values computed here from the formulas of the canvas and compositing
+specifications. The background is written with putImageData(), so it does not depend on what is tested.
+
+Serve this directory over HTTP, e.g. python3 -m http.server 8000, and open http://localhost:8000/canvas-alpha.html
+
+Unattended: with ?auto=on every log line is also POSTed to log on the same server; the last one starts with SUMMARY.
+?auto=bench does the same, but only measures.
+
+PASS/FAIL  a check of globalAlpha. Only these decide the SUMMARY.
+CONTROL    (ok or BAD) an operator with the alpha in the colour and globalAlpha 1. If it is BAD, so is the operator itself.
+GAP        (ok or BAD) something the Haiku port does not draw correctly for reasons other than globalAlpha, or a wrong
+           result of an operator whose control is BAD. In other browsers these are normal checks. It is still a FAIL if
+           globalAlpha changes nothing.
+KNOWN      wrong for reasons other than globalAlpha, by exact name and with the pixel this port draws (knownFailures). Any
+           other pixel is a FAIL, also the right one: then the entry has to go.
+BENCH      times, to compare builds.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>canvas globalAlpha test</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; background: #fff; }
+#log { font: 12px monospace; white-space: pre-wrap; }
+.fail { color: #b00; font-weight: bold; }
+#look { background: #1464dc; width: 420px; height: 50px; position: relative; }
+#look > * { position: absolute; top: 5px; width: 40px; height: 40px; }
+</style>
+</head>
+<body>
+<div id="look">
+<div style="left: 10px; background: #c83c14; opacity: 0.5"></div>
+<img style="left: 60px; opacity: 0.5" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAAOUlEQVR42u3OIQ0AAAgAMEIQh/6jFaRgQ1zcP7pyPgtBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQcEbC05WEIQlpnTPAAAAAElFTkSuQmCC">
+<canvas id="lookCanvas" width="40" height="40" style="left: 110px; opacity: 0.5"></canvas>
+<svg style="left: 160px"><rect width="40" height="40" fill="#c83c14" fill-opacity="0.5"/></svg>
+<div style="left: 210px; opacity: 0.5"><div style="background: #c83c14; height: 40px"></div></div>
+</div>
+<p>CSS opacity, for a screenshot: all five boxes must be #6e5078 (110, 80, 120): div, img, canvas, SVG fill-opacity, group.</p>
+<div id="log"></div>
+<script>
+"use strict";
+
+const auto = new URLSearchParams(location.search).get("auto");
+const isThisPort = /Haiku/.test(navigator.userAgent);
+const logElement = document.getElementById("log");
+// This port draws strokeRect, text and shadows without the blend modes it computes itself. Mostly the control shows that; with
+// these two modes and colours it is within the tolerance. Do not add to this list.
+const plain = "200,60,20,255", plainText = "199,60,20,255";
+const knownFailures = {
+    "matrix: strokeRect, hue, globalAlpha 1, colour alpha 1, translucent canvas": plain,
+    "matrix: strokeRect, color, globalAlpha 1, colour alpha 1, opaque canvas": plain,
+    "matrix: strokeRect, color, globalAlpha 1, colour alpha 1, translucent canvas": plain,
+    "matrix: fillText, hue, globalAlpha 1, colour alpha 1, translucent canvas": plainText,
+    "matrix: fillText, color, globalAlpha 1, colour alpha 1, opaque canvas": plainText,
+    "matrix: fillText, color, globalAlpha 1, colour alpha 1, translucent canvas": plainText,
+    "matrix: shadow, hue, globalAlpha 1, colour alpha 1, translucent canvas": plain,
+    "matrix: shadow, color, globalAlpha 1, colour alpha 1, opaque canvas": plain,
+    "matrix: shadow, color, globalAlpha 1, colour alpha 1, translucent canvas": plain,
+    "matrix: blurred shadow, hue, globalAlpha 1, colour alpha 1, translucent canvas": plain,
+    "matrix: blurred shadow, color, globalAlpha 1, colour alpha 1, opaque canvas": plain,
+    "matrix: blurred shadow, color, globalAlpha 1, colour alpha 1, translucent canvas": plain,
+};
+const counts = { known: 0, checks: 0, failures: 0, controlsBad: 0, gapsBad: 0 };
+let posted = Promise.resolve();
+
+function log(message, isFailure) {
+    if (auto)
+        posted = posted.then(() => fetch("log", { method: "POST", body: message })).catch(() => {});
+    const line = document.createElement("div");
+    line.textContent = message;
+    if (isFailure)
+        line.className = "fail";
+    logElement.appendChild(line);
+}
+
+const width = 160, height = 80;
+const source = [200, 60, 20];
+const backgrounds = { opaque: [20, 100, 220, 255], translucent: [20, 100, 220, 160], transparent: [0, 0, 0, 0] };
+const css = ([r, g, b], a = 1) => `rgba(${r}, ${g}, ${b}, ${a})`;
+
+/** Porter-Duff factors [Fa, Fb] for source alpha s and backdrop alpha b (compositing-1, section 9). */
+const operators = {
+    "source-over": (s, b) => [1, 1 - s],
+    "source-in": (s, b) => [b, 0],
+    "source-out": (s, b) => [1 - b, 0],
+    "source-atop": (s, b) => [b, 1 - s],
+    "destination-over": (s, b) => [1 - b, 1],
+    "destination-in": (s, b) => [0, s],
+    "destination-out": (s, b) => [0, 1 - s],
+    "destination-atop": (s, b) => [1 - b, s],
+    "xor": (s, b) => [1 - b, 1 - s],
+    "copy": () => [1, 0],
+    "lighter": () => [1, 1],
+};
+/** B(cb, cs) of the separable blend modes (compositing-1, section 10). */
+const hardLight = (b, s) => s <= 0.5 ? b * 2 * s : b + (2 * s - 1) - b * (2 * s - 1);
+const blendModes = {
+    "multiply": (b, s) => b * s,
+    "screen": (b, s) => b + s - b * s,
+    "overlay": (b, s) => hardLight(s, b),
+    "hard-light": hardLight,
+    "exclusion": (b, s) => b + s - 2 * b * s,
+    "darken": Math.min,
+    "lighten": Math.max,
+    "difference": (b, s) => Math.abs(b - s),
+};
+/** The blend modes that are not computed per channel (compositing-1, section 10.2). */
+const luminosity = c => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+const saturation = c => Math.max(...c) - Math.min(...c);
+function setLuminosity(c, l) {
+    const d = l - luminosity(c);
+    const shifted = c.map(value => value + d);
+    const n = Math.min(...shifted), x = Math.max(...shifted);
+    return shifted.map(value => {
+        if (n < 0)
+            value = l + (value - l) * l / (l - n);
+        return x > 1 ? l + (value - l) * (1 - l) / (x - l) : value;
+    });
+}
+function setSaturation(c, s) {
+    const n = Math.min(...c), x = Math.max(...c);
+    return c.map(value => x > n ? (value - n) * s / (x - n) : 0);
+}
+const wholeColourModes = {
+    "hue": (b, s) => setLuminosity(setSaturation(s, saturation(b)), luminosity(b)),
+    "saturation": (b, s) => setLuminosity(setSaturation(b, saturation(s)), luminosity(b)),
+    "color": (b, s) => setLuminosity(s, luminosity(b)),
+    "luminosity": (b, s) => setLuminosity(b, luminosity(s)),
+};
+const moreBlendModes = {
+    "color-dodge": (b, s) => !b ? 0 : s >= 1 ? 1 : Math.min(1, b / (1 - s)),
+    "color-burn": (b, s) => b >= 1 ? 1 : s <= 0 ? 0 : 1 - Math.min(1, (1 - b) / s),
+    "soft-light": (b, s) => {
+        if (s <= 0.5)
+            return b - (1 - 2 * s) * b * (1 - b);
+        const d = b <= 0.25 ? ((16 * b - 12) * b + 4) * b : Math.sqrt(b);
+        return b + (2 * s - 1) * (d - b);
+    },
+};
+const allBlendModes = [...Object.keys(blendModes), ...Object.keys(moreBlendModes), ...Object.keys(wholeColourModes)];
+/** The operators that also change the canvas where nothing is drawn. */
+const wholeCanvas = ["source-in", "source-out", "destination-in", "destination-atop", "copy"];
+
+/** Composites a colour with alpha in [0, 1] onto an [r, g, b, a] pixel of 0..255; returns such a pixel, not rounded. */
+function composite(operator, [r, g, b], alpha, backdrop) {
+    const ab = backdrop[3] / 255;
+    const [fa, fb] = (operators[operator] ?? operators["source-over"])(alpha, ab);
+    const ao = Math.min(1, alpha * fa + ab * fb);
+    const mix = blendModes[operator] ?? moreBlendModes[operator];
+    const mixed = wholeColourModes[operator]?.(backdrop.slice(0, 3).map(value => value / 255), [r, g, b].map(value => value / 255));
+    const channels = [r, g, b].map((value, i) => {
+        let cs = value / 255;
+        const cb = backdrop[i] / 255;
+        if (mix)
+            cs = (1 - ab) * cs + ab * mix(cb, cs);
+        if (mixed)
+            cs = (1 - ab) * cs + ab * mixed[i];
+        return ao ? Math.min(1, (alpha * fa * cs + ab * fb * cb) / ao) * 255 : 0;
+    });
+    return [...channels, ao * 255];
+}
+
+/**
+ * 8 bit rounding: 3 for alpha and 4 for the colours, because app_server truncates up to three times where the formula
+ * does not round at all. A pixel stored premultiplied with little alpha has less precise colours.
+ */
+function isClose(actual, expected, extra = 0) {
+    if (Math.abs(actual[3] - expected[3]) > 3)
+        return false;
+    if (expected[3] < 3)
+        return true;
+    const tolerance = 4 + extra + Math.ceil(255 / expected[3]);
+    return [0, 1, 2].every(i => Math.abs(actual[i] - expected[i]) <= tolerance);
+}
+
+function newCanvas(background = backgrounds.transparent, w = width, h = height) {
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const context = canvas.getContext("2d");
+    const image = context.createImageData(w, h);
+    for (let i = 0; i < image.data.length; i += 4)
+        image.data.set(background, i);
+    context.putImageData(image, 0, 0);
+    return context;
+}
+
+const pixel = (context, x, y) => [...context.getImageData(x, y, 1, 1).data];
+
+/** kind: "check", "control" or "gap", see the top of this file. */
+function report(kind, name, actual, expected, extra) {
+    const ok = isClose(actual, expected, extra);
+    if (kind === "gap" && !isThisPort)
+        kind = "check";
+    let word;
+    if (isThisPort && name in knownFailures) {
+        const isSame = String(actual) === knownFailures[name];
+        counts[isSame ? "known" : "failures"]++;
+        word = isSame ? "KNOWN:" : `FAIL: (known as ${knownFailures[name]})`;
+    } else if (kind === "check") {
+        counts.checks++;
+        counts.failures += !ok;
+        word = ok ? "PASS:" : "FAIL:";
+    } else {
+        counts[kind === "gap" ? "gapsBad" : "controlsBad"] += !ok;
+        word = `${kind.toUpperCase()} ${ok ? "ok" : "BAD"}:`;
+    }
+    log(`${word} ${name}: ${actual}, expected ${expected.map(Math.round)}`, !ok);
+}
+
+/** A canvas filled with one colour, by putImageData. */
+const tile = (alpha = 1, size = 40) => newCanvas([...source, Math.round(alpha * 255)], size, size).canvas;
+
+function uniformGradient(context, alpha) {
+    const gradient = context.createLinearGradient(0, 0, 60, 0);
+    gradient.addColorStop(0, css(source, alpha));
+    gradient.addColorStop(1, css(source, alpha));
+    return gradient;
+}
+
+// Each covers (20, 20) to (60, 60) at least; own is the alpha of the colour or image itself.
+const drawings = {
+    "fillRect": (c, own) => { c.fillStyle = css(source, own); c.fillRect(20, 20, 40, 40); },
+    "fillRect (not on whole pixels)": (c, own) => { c.fillStyle = css(source, own); c.fillRect(19.5, 19.5, 41, 41); },
+    "fillRect (rotated)": (c, own) => { c.fillStyle = css(source, own); c.translate(40, 40); c.rotate(Math.PI / 4); c.fillRect(-30, -30, 60, 60); },
+    "fill": (c, own) => { c.fillStyle = css(source, own); c.beginPath(); c.arc(40, 40, 30, 0, 7); c.fill(); },
+    "strokeRect": (c, own) => { c.strokeStyle = css(source, own); c.lineWidth = 40; c.strokeRect(40, 40, 60, 10); },
+    "stroke": (c, own) => { c.strokeStyle = css(source, own); c.lineWidth = 40; c.beginPath(); c.moveTo(20, 40); c.lineTo(60, 40); c.stroke(); },
+    "fillRect with a gradient": (c, own) => { c.fillStyle = uniformGradient(c, own); c.fillRect(20, 20, 40, 40); },
+    "fill with a gradient": (c, own) => { c.fillStyle = uniformGradient(c, own); c.beginPath(); c.rect(20, 20, 40, 40); c.fill(); },
+    "drawImage(canvas)": (c, own) => c.drawImage(tile(own), 20, 20),
+    "drawImage(canvas, scaled)": (c, own) => c.drawImage(tile(own, 16), 20, 20, 40, 40),
+};
+const gapDrawings = {
+    "fillRect with a pattern": (c, own) => { c.fillStyle = c.createPattern(tile(own), "repeat"); c.fillRect(20, 20, 40, 40); },
+    "stroke with a gradient": (c, own) => { c.strokeStyle = uniformGradient(c, own); c.lineWidth = 40; c.beginPath(); c.moveTo(20, 40); c.lineTo(60, 40); c.stroke(); },
+};
+
+const controls = new Map();
+
+/** Whether the port draws an operator wrong with a translucent colour, without any globalAlpha. */
+function isOperatorBad(operator, background) {
+    const key = `${operator} ${background}`;
+    if (!controls.has(key)) {
+        const before = counts.controlsBad;
+        run("control", "fillRect", drawings["fillRect"], { background, operator, own: 0.5 });
+        controls.set(key, counts.controlsBad > before);
+    }
+    return isThisPort && controls.get(key);
+}
+
+/** Draws onto a background and checks a pixel inside the drawing and one outside. */
+function run(kind, name, draw, { background = "opaque", own = 1, alpha = 1, operator = "source-over" }) {
+    const drawAt = globalAlpha => {
+        const context = newCanvas(backgrounds[background]);
+        context.globalAlpha = globalAlpha;
+        context.globalCompositeOperation = operator;
+        draw(context, own);
+        return context;
+    };
+    const context = drawAt(alpha);
+    const label = `${name}, ${operator}, globalAlpha ${alpha}, colour alpha ${own}, ${background} canvas`;
+    const actual = pixel(context, 40, 40);
+    const expected = composite(operator, source, alpha * own, backgrounds[background]);
+    if (kind === "check" && operator !== "source-over" && isOperatorBad(operator, background) && !isClose(actual, expected))
+        kind = "gap";
+    if (kind === "gap" && isThisPort && alpha < 1 && !isClose(expected, composite(operator, source, own, backgrounds[background]))
+        && isClose(actual, pixel(drawAt(1), 40, 40)))
+        kind = "check"; // no effect at all
+    report(kind, label, actual, expected);
+    if (wholeCanvas.includes(operator))
+        report(kind, `${label}, outside`, pixel(context, 140, 70), composite(operator, source, 0, backgrounds[background]));
+    else {
+        const outside = pixel(context, 140, 70);
+        if (!isClose(outside, backgrounds[background]))
+            report(kind, `${label}, outside`, outside, backgrounds[background]);
+    }
+}
+
+function testAlphas() {
+    log("=== every drawing at several alphas");
+    for (const [name, draw] of Object.entries(drawings)) {
+        for (const background of Object.keys(backgrounds)) {
+            for (const own of [1, 0.6]) {
+                for (const alpha of [1, 0.75, 0.5, 0.25, 0])
+                    run("check", name, draw, { background, own, alpha });
+            }
+        }
+    }
+    // Not drawn at all by the port, with any alpha.
+    for (const [name, draw] of Object.entries(gapDrawings))
+        run("gap", name, draw, { own: 0.5 });
+}
+
+function testOperators() {
+    log("=== operators and blend modes");
+    for (const operator of [...Object.keys(operators), ...Object.keys(blendModes)]) {
+        for (const background of ["opaque", "translucent"]) {
+            // "lighter" is only approximated by the port.
+            const kind = operator === "lighter" ? "gap" : "check";
+            for (const name of ["fillRect", "fill", "fillRect with a gradient", "drawImage(canvas)"]) {
+                run(kind, name, drawings[name], { background, operator, alpha: 0.5 });
+                run(kind, name, drawings[name], { background, operator, alpha: 0.5, own: 0.6 });
+            }
+        }
+    }
+    // These cover the canvas, which WebKit does not clear first then.
+    const all = {
+        "fillRect": c => { c.fillStyle = css(source); c.fillRect(0, 0, width, height); },
+        "fillRect with a gradient": c => { c.fillStyle = uniformGradient(c, 1); c.fillRect(0, 0, width, height); },
+        "drawImage(canvas)": c => c.drawImage(tile(), 0, 0, width, height),
+    };
+    for (const [name, draw] of Object.entries(all)) {
+        const context = newCanvas(backgrounds.opaque);
+        context.globalAlpha = 0.5;
+        context.globalCompositeOperation = "copy";
+        draw(context);
+        report("check", `${name} of the whole canvas, copy, globalAlpha 0.5`, pixel(context, 40, 40), [...source, 127.5]);
+    }
+}
+
+/** Where "HI" has a run of covered pixels in the row y = 40, whatever the font; -1 if it has none. */
+function textColumn() {
+    const c = newCanvas();
+    c.fillStyle = css(source);
+    c.font = "bold 90px sans-serif";
+    c.fillText("HI", 5, 75);
+    const { data } = c.getImageData(0, 40, width, 1);
+    for (let i = 3; i < width - 3; i++) {
+        if ([-3, -2, -1, 0, 1, 2, 3].every(d => data[(i + d) * 4 + 3] === 255))
+            return i;
+    }
+    return -1;
+}
+
+/**
+ * Every kind of drawing with every blend mode. The control of a drawing is itself with the alpha in the colour: if that is
+ * wrong, the port does not do this mode for this drawing. A wrong result then is a GAP, but only if it is not further off
+ * than the control, which has the same alpha in all; alpha 0 has to leave the canvas alone in any case.
+ */
+function testBlendMatrix() {
+    log("=== every drawing with every blend mode");
+    const x = textColumn();
+    const fillStyle = (c, own) => { c.fillStyle = css(source, own); };
+    const strokeStyle = (c, own) => { c.strokeStyle = css(source, own); c.lineWidth = 40; };
+    const matrix = {
+        "fillRect": drawings["fillRect"],
+        "fill": drawings["fill"],
+        "strokeRect": drawings["strokeRect"],
+        "stroke": drawings["stroke"],
+        "roundRect, fill": (c, own) => { fillStyle(c, own); c.beginPath(); c.roundRect(15, 15, 50, 50, 10); c.fill(); },
+        "roundRect, stroke": (c, own) => { strokeStyle(c, own); c.beginPath(); c.roundRect(40, 40, 60, 20, 5); c.stroke(); },
+        "fillRect with a gradient": drawings["fillRect with a gradient"],
+        "fill with a gradient": drawings["fill with a gradient"],
+        "drawImage(canvas)": drawings["drawImage(canvas)"],
+        "fillText": (c, own) => { fillStyle(c, own); c.font = "bold 90px sans-serif"; c.fillText("HI", 5 + 40 - x, 75); },
+        "shadow": (c, own) => { fillStyle(c, 1); c.shadowColor = css(source, own); c.shadowOffsetX = 80; c.fillRect(-60, 20, 40, 40); },
+        "blurred shadow": (c, own) => { fillStyle(c, 1); c.shadowColor = css(source, own); c.shadowBlur = 4; c.shadowOffsetX = 100; c.fillRect(-90, 5, 60, 70); },
+    };
+    const distance = (a, b) => Math.max(...a.map((value, i) => Math.abs(value - b[i])));
+    for (const [name, draw] of Object.entries(matrix)) {
+        for (const mode of allBlendModes) {
+            for (const background of ["opaque", "translucent"]) {
+                const drawn = (alpha, own) => {
+                    const c = newCanvas(backgrounds[background]);
+                    c.globalAlpha = alpha;
+                    c.globalCompositeOperation = mode;
+                    draw(c, own);
+                    return pixel(c, 40, 40);
+                };
+                const expected = alpha => composite(mode, source, alpha, backgrounds[background]);
+                const control = drawn(1, 0.5);
+                const isControlBad = !isClose(control, expected(0.5));
+                report("control", `${name}, ${mode}, ${background} canvas`, control, expected(0.5));
+                for (const [alpha, own] of [[1, 1], [0.5, 1], [0.5, 0.5], [0, 1]]) {
+                    const actual = drawn(alpha, own);
+                    let kind = "check";
+                    if (isThisPort && isControlBad && alpha && !isClose(actual, expected(alpha * own))
+                        && (alpha * own !== 0.5 || distance(actual, expected(0.5)) <= distance(control, expected(0.5)) + 2))
+                        kind = "gap";
+                    report(kind, `matrix: ${name}, ${mode}, globalAlpha ${alpha}, colour alpha ${own}, ${background} canvas`, actual, expected(alpha * own));
+                }
+            }
+        }
+    }
+}
+
+/** A translucent copy replaces what it covers inside the clip, clears the rest of the clip and leaves the rest alone. */
+function testCopyClip() {
+    log("=== copy with clips and transforms");
+    const clips = {
+        "no clip": () => {},
+        "rect clip": c => c.rect(30, 20, 100, 40),
+        "round clip": c => c.arc(80, 40, 32, 0, 7),
+        "rotated clip": c => { c.translate(80, 40); c.rotate(0.5); c.rect(-30, -20, 60, 40); c.rotate(-0.5); c.translate(-80, -40); },
+    };
+    const image = tile();
+    const draws = {
+        "whole canvas": [c => c.fillRect(0, 0, width, height), true],
+        "whole canvas, rotated": [c => { c.translate(80, 40); c.rotate(0.7); c.fillRect(-150, -150, 300, 300); }, true],
+        "whole canvas, scaled from a fraction": [c => { c.scale(100, 100); c.fillRect(-0.4, -0.4, 2.7, 2.7); }, true],
+        "whole canvas, image": [c => c.drawImage(image, -0.4, -0.4, width + 1, height + 1), true],
+        "whole canvas, gradient": [c => { c.fillStyle = uniformGradient(c, 1); c.fillRect(-0.4, -0.4, width + 1, height + 1); }, true],
+        "right half": [c => c.fillRect(80.4, 0, 80, height), false],
+    };
+    for (const [clipName, clip] of Object.entries(clips)) {
+        for (const [name, [draw, isWhole]] of Object.entries(draws)) {
+            const c = newCanvas(backgrounds.opaque);
+            if (clipName !== "no clip") {
+                c.beginPath();
+                clip(c);
+                c.clip();
+            }
+            c.globalAlpha = 0.5;
+            c.globalCompositeOperation = "copy";
+            c.fillStyle = css(source);
+            draw(c);
+            const label = `copy, ${name}, ${clipName}`;
+            const copied = [...source, 127.5];
+            report("check", `${label}, right of the middle`, pixel(c, 95, 40), copied);
+            report("check", `${label}, left of the middle`, pixel(c, 65, 40), isWhole ? copied : [0, 0, 0, 0]);
+            const corners = [[1, 1], [width - 2, 1], [1, height - 2], [width - 2, height - 2]];
+            for (const [x, y] of corners) {
+                const isDrawn = isWhole || x > 80;
+                const expected = clipName === "no clip" ? isDrawn ? copied : [0, 0, 0, 0] : backgrounds.opaque;
+                report("check", `${label}, corner ${x},${y}`, pixel(c, x, y), expected);
+            }
+        }
+    }
+}
+
+function testState() {
+    log("=== order of the settings, save() and restore()");
+    const over = (alpha, backdrop = backgrounds.opaque, colour = source) => composite("source-over", colour, alpha, backdrop);
+    const drawFill = c => { c.beginPath(); c.rect(20, 20, 40, 40); c.fill(); };
+    const drawStroke = c => { c.lineWidth = 40; c.beginPath(); c.moveTo(20, 40); c.lineTo(60, 40); c.stroke(); };
+    for (const [name, draw, style] of [["fillRect", c => c.fillRect(20, 20, 40, 40), "fillStyle"], ["fill", drawFill, "fillStyle"], ["stroke", drawStroke, "strokeStyle"]]) {
+        let c = newCanvas(backgrounds.opaque);
+        c.globalAlpha = 0.5;
+        c[style] = css(source, 0.6);
+        draw(c);
+        report("check", `${name}: globalAlpha 0.5, then ${style}`, pixel(c, 40, 40), over(0.3));
+
+        c = newCanvas(backgrounds.opaque);
+        c[style] = css(source, 0.6);
+        c.globalAlpha = 0.5;
+        draw(c);
+        report("check", `${name}: ${style}, then globalAlpha 0.5`, pixel(c, 40, 40), over(0.3));
+
+        c = newCanvas(backgrounds.opaque);
+        c[style] = css(source, 0.6);
+        c.globalAlpha = 0.5;
+        c.globalAlpha = 1;
+        draw(c);
+        report("check", `${name}: globalAlpha 0.5, then 1 again`, pixel(c, 40, 40), over(0.6));
+
+        c = newCanvas(backgrounds.opaque);
+        c[style] = css(source);
+        c.globalAlpha = 0.75;
+        c.save();
+        c.globalAlpha = 0.25;
+        c.save();
+        c[style] = css([0, 255, 0]);
+        c.globalAlpha = 0.5;
+        draw(c);
+        const first = over(0.5, backgrounds.opaque, [0, 255, 0]);
+        report("check", `${name}: nested, innermost (0.5)`, pixel(c, 40, 40), first);
+        c.restore();
+        draw(c);
+        const second = over(0.25, first);
+        report("check", `${name}: after one restore() (0.25)`, pixel(c, 40, 40), second);
+        c.restore();
+        draw(c);
+        report("check", `${name}: after both (0.75)`, pixel(c, 40, 40), over(0.75, second));
+    }
+
+    let c = newCanvas(backgrounds.opaque);
+    c.globalAlpha = 0.3;
+    c.clearRect(20, 20, 40, 40);
+    report("check", "clearRect ignores globalAlpha 0.3", pixel(c, 40, 40), [0, 0, 0, 0]);
+    report("check", "clearRect, outside", pixel(c, 140, 70), backgrounds.opaque);
+    c.globalAlpha = 0.5;
+    c.fillStyle = css(source);
+    c.fillRect(20, 20, 40, 40);
+    report("check", "fillRect after it, globalAlpha 0.5", pixel(c, 40, 40), [...source, 127.5]);
+
+    // One gradient at changing alphas: the port keeps the platform gradient.
+    c = newCanvas(backgrounds.opaque);
+    c.fillStyle = uniformGradient(c, 1);
+    let expected = backgrounds.opaque;
+    for (const alpha of [1, 0.5, 0.25, 1]) {
+        c.putImageData(newCanvas(backgrounds.opaque).getImageData(0, 0, width, height), 0, 0);
+        c.globalAlpha = alpha;
+        c.fillRect(20, 20, 40, 40);
+        expected = over(alpha);
+        report("check", `the same gradient at globalAlpha ${alpha}`, pixel(c, 40, 40), expected);
+    }
+}
+
+function testShadows() {
+    log("=== shadows");
+    const shadow = [0, 160, 60];
+    for (const blur of [0, 6]) {
+        for (const background of ["opaque", "transparent"]) {
+            for (const alpha of [1, 0.5]) {
+                for (const own of [1, 0.6]) {
+                    const c = newCanvas(backgrounds[background]);
+                    c.globalAlpha = alpha;
+                    c.shadowColor = css(shadow, own);
+                    c.shadowBlur = blur;
+                    c.shadowOffsetX = 80;
+                    c.fillStyle = css(source);
+                    c.fillRect(10, 10, 60, 60);
+                    const label = `globalAlpha ${alpha}, shadow alpha ${own}, blur ${blur}, ${background} canvas`;
+                    report("check", `shadow, middle, ${label}`, pixel(c, 120, 40), composite("source-over", shadow, alpha * own, backgrounds[background]));
+                    // Another part of a blurred shadow than the middle: it is put together from pieces.
+                    report("check", `shadow, near the edge, ${label}`, pixel(c, 120, 23), composite("source-over", shadow, alpha * own, backgrounds[background]));
+                    report("check", `shape, ${label}`, pixel(c, 40, 40), composite("source-over", source, alpha, backgrounds[background]));
+                }
+            }
+        }
+    }
+    const c = newCanvas(backgrounds.opaque);
+    c.shadowColor = css(shadow);
+    c.shadowOffsetX = 80;
+    c.fillStyle = css(source, 0.5);
+    c.fillRect(10, 10, 60, 60);
+    report("gap", "shadow of a translucent colour", pixel(c, 120, 40), composite("source-over", shadow, 0.5, backgrounds.opaque));
+}
+
+/**
+ * Shadows with operators and blend modes, the shape itself on the canvas (in testBlendMatrix it is not). For the blend modes
+ * the same drawing at globalAlpha 1 is the control, with an opaque and with a translucent shadow; if one of the two is wrong,
+ * the port does not do this mode for shadows.
+ */
+function testShadowModes() {
+    log("=== shadows with operators and blend modes");
+    const cast = blur => (c, own) => {
+        c.fillStyle = css([0, 0, 0]);
+        c.shadowColor = css(source, own);
+        c.shadowBlur = blur;
+        c.shadowOffsetX = -80;
+        c.fillRect(90, 10, 60, 55);
+    };
+    for (const [name, draw] of [["cast shadow", cast(0)], ["cast blurred shadow", cast(4)]]) {
+        for (const background of ["opaque", "translucent"]) {
+            for (const operator of ["source-atop", "lighter"]) {
+                for (const alpha of [1, 0.5, 0]) {
+                    for (const own of [1, 0.6])
+                        run(operator === "lighter" ? "gap" : "check", name, draw, { background, operator, alpha, own });
+                }
+            }
+            for (const mode of allBlendModes) {
+                const drawn = (alpha, own) => {
+                    const c = newCanvas(backgrounds[background]);
+                    c.globalAlpha = alpha;
+                    c.globalCompositeOperation = mode;
+                    draw(c, own);
+                    return pixel(c, 40, 40);
+                };
+                const expected = alpha => composite(mode, source, alpha, backgrounds[background]);
+                const label = `${name}, ${mode}, ${background} canvas`;
+                const full = drawn(1, 1), half = drawn(1, 0.5);
+                report("control", `${label}, opaque`, full, expected(1));
+                report("control", label, half, expected(0.5));
+                const isBad = !isClose(full, expected(1)) || !isClose(half, expected(0.5));
+                const distance = a => Math.max(...a.map((value, i) => Math.abs(value - expected(0.5)[i])));
+                const actual = drawn(0.5, 1);
+                const isGap = isThisPort && isBad && !isClose(actual, expected(0.5)) && distance(actual) <= distance(half) + 2;
+                report(isGap ? "gap" : "check", `${name}, ${mode}, globalAlpha 0.5, ${background} canvas`, actual, expected(0.5));
+                report("check", `${name}, ${mode}, globalAlpha 0, ${background} canvas`, drawn(0, 1), backgrounds[background]);
+            }
+        }
+    }
+}
+
+function testText() {
+    log("=== text");
+    const draw = (background, alpha, own) => {
+        const c = newCanvas(background);
+        c.globalAlpha = alpha;
+        c.fillStyle = css(source, own);
+        c.font = "bold 90px sans-serif";
+        c.fillText("HI", 5, 75);
+        return c;
+    };
+    const x = textColumn();
+    if (x < 0) {
+        report("check", "text is drawn at all", [0, 0, 0, 0], [...source, 255]);
+        return;
+    }
+    for (const [name, background] of Object.entries(backgrounds)) {
+        for (const alpha of [1, 0.5, 0.25]) {
+            for (const own of [1, 0.6])
+                report("check", `fillText, globalAlpha ${alpha}, colour alpha ${own}, ${name} canvas`, pixel(draw(background, alpha, own), x, 40), composite("source-over", source, alpha * own, background));
+        }
+    }
+}
+
+function loadImage(url) {
+    return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error(`image ${url.slice(0, 40)}`));
+        image.src = url;
+    });
+}
+
+const svg = content => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">${content}</svg>`)}`;
+
+async function testImages() {
+    log("=== images");
+    const red = `fill="#c83c14"`;
+    const rect = (attributes = "") => `<rect width="40" height="40" ${red} ${attributes}/>`;
+    // [name, image, alpha of the image itself]
+    const images = [
+        ["PNG 40x40", await loadImage("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAAOUlEQVR42u3OIQ0AAAgAMEIQh/6jFaRgQ1zcP7pyPgtBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQcEbC05WEIQlpnTPAAAAAElFTkSuQmCC"), 1],
+        ["PNG 1x1", await loadImage("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mM4YSPyHwAFAAIYjZ1vYQAAAABJRU5ErkJggg=="), 1],
+        ["ImageBitmap", await createImageBitmap(tile()), 1],
+        // The opacity inside an SVG image is drawn by the same code as in a page, and must count once.
+        ["SVG", await loadImage(svg(rect())), 1],
+        ["SVG fill-opacity 0.5", await loadImage(svg(rect(`fill-opacity="0.5"`))), 0.5],
+        ["SVG opacity 0.5", await loadImage(svg(rect(`opacity="0.5"`))), 0.5],
+        ["SVG group opacity 0.5", await loadImage(svg(`<g opacity="0.5">${rect()}${rect()}</g>`)), 0.5],
+        ["SVG group opacity 0.5, fill-opacity 0.5", await loadImage(svg(`<g opacity="0.5">${rect(`fill-opacity="0.5"`)}</g>`)), 0.25],
+        ["SVG stroke-opacity 0.5", await loadImage(svg(`<path d="M0 20H40" stroke="#c83c14" stroke-width="40" stroke-opacity="0.5"/>`)), 0.5],
+    ];
+    for (const [name, image, own] of images) {
+        for (const alpha of [1, 0.5]) {
+            for (const operator of ["source-over", "source-atop", "multiply"]) {
+                // WebKit fills with the colour of a 1x1 image instead, without the blend mode, on every platform.
+                const kind = name === "PNG 1x1" && operator === "multiply" ? "gap" : "check";
+                run(kind, `drawImage(${name})`, c => c.drawImage(image, 20, 20, 40, 40), { alpha, own, operator });
+            }
+        }
+    }
+}
+
+function bench() {
+    const time = (name, count, draw) => {
+        const context = newCanvas(backgrounds.opaque, 400, 400);
+        const results = [];
+        for (let i = 0; i < 5; i++) {
+            const start = performance.now();
+            for (let j = 0; j < count; j++)
+                draw(context, j);
+            context.getImageData(0, 0, 1, 1); // waits until all is drawn
+            results.push((performance.now() - start) * 1000 / count);
+        }
+        log(`BENCH ${name}: ${results.map(value => value.toFixed(1)).join(" ")} us each`);
+    };
+    // Long enough for a timer that only counts whole milliseconds.
+    const x = i => i % 230, y = i => i % 220;
+    const colours = ["#c83c14", "#14c83c"];
+    for (const alpha of [1, 0.5]) {
+        const name = `globalAlpha ${alpha}`;
+        time(`fillRect 40x40, new colour, ${name}`, 30000, (c, i) => { c.globalAlpha = alpha; c.fillStyle = colours[i % 2]; c.fillRect(x(i), y(i), 40, 40); });
+        time(`fill 40x40, same colour, ${name}`, 30000, (c, i) => { c.globalAlpha = alpha; c.beginPath(); c.rect(x(i), y(i), 40, 40); c.fill(); });
+        time(`fill 40x40, new colour, ${name}`, 30000, (c, i) => { c.globalAlpha = alpha; c.fillStyle = colours[i % 2]; c.beginPath(); c.rect(x(i), y(i), 40, 40); c.fill(); });
+        time(`stroke 40x40, same colour, ${name}`, 30000, (c, i) => { c.globalAlpha = alpha; c.strokeRect(x(i), y(i), 40, 40); });
+        // The part of the time that grows with the size is app_server's blending, the rest is per call.
+        for (const [size, count] of [[4, 30000], [40, 10000], [160, 2000]]) {
+            for (const own of [1, 0.6]) {
+                const image = tile(own, size);
+                time(`drawImage ${size}x${size}, image alpha ${own}, ${name}`, count, (c, i) => { c.globalAlpha = alpha; c.drawImage(image, x(i), y(i)); });
+            }
+        }
+    }
+    const image = tile();
+    time("drawImage 40x40, globalAlpha 0.5, source-atop", 3000, (c, i) => { c.globalAlpha = 0.5; c.globalCompositeOperation = "source-atop"; c.drawImage(image, x(i), y(i)); });
+}
+
+async function runAll() {
+    log(`auto=${auto} ${navigator.userAgent}`);
+    const look = document.getElementById("lookCanvas").getContext("2d");
+    look.fillStyle = css(source);
+    look.fillRect(0, 0, 40, 40);
+    for (const test of auto === "bench" ? [bench] : [testAlphas, testOperators, testBlendMatrix, testCopyClip, testState, testShadows, testShadowModes, testText, testImages, bench]) {
+        try {
+            await test();
+        } catch (e) {
+            counts.checks++;
+            counts.failures++;
+            log(`FAIL: ${test.name}: exception ${e}`, true);
+        }
+    }
+    const knownCount = isThisPort && auto !== "bench" ? Object.keys(knownFailures).length : 0;
+    if (counts.known !== knownCount && !counts.failures) {
+        counts.failures++;
+        log(`FAIL: ${counts.known} known failures, expected ${knownCount}`, true);
+    }
+    const verdict = counts.failures ? "FAIL" : counts.known ? `PASS with ${counts.known} known` : "PASS";
+    log(`SUMMARY ${verdict} checks=${counts.checks} failures=${counts.failures} controls-bad=${counts.controlsBad} gaps-bad=${counts.gapsBad}`, counts.failures);
+    await posted;
+    document.title = `canvas alpha ${verdict}`;
+}
+
+runAll();
+</script>
+</body>
+</html>

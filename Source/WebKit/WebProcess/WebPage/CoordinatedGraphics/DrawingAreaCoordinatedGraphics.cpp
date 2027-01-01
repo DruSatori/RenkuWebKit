@@ -369,6 +369,15 @@ void DrawingAreaCoordinatedGraphics::updateGeometry(const IntSize& size, Complet
         m_layerTreeHost->sizeDidChange();
     else {
         m_dirtyRegion = IntRect(IntPoint(), size);
+#if PLATFORM(HAIKU)
+        // The bitmap only grows. Let it go once more than half of it cannot be needed any more.
+        if (m_updateBitmap) {
+            IntSize largest = size;
+            largest.scale(webPage->corePage()->deviceScaleFactor());
+            if (m_updateBitmap->size().unclampedArea() > 2 * largest.unclampedArea())
+                releaseUpdateBitmap();
+        }
+#endif
         UpdateInfo updateInfo;
         if (m_isPaintingSuspended) {
 #if PLATFORM(HAIKU)
@@ -379,7 +388,7 @@ void DrawingAreaCoordinatedGraphics::updateGeometry(const IntSize& size, Complet
         } else
             display(updateInfo);
         if (!m_layerTreeHost)
-            send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+            send(Messages::DrawingAreaProxy::Update(geometryUpdateID, WTF::move(updateInfo)));
     }
 
     completionHandler();
@@ -563,7 +572,7 @@ void DrawingAreaCoordinatedGraphics::exitAcceleratedCompositingMode()
     } else {
         // If we left accelerated compositing mode before we sent an EnterAcceleratedCompositingMode message to the
         // UI process, we still need to let it know about the new contents, so send an Update message.
-        send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+        send(Messages::DrawingAreaProxy::Update(displayUpdateID, WTF::move(updateInfo)));
     }
 }
 
@@ -628,7 +637,7 @@ void DrawingAreaCoordinatedGraphics::display()
         send(Messages::DrawingAreaProxy::ExitAcceleratedCompositingMode(0, WTF::move(updateInfo)));
         m_compositingAccordingToProxyMessages = false;
     } else
-        send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+        send(Messages::DrawingAreaProxy::Update(displayUpdateID, WTF::move(updateInfo)));
 #endif
     m_isWaitingForDidUpdate = true;
     m_scheduledWhileWaitingForDidUpdate = false;
@@ -653,6 +662,70 @@ static bool shouldPaintBoundsRect(const IntRect& bounds, const Vector<IntRect, 1
     double wastedSpace = 1 - (static_cast<double>(rectsArea) / boundsArea);
 
     return wastedSpace <= wastedSpaceThreshold;
+}
+
+// Which rectangles to paint for those that changed. Each is a pass of its own through the page, which has a price, and so has each pixel.
+// So two are put together if the pixels between them cost less than another pass.
+static Vector<IntRect, 1> rectsToPaint(const IntRect& bounds, Vector<IntRect, 1>&& rects, uint64_t renderers)
+{
+    // Measured with software painting. A pass takes longer the more elements there are, but those far from the window cost it nothing and
+    // are counted, too: so there is an upper limit, and where each was always painted by itself the number doesn't matter.
+    constexpr int64_t pixelsWorthSmallestPass = 20000;
+    constexpr int64_t pixelsForEachRenderer = 70;
+    constexpr int64_t pixelsWorthLargestPass = 200000;
+    int64_t pixelsWorthOnePass = pixelsWorthSmallestPass;
+    if (shouldPaintBoundsRect(bounds, rects))
+        pixelsWorthOnePass = std::min<uint64_t>(pixelsWorthSmallestPass + pixelsForEachRenderer * renderers, pixelsWorthLargestPass);
+
+    constexpr size_t mostPasses = 10;
+    constexpr size_t mostRects = 64; // to put together; the time for that grows with the square and more
+    auto area = [](const IntRect& rect) { return static_cast<int64_t>(rect.width()) * rect.height(); };
+    if (rects.size() > mostRects)
+        return { bounds };
+    auto cost = [&](auto& rects) {
+        int64_t sum = 0;
+        for (auto& rect : rects)
+            sum += area(rect) + pixelsWorthOnePass;
+        return sum;
+    };
+    const auto original = rects;
+    while (rects.size() > 1) {
+        size_t first = 0, second = 0;
+        // What it saves has to be more than nothing, unless there are too many passes left.
+        int64_t most = rects.size() > mostPasses ? std::numeric_limits<int64_t>::min() : 0;
+        const int64_t least = most;
+        for (size_t i = 0; i < rects.size(); i++) {
+            for (size_t j = i + 1; j < rects.size(); j++) {
+                int64_t saved = area(rects[i]) + area(rects[j]) + pixelsWorthOnePass - area(unionRect(rects[i], rects[j]));
+                if (saved > most) {
+                    most = saved;
+                    first = i;
+                    second = j;
+                }
+            }
+        }
+        if (most == least)
+            break;
+        IntRect both = unionRect(rects[first], rects[second]);
+        rects.removeAt(second);
+        rects.removeAt(first);
+        // It can reach into others now: no pixel is painted twice.
+        for (bool grows = true; std::exchange(grows, false);) {
+            rects.removeAllMatching([&](auto& rect) {
+                if (!rect.intersects(both))
+                    return false;
+                both.unite(rect);
+                return grows = true;
+            });
+        }
+        rects.append(both);
+    }
+    // What a rectangle reached into can have made it dearer again, and all of the bounds can be cheaper than many that are far apart.
+    if (original.size() <= mostPasses && cost(original) <= cost(rects))
+        rects = original;
+    if (area(bounds) + pixelsWorthOnePass <= cost(rects))
+        return { bounds };
+    return WTF::move(rects);
 }
 
 void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
@@ -684,7 +757,16 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     IntRect bounds = m_dirtyRegion.bounds();
     ASSERT(webPage->bounds().contains(bounds));
 
-    IntSize bitmapSize = bounds.size();
+    IntRect bitmapBounds = bounds;
+#if PLATFORM(HAIKU)
+    // app_server fills the first column of a bitmap only in part if a clip to a shape begins left of it, such as that of a rounded box:
+    // white lines stay where something has moved. So there is a column more, which is neither painted nor shown.
+    // Not for a bitmap that begins with the page's first pixel: nothing is moved there, and only then does app_server draw frames sharply.
+    // Can go once app_server is repaired and no system without that is supported (RenkuOS issue 20).
+    if (!bounds.location().isZero())
+        bitmapBounds.shiftXEdgeBy(-1);
+#endif
+    IntSize bitmapSize = bitmapBounds.size();
     float deviceScaleFactor = webPage->corePage()->deviceScaleFactor();
     bitmapSize.scale(deviceScaleFactor);
 #if PLATFORM(HAIKU)
@@ -696,6 +778,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
             IntSize size = m_updateBitmap ? bitmapSize.expandedTo(m_updateBitmap->size()) : bitmapSize;
             m_updateContext = nullptr;
             m_updateBitmap = ShareableBitmap::create({ size });
+            m_updateBitmapIdentifier = WTF::UUID::createVersion4();
         }
         bitmap = m_updateBitmap;
     }
@@ -710,11 +793,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     else
         return;
 
-    auto rects = m_dirtyRegion.rects();
-    if (shouldPaintBoundsRect(bounds, rects)) {
-        rects.clear();
-        rects.append(bounds);
-    }
+    auto rects = rectsToPaint(bounds, m_dirtyRegion.rects(), webPage->corePage()->renderTreeSize());
 
     updateInfo.scrollRect = m_scrollRect;
     updateInfo.scrollOffset = m_scrollOffset;
@@ -731,6 +810,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
             m_updateContext = bitmap->createGraphicsContext();
         graphicsContext = m_updateContext.get();
         m_updateBitmapInFlight = true;
+        updateInfo.keptBitmapIdentifier = m_updateBitmapIdentifier;
     } else {
         ownedContext = bitmap->createGraphicsContext();
         graphicsContext = ownedContext.get();
@@ -738,7 +818,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     if (graphicsContext) {
         graphicsContext->save(); // the context is used again next frame
         graphicsContext->applyDeviceScaleFactor(deviceScaleFactor);
-        graphicsContext->translate(-bounds.x(), -bounds.y());
+        graphicsContext->translate(-bitmapBounds.x(), -bitmapBounds.y());
     }
 #else
     auto graphicsContext = bitmap->createGraphicsContext();
@@ -748,7 +828,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     }
 #endif
 
-    updateInfo.updateRectBounds = bounds;
+    updateInfo.updateRectBounds = bitmapBounds;
 
     for (const auto& rect : rects) {
         if (graphicsContext) {
@@ -797,7 +877,19 @@ void DrawingAreaCoordinatedGraphics::sendPendingUpdate()
         send(Messages::DrawingAreaProxy::ExitAcceleratedCompositingMode(0, WTF::move(updateInfo)));
         m_compositingAccordingToProxyMessages = false;
     } else
-        send(Messages::DrawingAreaProxy::Update(0, WTF::move(updateInfo)));
+        send(Messages::DrawingAreaProxy::Update(displayUpdateID, WTF::move(updateInfo)));
+}
+#endif
+
+#if PLATFORM(HAIKU)
+/** Lets go of the kept bitmap; the next update makes a new one. */
+void DrawingAreaCoordinatedGraphics::releaseUpdateBitmap()
+{
+    sendPendingUpdate(); // which still has to wait for app_server to draw into it
+    m_updateContext = nullptr;
+    m_updateBitmap = nullptr;
+    // m_updateBitmapInFlight stays: the answer to an update on its way would otherwise be taken for that to the first one
+    // with the new bitmap.
 }
 #endif
 
@@ -814,6 +906,9 @@ void DrawingAreaCoordinatedGraphics::didDiscardBackingStore()
 {
     // Ensure the next update will cover the entire view, since the UI process discarded its backing store.
     m_dirtyRegion = m_webPage->bounds();
+#if PLATFORM(HAIKU)
+    releaseUpdateBitmap(); // the page has been hidden for a while
+#endif
 }
 
 #if ENABLE(DAMAGE_TESTING)

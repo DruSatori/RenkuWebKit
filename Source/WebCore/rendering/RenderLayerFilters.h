@@ -59,6 +59,8 @@ public:
     NODELETE bool hasFilterThatMovesPixels() const;
     NODELETE bool hasFilterThatShouldBeRestrictedBySecurityOrigin() const;
     bool hasSourceImage() const;
+    // The next beginFilterEffect() paints all of the source image again.
+    void discardSourceImage();
 
     void updateReferenceFilterClients(const Style::Filter&);
     void removeReferenceFilterClients();

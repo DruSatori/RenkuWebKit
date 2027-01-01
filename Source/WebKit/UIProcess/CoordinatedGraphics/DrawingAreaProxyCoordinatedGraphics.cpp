@@ -207,7 +207,7 @@ void DrawingAreaProxyCoordinatedGraphics::enterAcceleratedCompositingMode(uint64
 }
 
 #if !USE(ACCELERATED_SURFACE)
-void DrawingAreaProxyCoordinatedGraphics::update(uint64_t, UpdateInfo&& updateInfo)
+void DrawingAreaProxyCoordinatedGraphics::update(uint64_t stateID, UpdateInfo&& updateInfo)
 {
     if (m_isWaitingForDidUpdateGeometry && updateInfo.viewSize != m_lastSentSize) {
         send(Messages::DrawingArea::DisplayDidRefresh(MonotonicTime::now()));
@@ -218,7 +218,9 @@ void DrawingAreaProxyCoordinatedGraphics::update(uint64_t, UpdateInfo&& updateIn
 
     incorporateUpdate(WTF::move(updateInfo));
 
-    if (!m_isWaitingForDidUpdateGeometry)
+    // The size does not tell which update belongs to UpdateGeometry: a new page already has the size it is
+    // told, and may have drawn before. Without an answer to that it would never draw again.
+    if (stateID != geometryUpdateID)
         send(Messages::DrawingArea::DisplayDidRefresh(MonotonicTime::now()));
 }
 

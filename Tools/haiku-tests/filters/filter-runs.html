@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  One element of 400x300 with a blur, and something moving over it. ?case=... says what is in it. Whether the filter runs may depend on the
+  page's own elements and styles only, not on what has been painted: a page can measure how long a filter takes, and would learn what is in a
+  frame or an image of another site. So the filter has to run for every case but those in "nothing". Count the runs from outside, by the
+  images of that size that WebKit draws: each run draws its result once. The page is opened as 127.0.0.1; "localhost" is another site.
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 20px }
+#box { position: relative; width: 400px; height: 300px; filter: blur(3px) }
+#mover { position: absolute; left: 60px; top: 60px; width: 100px; height: 100px; background: #0a08 }
+.before::before { content: ""; display: block; height: 50px }
+.before-text::before { content: "text"; color: transparent }
+.link { display: block; height: 50px; background: #0f00 }
+.link:visited { background: #f00 }
+.link-filled { display: block; height: 50px; background: #07c }
+.link-filled:visited { background: transparent }
+</style>
+<div id="box"></div><div id="mover"></div>
+<script>
+const nothing = {
+    "nothing": "",
+    "plain-boxes": "<div><span></span><div style='display:flex'><div style='display:grid;position:relative;z-index:1'></div></div></div>",
+    "transparent-background": "<div style='height:100px;background:#0f00'></div>",
+    "nested-filter": "<div style='height:100px;filter:drop-shadow(2px 2px 2px #000)'></div>",
+    "pseudo-element": "<div class=before></div>",
+    "shadow-tree": "<div data-shadow='<div style=height:50px></div>'></div>",
+    // Visited or not must make no difference: both are "nothing" here, and both "something" with "visited-link-filled".
+    "visited-link": "<a class=link href=''></a>",
+    "link-not-visited": "<a class=link href='/never-opened'></a>",
+    "clipped-out": "<div style='height:100px;background:#07c'></div>",
+};
+const other = `http://localhost:${location.port}${location.pathname}`;
+const clear = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"; // one transparent pixel
+const something = {
+    "frame-of-another-site": `<iframe src="${other}?frame=empty" style="border:0;width:400px;height:300px"></iframe>`,
+    "frame-of-another-site-filled": `<iframe src="${other}?frame=filled" style="border:0;width:400px;height:300px"></iframe>`,
+    "frame-out-of-view": `<iframe src="${other}?frame=empty" style="border:0;width:50px;height:50px;position:absolute;left:900px"></iframe>`,
+    "frame-not-loaded": "<iframe style='border:0'></iframe>",
+    "transparent-image": `<img src="${clear}" width=400 height=300>`,
+    "broken-image": "<img src='/nothing-here.png' alt='' width=40 height=30>",
+    "image-without-source": "<img alt='' width=40 height=30>",
+    "transparent-background-image": `<div style="height:100px;background-image:url(${clear})"></div>`,
+    "transparent-canvas": "<canvas width=40 height=30></canvas>",
+    "video": "<video width=40 height=30></video>",
+    "transparent-text": "<div style='color:transparent'>text</div>",
+    "list-item": "<ul><li></li></ul>",
+    "table": "<table><tr><td></td></tr></table>",
+    "outline": "<div style='height:50px;outline:1px solid #0f00'></div>",
+    "form-control": "<input>",
+    "editable": "<div contenteditable style='height:50px'></div>",
+    "flood": "<svg width=0 height=0 style='position:absolute'><filter id=f><feFlood flood-color='#0a0'/></filter></svg><div style='height:50px;filter:url(#f)'></div>",
+    "scrollbars": "<div style='width:100px;height:100px;overflow:scroll'></div>",
+    "many-boxes": "<div></div>".repeat(300),
+    "pseudo-element-text": "<div class=before-text></div>",
+    "shadow-tree-frame": `<div data-shadow="<iframe src='${other}?frame=empty' style='border:0'></iframe>"></div>`,
+    "content-visibility-hidden": "<div style='content-visibility:hidden;height:50px'><div style='height:50px;background:#07c'></div></div>",
+    "visited-link-filled": "<a class=link-filled href=''></a>",
+    "link-not-visited-filled": "<a class=link-filled href='/never-opened'></a>",
+    "frame-later": "",
+    "filled": "<div style='height:300px;background:#07c'></div>",
+};
+const query = new URLSearchParams(location.search), box = document.getElementById("box"), mover = document.getElementById("mover");
+if (query.has("frame")) {
+    document.body.textContent = "";
+    if (query.get("frame") === "filled")
+        document.body.style.background = "#07c";
+} else {
+    const name = query.get("case") ?? "nothing";
+    box.innerHTML = nothing[name] ?? something[name];
+    for (const host of box.querySelectorAll("[data-shadow]"))
+        host.attachShadow({ mode: "open" }).innerHTML = host.dataset.shadow;
+    if (name === "frame-later")
+        setTimeout(() => { box.innerHTML = something["frame-of-another-site"]; }, 1000);
+    if (name === "clipped-out")
+        box.outerHTML = `<div style="width:400px;height:300px;overflow:hidden">${box.outerHTML.replace('id="box"', 'id="box" style="left:600px"')}</div>`;
+    const start = name === "clipped-out" ? 660 : 60;
+    let frame = 0;
+    (function tick() {
+        mover.style.left = `${start + frame++ % 200}px`; // over the box, also where that is clipped away
+        requestAnimationFrame(tick);
+    })();
+    setTimeout(() => { document.title = `${name in nothing ? "nothing" : "something"} ${name}`; }, 1500);
+}
+</script>

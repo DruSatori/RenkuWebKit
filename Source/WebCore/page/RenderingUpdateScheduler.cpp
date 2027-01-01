@@ -88,7 +88,7 @@ void RenderingUpdateScheduler::scheduleRenderingUpdate()
 
     if (!scheduleAnimation()) {
         LOG_WITH_STREAM(DisplayLink, stream << "RenderingUpdateScheduler::scheduleRenderingUpdate for interval " << protect(m_page)->preferredRenderingUpdateInterval() << " falling back to timer");
-        startTimer(protect(m_page)->preferredRenderingUpdateInterval());
+        startTimer(delayUntilNextUpdateIsDue());
     }
     
     protect(m_page)->didScheduleRenderingUpdate();
@@ -99,6 +99,23 @@ bool RenderingUpdateScheduler::isScheduled() const
     return m_refreshTimer || DisplayRefreshMonitorClient::isScheduled();
 }
     
+// The timer stands in for a display: updates are due at a steady rate, however long each of them takes. This is asked for
+// the next one when an update has finished, so a fixed delay from now would come on top of the time it took.
+Seconds RenderingUpdateScheduler::delayUntilNextUpdateIsDue()
+{
+    Ref page = m_page.get();
+    auto framesPerSecond = page->preferredRenderingUpdateFramesPerSecond(Page::PreferredRenderingUpdateOption::IncludeThrottlingReasons);
+    auto interval = framesPerSecond ? Seconds { 1.0 / *framesPerSecond } : page->preferredRenderingUpdateInterval();
+
+    auto now = MonotonicTime::now();
+    m_updateDueTime = m_lastUpdateDueTime + interval;
+    // Too late for that: start anew. When updates take longer than the interval, this is the time that input, timers and
+    // network get, so wait a full interval. A page at rest does not need that, and the answer to a key should come soon.
+    if (m_updateDueTime <= now)
+        m_updateDueTime = now + (now - page->lastRenderingUpdateEndTimestamp() < interval ? interval : interval / 2);
+    return m_updateDueTime - now;
+}
+
 void RenderingUpdateScheduler::startTimer(Seconds delay)
 {
     LOG_WITH_STREAM(EventLoop, stream << "RenderingUpdateScheduler for page " << m_page.ptr() << " startTimer(" << delay << ")");
@@ -130,6 +147,8 @@ void RenderingUpdateScheduler::displayRefreshFired()
 
     tracePoint(TriggerRenderingUpdate);
 
+    if (m_refreshTimer)
+        m_lastUpdateDueTime = m_updateDueTime;
     clearScheduled();
     
     if (m_page->chrome().client().shouldTriggerRenderingUpdate(m_rescheduledRenderingUpdateCount)) {

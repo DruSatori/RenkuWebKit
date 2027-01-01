@@ -266,20 +266,63 @@ static RefPtr<BitmapRef> reducedBitmapFor(BitmapRef& image, float scaleX, float 
     return reduced;
 }
 
+static alpha_function alphaFunctionFor(CompositeOperator, BlendMode);
+
+// These alpha functions of app_server mix source and destination, but add the source color without
+// multiplying it by its alpha: on an opaque destination a translucent source comes out too bright, and
+// overflows to dark. A source premultiplied by the global alpha is right there.
+// shortcut: colors and images with an alpha of their own still have the problem, as do the operators that
+// leave a translucent destination (destination-out, xor). Drop this when app_server handles alpha itself.
+static bool needsPremultipliedSource(alpha_function function)
+{
+    return function == B_ALPHA_COMPOSITE_SOURCE_ATOP || function == B_ALPHA_COMPOSITE_LIGHTEN
+        || function == B_ALPHA_COMPOSITE_DARKEN || function == B_ALPHA_COMPOSITE_DIFFERENCE;
+}
+
+Color colorWithGlobalAlpha(const Color& color, float globalAlpha, bool premultiplied)
+{
+    if (globalAlpha == 1)
+        return color;
+    if (!premultiplied)
+        return color.colorWithAlphaMultipliedBy(globalAlpha);
+    auto [r, g, b, a] = color.toColorTypeLossy<SRGBA<uint8_t>>().resolved();
+    auto scale = [globalAlpha](uint8_t value) {
+        return static_cast<uint8_t>(std::lround(value * globalAlpha));
+    };
+    return SRGBA<uint8_t> { scale(r), scale(g), scale(b), scale(a) };
+}
+
+// The alpha function the view has to have for the state. Inside a SoftwareBlendScope everything is drawn
+// source-over, and popLayer applies the operator and the blend mode.
+alpha_function GraphicsContextHaiku::viewAlphaFunction() const
+{
+    if (!m_layers.isEmpty() && m_layers.last().drawScope)
+        return B_ALPHA_COMPOSITE;
+    return alphaFunctionFor(compositeOperation(), compositeMode().blendMode);
+}
+
+bool GraphicsContextHaiku::premultipliesGlobalAlpha() const
+{
+    return alpha() < 1 && needsPremultipliedSource(viewAlphaFunction());
+}
+
 // Draws one primitive with a blend mode app_server lacks (background-blend-mode, canvas
 // globalCompositeOperation): the primitive goes into a layer the size of its device bounds, which
 // popLayer then blends onto the destination. Does nothing for normal blending or inside another scope.
+// Bitmaps also pass their operator and the global alpha: only source-over can apply that to a bitmap in
+// app_server (applyGlobalAlphaToBitmaps), with other operators it becomes the opacity of such a layer.
 class SoftwareBlendScope {
 public:
-    SoftwareBlendScope(GraphicsContextHaiku& context, BlendMode mode, const FloatRect& userRect)
+    SoftwareBlendScope(GraphicsContextHaiku& context, BlendMode mode, const FloatRect& userRect, CompositeOperator op = CompositeOperator::SourceOver, float opacity = 1)
     {
-        if (!softwareBlendMode(mode) || (!context.m_layers.isEmpty() && context.m_layers.last().drawScope))
+        bool needsLayer = softwareBlendMode(mode) || (opacity < 1 && alphaFunctionFor(op, mode) != B_ALPHA_COMPOSITE);
+        if (!needsLayer || (!context.m_layers.isEmpty() && context.m_layers.last().drawScope))
             return;
         BPoint corners[4] = { userRect.minXMinYCorner(), userRect.maxXMinYCorner(), userRect.minXMaxYCorner(), userRect.maxXMaxYCorner() };
         BAffineTransform(context.viewTransform()).Apply(corners, 4);
         BRect deviceRect(std::min({ corners[0].x, corners[1].x, corners[2].x, corners[3].x }), std::min({ corners[0].y, corners[1].y, corners[2].y, corners[3].y }),
             std::max({ corners[0].x, corners[1].x, corners[2].x, corners[3].x }), std::max({ corners[0].y, corners[1].y, corners[2].y, corners[3].y }));
-        context.pushLayer(1, CompositeOperator::SourceOver, mode, true, &deviceRect);
+        context.pushLayer(opacity, op, mode, true, &deviceRect);
         m_context = &context;
     }
     ~SoftwareBlendScope()
@@ -406,12 +449,249 @@ void GraphicsContextHaiku::syncDrawing()
     syncAsyncReads();
 }
 
+// ClipToShape makes app_server draw an alpha mask of the shape's size at once: 3.5 ms for one of
+// 1300x732 that is not in its cache. WebCore sets the clip of a rounded box again for each layer in it,
+// and most of those paint nothing. So from such a clip on, all that changes the view's state waits, in
+// its order, for the next drawing (willDraw), and restore() drops what is still waiting since its save().
+// app_server gets the calls it would get without this, in the same order. Only what comes between the
+// last drawing in a state and its end is missing. So nothing has to be worked out again (transform, fill
+// rule, order of the clips), and there are never more masks than without it.
+//
+// While nothing waits, calls go to the view at once. So a drawing method may use m_view directly after
+// willDraw(); anything else that changes the view's state has to use changeView, and what reads it from
+// app_server has to call sendWaitingCalls first.
+template<typename Call> void GraphicsContextHaiku::changeView(Call&& call)
+{
+    if (m_waitingCalls.isEmpty()) {
+        call(*m_view);
+        if (m_keptCalls) // the state it is made in goes away after the drawing
+            m_keptCalls->append({ std::forward<Call>(call) });
+        return;
+    }
+    addWaitingCall({ std::forward<Call>(call) });
+}
+
+// All that waits goes through here. A page can change the state of a canvas for ever without drawing:
+// what waits is sent when it gets too much, and the waiting begins anew with this call.
+void GraphicsContextHaiku::addWaitingCall(WaitingCall&& waiting)
+{
+    static constexpr size_t mostWaitingCalls = 1024;
+    if (m_waitingCalls.isEmpty())
+        m_replayedCalls = 0;
+    if (m_waitingCalls.size() >= mostWaitingCalls)
+        sendWaitingCalls();
+    m_waitingCalls.append(WTF::move(waiting));
+}
+
+// app_server keeps each of these clips as a mask that refers to the one before it, and handles long
+// chains of masks recursively. Pages nest a few. So there is a limit, after which a clip only goes to a
+// box that contains it, which is a region and no mask: too much may be visible then, but nothing is
+// missing. The count belongs to the state of the view, like the masks: save() and restore() carry it, and
+// the view of a layer starts without any.
+#ifndef HAIKU_MOST_MASK_CLIPS
+#define HAIKU_MOST_MASK_CLIPS 200 // tests build with less
+#endif
+bool GraphicsContextHaiku::mayAddMaskClip()
+{
+    if (m_cached.maskClips >= HAIKU_MOST_MASK_CLIPS)
+        return false;
+    m_cached.maskClips++;
+    return true;
+}
+
+// A box that contains the shape. BShape::Bounds() does not do for arcs: it takes their radii for points.
+static FloatRect boxContaining(BShape& shape)
+{
+    class Box final : public BShapeIterator {
+    public:
+        status_t IterateMoveTo(BPoint* point) final { m_first = *point; return add(1, point); }
+        status_t IterateLineTo(int32 count, BPoint* points) final { return add(count, points); }
+        status_t IterateBezierTo(int32 count, BPoint* points) final { return add(count * 3, points); }
+        status_t IterateClose() final { m_last = m_first; return B_OK; }
+        status_t IterateArcTo(float& rx, float& ry, float&, bool, bool, BPoint& end) final
+        {
+            // No two points of an ellipse are further apart than its longer axis. Radii that are too
+            // short for the distance are made longer.
+            float distance = std::hypot(end.x - m_last.x, end.y - m_last.y);
+            float smaller = std::min(std::abs(rx), std::abs(ry));
+            float reach = 2 * std::max(std::abs(rx), std::abs(ry)) * (smaller > 0 ? std::max(1.f, distance / (2 * smaller)) : 1) + distance + 1;
+            BPoint start = m_last;
+            BPoint corners[2] = { BPoint(start.x - reach, start.y - reach), BPoint(start.x + reach, start.y + reach) };
+            add(2, corners);
+            return add(1, &end);
+        }
+        FloatRect rect() const { return m_isEmpty ? FloatRect() : FloatRect(m_left, m_top, m_right - m_left, m_bottom - m_top); }
+
+    private:
+        status_t add(int32 count, BPoint* points)
+        {
+            for (int32 i = 0; i < count; i++) {
+                m_last = points[i];
+                m_left = m_isEmpty ? m_last.x : std::min(m_left, m_last.x);
+                m_top = m_isEmpty ? m_last.y : std::min(m_top, m_last.y);
+                m_right = m_isEmpty ? m_last.x : std::max(m_right, m_last.x);
+                m_bottom = m_isEmpty ? m_last.y : std::max(m_bottom, m_last.y);
+                m_isEmpty = false;
+            }
+            return B_OK;
+        }
+        BPoint m_first; // of the subpath, where closing it leads back to
+        BPoint m_last;
+        float m_left { 0 }, m_top { 0 }, m_right { 0 }, m_bottom { 0 };
+        bool m_isEmpty { true };
+    } box;
+    box.Iterate(&shape);
+    return box.rect();
+}
+
+// Clips to whole view pixels that contain all of the box, under any transform. If the box has no area,
+// nor has the shape in it, and nothing stays visible.
+void GraphicsContextHaiku::clipToBox(const FloatRect& box)
+{
+    if (box.isEmpty()) {
+        changeView([](BView& view) { view.ClipToRect(BRect()); });
+        m_cached.clip = BRect();
+        return;
+    }
+
+    // In view pixels, for ClipToRect() makes a mask of a turned rectangle, and nothing visible of a
+    // mirrored one. Only this state's own part of the transform can be changed: if that does not undo
+    // the others exactly, go without this clip, which leaves more visible, not less.
+    auto undo = m_cached.base.inverse();
+    if (!undo || !(BAffineTransform(m_cached.base) * BAffineTransform(*undo)).IsDilation())
+        return;
+    FloatRect device = viewTransform().mapRect(box);
+    BRect pixels(floorf(device.x()), floorf(device.y()), ceilf(device.maxX()), ceilf(device.maxY()));
+    changeView([pixels, undo = BAffineTransform(*undo), local = BAffineTransform(m_cached.local)](BView& view) {
+        view.SetTransform(undo);
+        view.ClipToRect(pixels);
+        view.SetTransform(local);
+    });
+    if (m_cached.clip)
+        m_cached.clip = *m_cached.clip & pixels;
+}
+
+// For a clip that becomes an alpha mask. The box is only asked for beyond the limit.
+void GraphicsContextHaiku::clipToMask(Function<void(BView&)>&& call, const ClipBox& box)
+{
+    // Where nothing is visible in this state and those on top of it, a mask cannot change that.
+    if (m_cached.clip && !m_cached.clip->IsValid())
+        return;
+    if (mayAddMaskClip())
+        addWaitingCall({ WTF::move(call), false, true });
+    else if (auto rect = box())
+        clipToBox(*rect);
+}
+
+// For a clip to a rectangle: part of the clipping region, or a mask as well if it is turned.
+void GraphicsContextHaiku::changeClip(Function<void(BView&)>&& call, const ClipBox& box)
+{
+    if (BAffineTransform(viewTransform()).IsDilation())
+        changeView(WTF::move(call));
+    else
+        clipToMask(WTF::move(call), box);
+}
+
+void GraphicsContextHaiku::sendWaitingCalls() const
+{
+    for (auto& waiting : std::exchange(m_waitingCalls, { }))
+        waiting.call(*m_view);
+}
+
 // Called before every drawing call.
 void GraphicsContextHaiku::willDraw() const
 {
+    sendWaitingCalls();
     m_hasPendingDrawing = true;
     if (m_bitmap)
         syncAsyncReader(*m_bitmap); // another context may still have to read the old pixels
+}
+
+// Whether the mask is full in every pixel that touches the rectangle. By geometry alone: a corner of the
+// rectangle that is in the box of a rounded corner has to be inside the ellipse, by a pixel, as the pixels
+// at its rim are covered in part, and app_server gets the ellipse as Bezier curves.
+bool GraphicsContextHaiku::RoundedClip::covers(const FloatRect& drawn) const
+{
+    const FloatRect& box = rect.rect();
+    if (drawn.x() < std::ceil(box.x()) || drawn.y() < std::ceil(box.y()) || drawn.maxX() > std::floor(box.maxX()) || drawn.maxY() > std::floor(box.maxY()))
+        return false;
+    auto isInside = [](const FloatSize& radius, float fromLeft, float fromTop) { // the distances of a corner of drawn from the same corner of the box
+        if (fromLeft >= radius.width() || fromTop >= radius.height())
+            return true;
+        const float width = radius.width() - 1, height = radius.height() - 1;
+        if (width <= 0 || height <= 0)
+            return false;
+        const float x = (radius.width() - fromLeft) / width, y = (radius.height() - fromTop) / height;
+        return x * x + y * y <= 1;
+    };
+    const auto& radii = rect.radii();
+    const float left = drawn.x() - box.x(), top = drawn.y() - box.y(), right = box.maxX() - drawn.maxX(), bottom = box.maxY() - drawn.maxY();
+    return isInside(radii.topLeft(), left, top) && isInside(radii.topRight(), right, top)
+        && isInside(radii.bottomLeft(), left, bottom) && isInside(radii.bottomRight(), right, bottom);
+}
+
+// Most of what is drawn in a rounded box does not reach its corners, and there the mask changes nothing. app_server
+// makes a mask as large as the shape, so for a small icon in a large box that is nearly all the work. Such a drawing
+// goes to a state of its own, on top of the one it belongs to: it gets everything that waits but the masks, if all of
+// them cover all of it. Afterwards that state goes away, and what waited goes on waiting, for something that needs the
+// masks. If one of them is needed, all are handed over as before: in the state of its own it would be made for this
+// drawing only, and again for the next one.
+//
+// Each such drawing sends again what waits, which is only worth it for a few. So there is a limit for all of them together,
+// after which everything is handed over once, and the drawings that follow go to the view directly.
+// Masks that were sent already stay. What the drawing itself changes in the state is noted and waits, too.
+//
+// Only for rectangles and bitmaps, which come out the same with a full mask and without one. In app_server text
+// loses its subpixel antialiasing under a mask, and shapes with curves are moved by a part of a pixel.
+GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, const FloatRect& bounds)
+    : m_context(context)
+{
+    // With other operators, a layer to blend or a shadow, more is touched than the bounds.
+    auto& waiting = context.m_waitingCalls;
+    if (waiting.isEmpty() || context.m_keptCalls || context.hasDropShadow() || context.compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal }) {
+        context.willDraw();
+        return;
+    }
+
+    FloatRect pixels = context.viewTransform().mapRect(bounds);
+    const FloatRect whole(roundedIntRect(pixels));
+    if (pixels != whole) { // The edges are antialiased, or rounded in some way.
+        pixels = enclosingIntRect(pixels);
+        pixels.inflate(1);
+    }
+    if (!waiting.containsIf([](auto& call) { return call.isMask; })
+        || waiting.containsIf([&](auto& call) { return call.isMask && !(call.roundedClip && call.roundedClip->covers(pixels)); })) {
+        context.willDraw();
+        return;
+    }
+    static constexpr size_t mostReplayedCalls = 64; // see Tools/haiku-tests/clips/many-in-box.html
+    if (context.m_replayedCalls + waiting.size() > mostReplayedCalls) {
+        context.willDraw();
+        return;
+    }
+    context.m_replayedCalls += waiting.size();
+
+    auto kept = std::exchange(waiting, { });
+    context.m_view->PushState();
+    m_pushedStates = 1;
+    for (auto& call : kept) {
+        if (call.isMask)
+            continue;
+        call.call(*context.m_view);
+        m_pushedStates += call.isPushState;
+    }
+    context.m_keptCalls = WTF::move(kept);
+    context.willDraw();
+}
+
+GraphicsContextHaiku::DrawingScope::~DrawingScope()
+{
+    if (!m_pushedStates)
+        return;
+    while (m_pushedStates--)
+        m_context.m_view->PopState();
+    ASSERT(m_context.m_waitingCalls.isEmpty());
+    m_context.m_waitingCalls = *std::exchange(m_context.m_keptCalls, std::nullopt);
 }
 
 // Draws a filled rectangle with a stroked border.
@@ -451,15 +731,23 @@ void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const Float
 
 void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& options)
 {
-    willDraw();
+    // The call has an operator and a blend mode of its own, whatever the state's are.
+    std::optional<DrawingScope> drawing;
+    if (options.compositeOperator() == CompositeOperator::SourceOver && options.blendMode() == BlendMode::Normal)
+        drawing.emplace(*this, destRect);
+    else
+        willDraw();
     HGTRACE(("drawBitmap:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("            dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
 
     // Apply the image's operator and blend mode (background-blend-mode, canvas) for this draw only,
     // restoring through the state so m_state and the view stay in step.
     CompositeMode savedCompositeMode = compositeMode();
-    SoftwareBlendScope blendScope(*this, options.blendMode(), destRect);
-    setCompositeOperation(options.compositeOperator(), blendScope.active() ? BlendMode::Normal : options.blendMode());
+    SoftwareBlendScope blendScope(*this, options.blendMode(), destRect, options.compositeOperator(), alpha());
+    if (blendScope.active())
+        setCompositeOperation(CompositeOperator::SourceOver);
+    else
+        setCompositeOperation(options.compositeOperator(), options.blendMode());
 
     // Test using example site at
     // http://www.meyerweb.com/eric/css/edge/complexspiral/demo.html
@@ -472,13 +760,47 @@ void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const FloatRect& destRec
     if (imageInterpolationQualityForOptions(options) != InterpolationQuality::DoNotInterpolate)
         flags |= B_FILTER_BITMAP_BILINEAR;
 
-    // DrawBitmapAsync alone lost shadows: ShadowBlur redrew its scratch buffer for the next shadow
-    // before app_server had drawn it for the previous one. readAsync makes such writes wait.
-    if (image && readAsync(*image))
-        m_view->DrawBitmapAsync(image, BRect(srcRect), BRect(destRect), flags);
-    else
-        m_view->DrawBitmap(image, BRect(srcRect), BRect(destRect), flags);
+    auto draw = [&] {
+        // DrawBitmapAsync alone lost shadows: ShadowBlur redrew its scratch buffer for the next shadow
+        // before app_server had drawn it for the previous one. readAsync makes such writes wait.
+        if (image && readAsync(*image))
+            m_view->DrawBitmapAsync(image, BRect(srcRect), BRect(destRect), flags);
+        else
+            m_view->DrawBitmap(image, BRect(srcRect), BRect(destRect), flags);
+    };
+
+    const bool translucent = alpha() < 1 && !blendScope.active();
+    if (translucent) {
+        m_view->PushState();
+        if (options.compositeOperator() == CompositeOperator::Copy)
+            eraseForCopy(draw);
+        applyGlobalAlphaToBitmaps();
+    }
+    draw();
+    if (translucent)
+        m_view->PopState();
     setCompositeMode(savedCompositeMode);
+}
+
+// app_server draws copy as source-over, so a translucent copy first erases what it is about to cover. With
+// the same drawing call, because app_server rounds and antialiases a FillRect and a bitmap differently.
+// shortcut: where the edge of the drawing or of the clip is antialiased, a pixel's color is scaled along
+// with its alpha, which leaves it too dark and too translucent. Needs a source-copy mode in app_server.
+template<typename Draw> void GraphicsContextHaiku::eraseForCopy(const Draw& draw)
+{
+    m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE_CLEAR);
+    draw();
+    m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
+}
+
+// app_server multiplies a bitmap's own alpha by the high color's in B_CONSTANT_ALPHA mode, which it has
+// for source-over only. Between PushState and PopState, as the cached state does not see it.
+void GraphicsContextHaiku::applyGlobalAlphaToBitmaps()
+{
+    if (alpha() == 1)
+        return;
+    m_view->SetHighColor(0, 0, 0, static_cast<uint8>(std::lround(alpha() * 255)));
+    m_view->SetBlendingMode(B_CONSTANT_ALPHA, B_ALPHA_COMPOSITE);
 }
 
 // This is only used to draw borders.
@@ -517,7 +839,7 @@ void GraphicsContextHaiku::drawEllipse(const FloatRect& rect)
         if (m_state.fillBrush().pattern())
             notImplemented();
         else if (m_state.fillBrush().gradient()) {
-            const BGradient& gradient = m_state.fillBrush().gradient()->getHaikuGradient();
+            const BGradient& gradient = m_state.fillBrush().gradient()->getHaikuGradient(alpha(), premultipliesGlobalAlpha());
             m_view->FillEllipse(rect, gradient);
         } else
             m_view->FillEllipse(rect, B_SOLID_LOW);
@@ -566,7 +888,7 @@ void GraphicsContextHaiku::strokePath(const Path& path)
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 {
-    willDraw();
+    DrawingScope drawing(*this, rect);
     HGTRACE(("fillRect(color): [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
 
@@ -581,10 +903,12 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
     fillRectWithColor(rect, color);
 }
 
-// Fills with exactly the given color, whatever the view's high and low colors are.
-void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color& color)
+// Fills with the given color and the global alpha, whatever the view's high and low colors are.
+void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color& baseColor)
 {
-    willDraw();
+    Color translucentColor;
+    const Color& color = alpha() == 1 ? baseColor : (translucentColor = withGlobalAlpha(baseColor));
+    DrawingScope drawing(*this, rect);
     // An opaque color just replaces the pixels, drawn source-over or copy (page backgrounds; the same
     // to app_server, see alphaFunctionFor): a plain FillRect does that and does not wait for
     // app_server. Only on whole device pixels though: app_server antialiases other edges (with
@@ -607,10 +931,15 @@ void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color&
     const auto [r, g, b, a] = color.toColorTypeLossy<SRGBA<uint8_t>>().resolved();
     const uint32_t c = ((a << 24) | (r << 16) | (g << 8) | b);
     BitmapRef& bitmap = fillBitmap(c);
-    if (readAsync(bitmap))
-        m_view->DrawTiledBitmapAsync(&bitmap, BRect(rect));
-    else
-        m_view->DrawTiledBitmap(&bitmap, BRect(rect));
+    auto draw = [&] {
+        if (readAsync(bitmap))
+            m_view->DrawTiledBitmapAsync(&bitmap, BRect(rect));
+        else
+            m_view->DrawTiledBitmap(&bitmap, BRect(rect));
+    };
+    if (compositeOperation() == CompositeOperator::Copy && !color.isOpaque())
+        eraseForCopy(draw);
+    draw();
 }
 
 BitmapRef& GraphicsContextHaiku::fillBitmap(uint32_t color)
@@ -649,7 +978,7 @@ BitmapRef& GraphicsContextHaiku::fillBitmap(uint32_t color)
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect requiresClipToRect)
 {
-    willDraw();
+    DrawingScope drawing(*this, rect);
     HGTRACE(("fillRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
     if (RefPtr fillGradient = this->fillGradient()) {
@@ -669,14 +998,20 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
 
 void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
 {
-    willDraw();
+    DrawingScope drawing(*this, r);
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, r);
     // No ClipToRect: FillRect already stays inside r, and an unbalanced ClipToRect here
     // clipped every later draw in this context to r.
 
     // TODO handle the transform
-    m_view->FillRect(r, g.getHaikuGradient());
+    const BGradient& gradient = g.getHaikuGradient(alpha(), premultipliesGlobalAlpha());
+    auto draw = [&] {
+        m_view->FillRect(r, gradient);
+    };
+    if (alpha() < 1 && compositeOperation() == CompositeOperator::Copy)
+        eraseForCopy(draw);
+    draw();
 }
 
 void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect, const Color& color)
@@ -740,7 +1075,7 @@ void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect
     shape.Close(); // Automatically completes the shape with the top border
 
     m_view->MovePenTo(B_ORIGIN);
-    setHighColor(color);
+    setHighColor(viewColor(color));
     m_view->FillShape(&shape);
 }
 
@@ -850,7 +1185,7 @@ void GraphicsContextHaiku::fillPath(const Path& path)
     if (m_state.fillBrush().pattern())
         notImplemented();
     else if (m_state.fillBrush().gradient()) {
-        const BGradient& gradient = m_state.fillBrush().gradient()->getHaikuGradient();
+        const BGradient& gradient = m_state.fillBrush().gradient()->getHaikuGradient(alpha(), premultipliesGlobalAlpha());
         m_view->FillShape(path.platformPath(), gradient);
     } else
         m_view->FillShape(path.platformPath(), B_SOLID_LOW);
@@ -860,7 +1195,7 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
 {
     HGTRACE(("clip: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     BRect r(rect);
-    m_view->ClipToRect(r);
+    changeClip([r](BView& view) { view.ClipToRect(r); }, [&] () -> std::optional<FloatRect> { return rect; });
     if (!BAffineTransform(viewTransform()).IsDilation())
         didClipToMask();
     if (!m_cached.clip)
@@ -873,8 +1208,10 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
     else if (t.IsDilation()) {
         BPoint points[2] = { r.LeftTop(), r.RightBottom() };
         t.Apply(points, 2);
-        // BRegion(BRect) covers the pixels from floor(left) to ceil(right).
-        BRect device(floorf(points[0].x), floorf(points[0].y), ceilf(points[1].x), ceilf(points[1].y));
+        // BRegion(BRect) covers the pixels from floor(left) to ceil(right). A mirroring transform swaps
+        // the points; the result must not look empty then, as clipToMask goes by it.
+        BRect device(floorf(std::min(points[0].x, points[1].x)), floorf(std::min(points[0].y, points[1].y)),
+            ceilf(std::max(points[0].x, points[1].x)), ceilf(std::max(points[0].y, points[1].y)));
         m_cached.clip = *m_cached.clip & device;
     }
 }
@@ -882,12 +1219,14 @@ void GraphicsContextHaiku::clip(const FloatRect& rect)
 void GraphicsContextHaiku::clipPath(const Path& path, WindRule windRule)
 {
     HGTRACE(("clipPath: (--todo print values)\n"));
-    m_view->SetFillRule(windRule == WindRule::EvenOdd ? B_EVEN_ODD : B_NONZERO);
-    m_view->ClipToShape(path.platformPath());
-    didClipToMask();
+    clipToMask([path, windRule, stateFillRule = fillRule()](BView& view) {
+        view.SetFillRule(windRule == WindRule::EvenOdd ? B_EVEN_ODD : B_NONZERO);
+        view.ClipToShape(path.platformPath());
 
-    // The view's fill rule is the state's (didUpdateState, fillPath).
-    m_view->SetFillRule(fillRule() == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
+        // The view's fill rule is the state's (didUpdateState, fillPath).
+        view.SetFillRule(stateFillRule == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
+    }, [&] () -> std::optional<FloatRect> { return boxContaining(*path.platformPath()); });
+    didClipToMask();
 }
 
 /** A clip that app_server makes part of the alpha mask, and of which nothing more is known. */
@@ -903,18 +1242,32 @@ void GraphicsContextHaiku::clipRoundedRect(const FloatRoundedRect& rect)
 #if ENABLE(MEDIA_SOURCE)
     auto clips = m_cached.roundedClips;
 #endif
+    const auto maskClips = m_cached.maskClips;
     GraphicsContext::clipRoundedRect(rect); // clipPath()
+    if (m_cached.maskClips == maskClips) {
+        // Nothing visible, or too many: no mask was added, at most a region.
 #if ENABLE(MEDIA_SOURCE)
+        m_cached.roundedClips = WTF::move(clips);
+#endif
+        return;
+    }
+
+    // The shape is known then, unless Path::addRoundedRect() changed it (radii that do not fit) or left it out.
     const AffineTransform transform = viewTransform();
-    // Path::addRoundedRect() changes radii that do not fit, and leaves out an empty rectangle.
-    if (!clips || rect.isEmpty() || !rect.isRenderable() || transform.b() || transform.c() || transform.a() <= 0 || transform.d() <= 0)
+    if (rect.isEmpty() || !rect.isRenderable() || transform.b() || transform.c() || transform.a() <= 0 || transform.d() <= 0)
+        return;
+    auto scaled = [&](const FloatSize& radius) { return FloatSize(radius.width() * transform.a(), radius.height() * transform.d()); };
+    const auto& radii = rect.radii();
+    m_waitingCalls.last().roundedClip = RoundedClip { FloatRoundedRect(transform.mapRect(rect.rect()), scaled(radii.topLeft()), scaled(radii.topRight()), scaled(radii.bottomLeft()), scaled(radii.bottomRight())) };
+#if ENABLE(MEDIA_SOURCE)
+    if (!clips)
         return;
     const FloatRect& box = rect.rect();
     auto corner = [&](const FloatSize& radius) {
         return RoundedClipHaiku::Corner { radius.width() * transform.a(), radius.height() * transform.d() };
     };
     clips->append({ box.x() * transform.a() + transform.e(), box.y() * transform.d() + transform.f(), box.maxX() * transform.a() + transform.e(), box.maxY() * transform.d() + transform.f(),
-        corner(rect.radii().topLeft()), corner(rect.radii().topRight()), corner(rect.radii().bottomLeft()), corner(rect.radii().bottomRight()) });
+        corner(radii.topLeft()), corner(radii.topRight()), corner(radii.bottomLeft()), corner(radii.bottomRight()) });
     m_cached.roundedClips = WTF::move(clips);
 #endif
 }
@@ -936,9 +1289,15 @@ bool GraphicsContextHaiku::drawOpaqueBitmapInRoundedClips(const BBitmap& bitmap,
 }
 #endif
 
+
 void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, const FloatRect& destRect)
 {
     HGTRACE(("clipToNativeImage [%f:%f] [%f:%f]\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
+    if (!mayAddMaskClip()) {
+        clipToBox(destRect); // the picture leaves nothing visible outside
+        return;
+    }
+    sendWaitingCalls(); // the picture would record them
     BPicture picture;
     m_view->BeginPicture(&picture);
     BBitmap* bmp = nativeImage.platformImage().get();
@@ -949,6 +1308,9 @@ void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, con
     m_view->FillRect(destRect);
     m_view->DrawBitmapAsync(bmp, destRect); // EndPicture waits for app_server to have recorded it
     m_view->EndPicture();
+    // app_server sets these for the view itself, too, while it records.
+    setHighColor(viewColor(m_state.strokeBrush().color()));
+    m_view->SetBlendingMode(B_PIXEL_ALPHA, viewAlphaFunction());
     m_view->ClipToPicture(&picture);
     didClipToMask();
 }
@@ -972,13 +1334,19 @@ void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const WebCore::FloatSize
     const FloatRect& tileRect, const AffineTransform&,
     const FloatPoint& phase, const FloatSize&, const RasterDrawingOptions& options)
 {
-    willDraw();
+    std::optional<DrawingScope> drawing;
+    if (options.compositeOperator() == CompositeOperator::SourceOver && options.blendMode() == BlendMode::Normal)
+        drawing.emplace(*this, destRect);
+    else
+        willDraw();
     HGTRACE(("drawBitmap: (--todo print values)\n"));
     if (!image->IsValid()) // If the image hasn't fully loaded.
         return;
-    SoftwareBlendScope blendScope(*this, options.blendMode(), destRect);
+    SoftwareBlendScope blendScope(*this, options.blendMode(), destRect, compositeOperation(), alpha());
 
     m_view->PushState();
+    if (!blendScope.active())
+        applyGlobalAlphaToBitmaps();
 
     m_view->ClipToRect(enclosingIntRect(destRect)); // not clip(): PopState undoes it, the cache must not see it
     float phaseOffsetX = destRect.x() - phase.x();
@@ -1000,14 +1368,16 @@ void GraphicsContextHaiku::clipOut(const Path& path)
     if (path.isEmpty())
         return;
 
-    m_view->ClipToInverseShape(path.platformPath());
+    clipToMask([path](BView& view) { view.ClipToInverseShape(path.platformPath()); },
+        [] () -> std::optional<FloatRect> { return std::nullopt; }); // all but the path has no box
     didClipToMask();
 }
 
 void GraphicsContextHaiku::clipOut(const FloatRect& rect)
 {
     HGTRACE(("clipOut: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
-    m_view->ClipToInverseRect(rect);
+    changeClip([r = BRect(rect)](BView& view) { view.ClipToInverseRect(r); },
+        [] () -> std::optional<FloatRect> { return std::nullopt; });
     if (!BAffineTransform(viewTransform()).IsDilation())
         didClipToMask();
 }
@@ -1173,7 +1543,7 @@ AffineTransform GraphicsContextHaiku::getCTM(IncludeDeviceScale) const
 void GraphicsContextHaiku::setLocalTransform(const AffineTransform& transform)
 {
     m_cached.local = transform;
-    m_view->SetTransform(transform);
+    changeView([t = BAffineTransform(transform)](BView& view) { view.SetTransform(t); });
 }
 
 void GraphicsContextHaiku::translate(float x, float y)
@@ -1292,10 +1662,12 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
         return;
     }
         
+#ifdef TRACE_GRAPHICS_HAIKU
     TextStream ts;
     ts << "didUpdateState ";
     state.dump(ts);
     HGTRACE(("%s\n", ts.release().ascii().data()));
+#endif
 #if 0
         FillBrush                   = 1 << 0,
         FillRule                    = 1 << 1,
@@ -1309,14 +1681,12 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
     if (state.changes().contains(GraphicsContextState::Change::StrokeThickness)) {
         setPenSize(state.strokeThickness());
     }
-    if (state.changes().contains(GraphicsContextState::Change::StrokeBrush)) {
-        rgb_color color = state.strokeBrush().color();
-        // FIXME the alpha is only applied to plain colors, not bitmaps, gradients,
-        // or anything else. Support should be moved to app_server using the trick
-        // mentionned here: http://permalink.gmane.org/gmane.comp.graphics.agg/2241
-        //color.alpha *= state.alpha();
-        setHighColor(color);
-    }
+    // The view's colors include the global alpha (and with it depend on the operator, premultipliesGlobalAlpha).
+    // Gradients and bitmaps get it when they are drawn (getHaikuGradient, applyGlobalAlphaToBitmaps).
+    const bool alphaChanged = state.changes().contains(GraphicsContextState::Change::Alpha)
+        || (alpha() < 1 && state.changes().contains(GraphicsContextState::Change::CompositeMode));
+    if (alphaChanged || state.changes().contains(GraphicsContextState::Change::StrokeBrush))
+        setHighColor(viewColor(state.strokeBrush().color()));
     if (state.changes().contains(GraphicsContextState::Change::StrokeStyle)) {
         switch (strokeStyle()) {
 			case WebCore::StrokeStyle::DoubleStroke:
@@ -1342,30 +1712,15 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
                 break;
         }
     }
-    if (state.changes().contains(GraphicsContextState::Change::FillBrush)) {
-        rgb_color color = state.fillBrush().color();
-        // FIXME the alpha is only applied to plain colors, not bitmaps, gradients,
-        // or anything else. Support should be moved to app_server using the trick
-        // mentionned here: http://permalink.gmane.org/gmane.comp.graphics.agg/2241
-        //color.alpha *= state.alpha();
-
-        setLowColor(color);
-    }
+    if (alphaChanged || state.changes().contains(GraphicsContextState::Change::FillBrush))
+        setLowColor(viewColor(state.fillBrush().color()));
     if (state.changes().contains(GraphicsContextState::Change::FillRule))
-        m_view->SetFillRule(fillRule() == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
+        changeView([rule = fillRule()](BView& view) { view.SetFillRule(rule == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD); });
 #if 0
         CompositeMode               = 1 << 5,
         DropShadow                  = 1 << 6,
         Style                       = 1 << 7,
 #endif
-    if (state.changes().contains(GraphicsContextState::Change::Alpha)) {
-        rgb_color stroke = highColor();
-        rgb_color fill = lowColor();
-        stroke.alpha = static_cast<uint8_t>(255 * state.alpha());
-        fill.alpha = static_cast<uint8_t>(255 * state.alpha());
-        setHighColor(stroke);
-        setLowColor(fill);
-    }
     if (state.changes().contains(GraphicsContextState::Change::DropShadow)) {
         /*drawing_mode mode = B_OP_ALPHA;
         alpha_function blending_mode = B_ALPHA_COMPOSITE_SOURCE_IN;
@@ -1373,8 +1728,10 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
         m_view->SetBlendingMode(B_PIXEL_ALPHA, blending_mode);*/
     }
     if (state.changes().contains(GraphicsContextState::Change::CompositeMode)) {
-        m_view->SetDrawingMode(B_OP_ALPHA);
-        m_view->SetBlendingMode(B_PIXEL_ALPHA, alphaFunctionFor(compositeOperation(), compositeMode().blendMode));
+        changeView([function = viewAlphaFunction()](BView& view) {
+            view.SetDrawingMode(B_OP_ALPHA);
+            view.SetBlendingMode(B_PIXEL_ALPHA, function);
+        });
     }
 #if 0
         TextDrawingMode             = 1 << 9,
@@ -1414,8 +1771,11 @@ void GraphicsContextHaiku::beginTransparencyLayer(float opacity)
     GraphicsContext::beginTransparencyLayer(opacity);
     save(GraphicsContextState::Purpose::TransparencyLayer);
     pushLayer(opacity, compositeOperation(), compositeMode().blendMode, false);
-    // As Skia does: the operator and blend mode apply to the layer as a whole when it ends.
+    // As Skia does: the operator and blend mode apply to the layer as a whole when it ends, and the
+    // caller's opacity replaces the global alpha (SVGImage passes that as the opacity).
     setCompositeMode({ CompositeOperator::SourceOver, BlendMode::Normal });
+    if (alpha() != 1)
+        setAlpha(1);
 }
 
 void GraphicsContextHaiku::beginTransparencyLayer(CompositeOperator operation, BlendMode blendMode)
@@ -1444,7 +1804,9 @@ void GraphicsContextHaiku::endTransparencyLayer()
 // first clipped element vanished. Pictures also drop SetBlendingMode and cannot blend.
 void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendMode blendMode, bool drawScope, const BRect* deviceBoundsHint)
 {
-    Layer layer { nullptr, m_view, m_targetBitmap, BRect(), opacity, op, blendMode, drawScope, m_cached, m_deviceOrigin };
+    // First, as the colors and the blending mode set for the layer's view depend on it (viewAlphaFunction).
+    m_layers.append({ nullptr, m_view, m_targetBitmap, BRect(), opacity, op, blendMode, drawScope, m_cached, m_deviceOrigin });
+    Layer& layer = m_layers.last();
 
     // The layer covers the clip bounds in device pixels.
     BRect rect = clipFrame();
@@ -1472,12 +1834,11 @@ void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendM
             GraphicsContextState state({ Change::StrokeThickness, Change::StrokeBrush, Change::StrokeStyle, Change::FillBrush, Change::FillRule, Change::CompositeMode });
             state.mergeAllChanges(m_state);
             CachedState::LineMode lineMode = this->lineMode();
+            layer.parentWaitingCalls = std::exchange(m_waitingCalls, { }); // popLayer draws into the parent
             m_view = view;
             m_cached = CachedState();
             setLineMode(lineMode);
             didUpdateState(state);
-            if (drawScope)
-                view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
             // The whole transform of the parent's state stack becomes the layer view's transform,
             // shifted to the layer origin; getCTM adds the shift back.
             AffineTransform parentTransform = layer.parentCached.base * layer.parentCached.local;
@@ -1492,19 +1853,22 @@ void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendM
         }
     }
     // Without a bitmap (clipped out) drawing goes on into the parent, whose clip is empty.
-    m_layers.append(std::move(layer));
 }
 
 void GraphicsContextHaiku::popLayer()
 {
-    willDraw();
     Layer layer = m_layers.takeLast();
-    if (!layer.bitmap)
+    if (!layer.bitmap) {
+        willDraw();
         return;
+    }
 
+    m_waitingCalls.clear(); // nothing is drawn into the layer any more
     m_view->Sync(); // the layer's drawing must be done before its bits are used
     m_view->PopState();
     m_view = layer.parentView;
+    m_waitingCalls = WTF::move(layer.parentWaitingCalls);
+    willDraw();
     m_targetBitmap = layer.parentBitmap;
     m_cached = layer.parentCached;
     m_deviceOrigin = layer.parentDeviceOrigin;
@@ -1547,10 +1911,14 @@ void GraphicsContextHaiku::popLayer()
     // plus-darker): let app_server composite with the operator.
     if (layer.opacity < 1) {
         uint8 opacity = static_cast<uint8>(layer.opacity * 255);
+        // Only for single draws: transparency layers (CSS opacity) stay as they are.
+        const bool premultiply = layer.drawScope && needsPremultipliedSource(alphaFunctionFor(layer.op, layer.blendMode));
         for (int32 y = 0; y <= sourceRect.IntegerHeight(); ++y) {
             uint8* row = static_cast<uint8*>(source->Bits()) + y * source->BytesPerRow();
-            for (int32 x = 0; x <= sourceRect.IntegerWidth(); ++x)
-                row[x * 4 + 3] = row[x * 4 + 3] * opacity / 255;
+            for (int32 x = 0; x <= sourceRect.IntegerWidth(); ++x) {
+                for (int32 channel = premultiply ? 0 : 3; channel < 4; ++channel)
+                    row[x * 4 + channel] = row[x * 4 + channel] * opacity / 255;
+            }
         }
     }
     m_view->PushState();
@@ -1602,6 +1970,7 @@ IntRect GraphicsContextHaiku::clipBounds() const
 BRect GraphicsContextHaiku::clipFrame() const
 {
     if (!m_cached.clip) {
+        sendWaitingCalls();
         BRegion region;
         m_view->GetClippingRegion(&region);
         m_cached.clip = region.Frame();
@@ -1615,46 +1984,47 @@ BRect GraphicsContextHaiku::clipFrame() const
 void GraphicsContextHaiku::setHighColor(rgb_color color)
 {
     m_cached.highColor = color;
-    m_view->SetHighColor(color);
+    changeView([color](BView& view) { view.SetHighColor(color); });
 }
 
 rgb_color GraphicsContextHaiku::highColor() const
 {
-    return m_cached.highColor ? *m_cached.highColor : m_view->HighColor();
+    if (m_cached.highColor)
+        return *m_cached.highColor;
+    sendWaitingCalls();
+    return m_view->HighColor();
 }
 
 void GraphicsContextHaiku::setLowColor(rgb_color color)
 {
-    m_cached.lowColor = color;
-    m_view->SetLowColor(color);
-}
-
-rgb_color GraphicsContextHaiku::lowColor() const
-{
-    return m_cached.lowColor ? *m_cached.lowColor : m_view->LowColor();
+    changeView([color](BView& view) { view.SetLowColor(color); });
 }
 
 void GraphicsContextHaiku::setPenSize(float size)
 {
     m_cached.penSize = size;
-    m_view->SetPenSize(size);
+    changeView([size](BView& view) { view.SetPenSize(size); });
 }
 
 float GraphicsContextHaiku::penSize() const
 {
-    return m_cached.penSize ? *m_cached.penSize : m_view->PenSize();
+    if (m_cached.penSize)
+        return *m_cached.penSize;
+    sendWaitingCalls();
+    return m_view->PenSize();
 }
 
 void GraphicsContextHaiku::setLineMode(const CachedState::LineMode& mode)
 {
     m_cached.lineMode = mode;
-    m_view->SetLineMode(mode.cap, mode.join, mode.miterLimit);
+    changeView([mode](BView& view) { view.SetLineMode(mode.cap, mode.join, mode.miterLimit); });
 }
 
 GraphicsContextHaiku::CachedState::LineMode GraphicsContextHaiku::lineMode() const
 {
     if (m_cached.lineMode)
         return *m_cached.lineMode;
+    sendWaitingCalls();
     return { m_view->LineCapMode(), m_view->LineJoinMode(), m_view->LineMiterLimit() }; // one round trip for the three
 }
 
@@ -1662,7 +2032,10 @@ GraphicsContextHaiku::CachedState::LineMode GraphicsContextHaiku::lineMode() con
 void GraphicsContextHaiku::save(GraphicsContextState::Purpose purpose)
 {
     HGTRACE(("save: no values\n"));
-    m_view->PushState();
+    if (m_waitingCalls.isEmpty())
+        m_view->PushState();
+    else
+        addWaitingCall({ [](BView& view) { view.PushState(); }, true });
     m_cachedStack.append(m_cached);
     // A pushed state starts with an identity transform on top of the current one, and the same clip.
     m_cached.base = viewTransform();
@@ -1676,7 +2049,14 @@ bool GraphicsContextHaiku::restore(GraphicsContextState::Purpose purpose)
     if (!canRestore(purpose))
         return false;
     GraphicsContext::restore(purpose);
-    m_view->PopState();
+    // What still waits since the save() changed nothing but the state that goes away now.
+    size_t pushed = m_waitingCalls.reverseFindIf([](auto& waiting) { return waiting.isPushState; });
+    if (pushed != notFound)
+        m_waitingCalls.shrink(pushed);
+    else {
+        m_waitingCalls.clear();
+        m_view->PopState();
+    }
     if (!m_cachedStack.isEmpty())
         m_cached = m_cachedStack.takeLast();
     return true;

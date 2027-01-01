@@ -30,6 +30,7 @@
 #include <WebCore/IntRect.h>
 #include <WebCore/ShareableBitmap.h>
 #include <wtf/Noncopyable.h>
+#include <wtf/UUID.h>
 #include <wtf/Vector.h>
 
 namespace IPC {
@@ -38,6 +39,11 @@ class Encoder;
 }
 
 namespace WebKit {
+
+// The stateID of DrawingAreaProxy::Update. The web process waits for DisplayDidRefresh after each update,
+// except for the one that UpdateGeometry makes: its reply tells the UI process that it is done.
+constexpr uint64_t displayUpdateID = 0;
+constexpr uint64_t geometryUpdateID = 1;
 
 struct UpdateInfo {
     // The size of the web view.
@@ -59,6 +65,12 @@ struct UpdateInfo {
 
     // The handle of the shareable bitmap containing the updates. Will be null if there are no updates.
     std::optional<WebCore::ShareableBitmap::Handle> bitmapHandle;
+
+#if PLATFORM(HAIKU)
+    // Names the bitmap if the web process keeps it for later updates: the same name is the same memory, which the UI process
+    // need not map again. Random, so that neither a new bitmap nor another process ever has the name of an old one.
+    std::optional<WTF::UUID> keptBitmapIdentifier;
+#endif
 
     // The offset in the bitmap where the rendered contents are.
     WebCore::IntPoint bitmapOffset;
