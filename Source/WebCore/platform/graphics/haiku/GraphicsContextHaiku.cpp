@@ -1433,6 +1433,31 @@ void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float w
         m_view->StrokeRect(rects[i], B_SOLID_HIGH);
 }
 
+std::optional<GraphicsDropShadow> GraphicsContextHaiku::textShadow() const
+{
+    auto shadow = dropShadow();
+    if (!shadow || !shadow->isVisible())
+        return std::nullopt;
+    if (shadow->radius)
+        return std::nullopt; // FIXME: blurred shadows of texts are not drawn.
+
+    float opacity = shadow->opacity * alpha();
+    if (shadowsIgnoreTransforms()) {
+        // A canvas: what is half transparent casts such a shadow, and the offset is in pixels, however the text is turned or scaled.
+        opacity *= fillColor().alphaAsFloat();
+        AffineTransform transform = getCTM();
+        transform.setE(0);
+        transform.setF(0);
+        auto inverse = transform.inverse();
+        if (!inverse)
+            return std::nullopt;
+        shadow->offset = toFloatSize(inverse->mapPoint(FloatPoint(shadow->offset.width(), shadow->offset.height())));
+    }
+    shadow->color = shadow->color.colorWithAlphaMultipliedBy(opacity);
+    shadow->opacity = 1;
+    return shadow;
+}
+
 void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
     float thickness, const std::span<const FloatSegment> widths, bool printing,
     bool, WebCore::StrokeStyle style)
@@ -1454,20 +1479,27 @@ void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
     FloatRect bounds = computeLineBoundsAndAntialiasingModeForText(
         FloatRect(point, FloatSize(widths.back().end, thickness)),
         printing, lineColor);
-    if (bounds.isEmpty() || !strokeColor().isVisible())
+    auto shadow = textShadow();
+    if (bounds.isEmpty() || (!strokeColor().isVisible() && !shadow))
         return;
-
-    float y = bounds.center().y();
 
     float oldSize = penSize();
     setPenSize(bounds.height());
 
     // TODO would be faster to use BeginLineArray/EndLineArray here
-    for (const auto& width: widths)
-    {
-        m_view->StrokeLine(BPoint(bounds.x() + width.begin, y),
-            BPoint(bounds.x() + width.end, y));
+    auto draw = [&](const FloatSize& offset) {
+        const float x = bounds.x() + offset.width(), y = bounds.center().y() + offset.height();
+        for (const auto& width : widths)
+            m_view->StrokeLine(BPoint(x + width.begin, y), BPoint(x + width.end, y));
+    };
+    if (shadow) {
+        rgb_color previous = highColor();
+        setHighColor(shadow->color);
+        draw(shadow->offset);
+        setHighColor(previous);
     }
+    if (strokeColor().isVisible()) // for a line through the text only the shadow is wanted at first
+        draw({ });
 
     setPenSize(oldSize);
 }

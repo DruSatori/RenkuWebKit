@@ -82,14 +82,6 @@ void FontCascade::drawGlyphs(GraphicsContext& graphicsContext, const FontBase& f
     BView* view = graphicsContext.platformContext();
     view->PushState();
 
-    rgb_color color = static_cast<GraphicsContextHaiku&>(graphicsContext).viewColor(graphicsContext.fillColor());
-
-    // B_OP_OVER takes what is below for opaque: on a transparent canvas the soft edges would be mixed with black.
-    if (color.alpha < 255 || graphicsContext.isInTransparencyLayer() || context.isForImageBuffer())
-        view->SetDrawingMode(B_OP_ALPHA);
-    else
-        view->SetDrawingMode(B_OP_OVER);
-    view->SetHighColor(color);
     BFont bfont = *font.platformData().font();
 
     if (smoothing == FontSmoothingMode::None)
@@ -124,7 +116,22 @@ void FontCascade::drawGlyphs(GraphicsContext& graphicsContext, const FontBase& f
         realGlyphCount++;
     }
 
-    view->DrawString(utf8, offsets, realGlyphCount);
+    auto draw = [&](rgb_color color, const BPoint& offset, bool isShadow) {
+        // B_OP_OVER takes what is below for opaque: on a transparent canvas the soft edges would be mixed with black.
+        view->SetDrawingMode(isShadow || color.alpha < 255 || context.isInTransparencyLayer() || context.isForImageBuffer() ? B_OP_ALPHA : B_OP_OVER);
+        view->SetHighColor(color);
+        for (int32 i = 0; i < realGlyphCount; i++)
+            offsets[i] += offset;
+        view->DrawString(utf8, offsets, realGlyphCount);
+    };
+    // Each run draws its own shadow, as in the other ports. A text that is not filled casts none.
+    BPoint back;
+    if (auto shadow = context.textDrawingMode().contains(TextDrawingMode::Fill) ? context.textShadow() : std::nullopt) {
+        const BPoint offset(shadow->offset.width(), shadow->offset.height());
+        draw(shadow->color, offset, true);
+        back = -offset;
+    }
+    draw(context.viewColor(context.fillColor()), back, false);
     view->PopState();
 }
 

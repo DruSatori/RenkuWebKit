@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Shadows of texts. At the top canvases that read their own pixels: the red shadow must lie where it is expected, beside the black text and as large as it. Below it texts of a page, to look at:
+  left with shadows, right what it should look like, made of several texts one over the other. Soft shadows have no such picture. Title: PASS or FAIL. Every line goes to /log, too.
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 10px; font: bold 24px sans-serif; background: #fff; color: #000; width: 1100px }
+.row { display: flex; height: 44px; align-items: center } .row > div { width: 420px; position: relative; white-space: nowrap } .row > span { font: 12px sans-serif; color: #666 }
+.o { position: absolute; left: 0; top: 0 } pre { font: 12px monospace; margin: 4px 0 }
+</style>
+<pre id="output"></pre><div id="rows"></div>
+<script>
+let checks = 0, failures = 0, sending = Promise.resolve();
+const log = line => { output.textContent += line + "\n"; sending = sending.then(() => fetch("/log", { method: "POST", body: line })).catch(() => { }); };
+const check = (isGood, line) => { checks++; failures += !isGood; log(`${isGood ? "PASS" : "FAIL"}: ${line}`); };
+// The box of the pixels that isIt() is true for, and how many they are.
+function box(g, isIt) {
+    const { width, height } = g.canvas, p = g.getImageData(0, 0, width, height).data;
+    let x0 = width, y0 = height, x1 = -1, y1 = -1, n = 0, alpha = 0;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const i = 4 * (y * width + x);
+        if (p[i + 3] > 40 && isIt(p[i], p[i + 1], p[i + 2])) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); n++; alpha = Math.max(alpha, p[i + 3]); }
+    }
+    return { x0, y0, x1, y1, n, alpha };
+}
+const isRed = (r, g, b) => r > 150 && r > b + 100, isBlack = (r, g, b) => r < 100 && b < 100;
+// Draws on a canvas of 500x300 with a red shadow moved by (200, 120) and says whether that is where the black text is, moved by as much.
+function canvas(name, draw, { dx = 200, dy = 120, alpha = 255, blur = 0, none = false } = {}) {
+    const c = document.createElement("canvas"); c.width = 500; c.height = 300;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.font = "bold 50px sans-serif"; g.fillStyle = "#000"; g.shadowColor = "#f00"; g.shadowOffsetX = dx; g.shadowOffsetY = dy; g.shadowBlur = blur;
+    draw(g);
+    const text = box(g, isBlack), shadow = box(g, isRed);
+    if (none)
+        return check(text.n > 100 && !shadow.n, `${name}: no shadow: ${shadow.n} red pixels`);
+    const off = Math.max(Math.abs(shadow.x0 - text.x0 - dx), Math.abs(shadow.y0 - text.y0 - dy), Math.abs(shadow.x1 - text.x1 - dx), Math.abs(shadow.y1 - text.y1 - dy));
+    check(text.n > 100 && shadow.n > 100 && off <= 1 && Math.abs(shadow.alpha - alpha) < 12, `${name}: ${shadow.n ? `the shadow is ${off} pixels off, its alpha ${shadow.alpha}, expected ${alpha}` : "there is no shadow"}`);
+}
+canvas("canvas", g => g.fillText("HIL", 20, 70));
+canvas("canvas, two texts", g => { g.fillText("H", 20, 70); g.fillText("L", 90, 70); });
+canvas("canvas, scaled by 1.5: the offset is not", g => { g.scale(1.5, 1.5); g.fillText("HI", 10, 50); });
+canvas("canvas, turned by 90 degrees: the offset is not", g => { g.translate(30, 20); g.rotate(Math.PI / 2); g.fillText("HI", 0, 0); });
+canvas("canvas, mirrored: the offset is not", g => { g.translate(150, 0); g.scale(-1, 1); g.fillText("HL", 10, 70); });
+canvas("canvas, a shadow half transparent", g => { g.shadowColor = "rgba(255,0,0,.5)"; g.fillText("HIL", 20, 70); }, { alpha: 128 });
+canvas("canvas, the text half transparent, and so its shadow", g => { g.fillStyle = "rgba(0,0,0,.5)"; g.fillText("HIL", 20, 70); }, { alpha: 128 });
+canvas("canvas, globalAlpha", g => { g.globalAlpha = .5; g.fillText("HIL", 20, 70); }, { alpha: 128 });
+canvas("canvas, clipped to the text", g => { g.beginPath(); g.rect(0, 0, 180, 100); g.clip(); g.fillText("HIL", 20, 70); }, { none: true });
+canvas("canvas, after restore() without a shadow", g => { g.save(); g.restore(); g.shadowColor = "transparent"; g.fillText("HIL", 20, 70); }, { none: true });
+
+const row = (what, left, right) => rows.insertAdjacentHTML("beforeend", `<div class="row"><div>${left}</div><div>${right}</div><span>${what}</span></div>`);
+const over = (...texts) => texts.map(([style, text]) => `<span class="o" style="top:-14px;${style}">${text}</span>`).join("");
+const t = "Shadow of a text", at = (x, y, color) => `margin:${y}px 0 0 ${x}px;color:${color}`;
+row("one", `<span style="text-shadow:3px 2px 0 #f00">${t}</span>`, over([at(3, 2, "#f00"), t], [at(0, 0, "#000"), t]));
+row("three: the first on top", `<span style="text-shadow:2px 2px 0 #f00,4px 4px 0 #0a0,6px 6px 0 #00f">${t}</span>`, over([at(6, 6, "#00f"), t], [at(4, 4, "#0a0"), t], [at(2, 2, "#f00"), t], [at(0, 0, "#000"), t]));
+row("an outline of four", `<span style="color:#fff;text-shadow:1px 0 0 #000,-1px 0 0 #000,0 1px 0 #000,0 -1px 0 #000">${t}</span>`, over([at(0, -1, "#000"), t], [at(0, 1, "#000"), t], [at(-1, 0, "#000"), t], [at(1, 0, "#000"), t], [at(0, 0, "#fff"), t]));
+row("half transparent", `<span style="text-shadow:4px 4px 0 rgba(255,0,0,.4)">${t}</span>`, over([at(4, 4, "rgba(255,0,0,.4)"), t], [at(0, 0, "#000"), t]));
+row("the text transparent, its shadow not", `<span style="color:transparent;text-shadow:3px 3px 0 #f00">${t}</span>`, over([at(3, 3, "#f00"), t]));
+row("underlined", `<span style="text-decoration:underline;text-shadow:3px 3px 0 #f00">${t}</span>`, over([at(3, 3, "#f00") + ";text-decoration:underline", t], [at(0, 0, "#000") + ";text-decoration:underline", t]));
+row("struck out (Safari leaves out the shadow of the line)", `<span style="text-decoration:line-through;text-shadow:3px 3px 0 #f00">${t}</span>`, over([at(3, 3, "#f00") + ";text-decoration:line-through", t], [at(0, 0, "#000") + ";text-decoration:line-through", t]));
+row("turned by 8 degrees with its shadow", `<span style="display:inline-block;transform:rotate(8deg);text-shadow:4px 4px 0 #f00">${t}</span>`, "");
+row("in a layer, half transparent", `<span style="opacity:.5;text-shadow:3px 3px 0 #f00">${t}</span>`, `<span style="opacity:.5">${over([at(3, 3, "#f00"), t], [at(0, 0, "#000"), t])}</span>`);
+row("in a rounded box", `<span style="display:inline-block;border-radius:12px;overflow:hidden;background:#ddd;padding:4px 20px;text-shadow:3px 3px 0 #f00">${t}</span>`, "");
+row("the same size of text, soft: 4 pixels", `<span style="text-shadow:3px 3px 4px #f00">${t}</span>`, "");
+rows.insertAdjacentHTML("beforeend", `<div style="writing-mode:vertical-rl;text-shadow:4px 2px 0 #f00;height:180px;position:absolute;left:1000px;top:10px">Upright text</div>`);
+sending.then(() => setTimeout(() => { log(`SUMMARY ${failures ? "FAIL" : "PASS"} text-shadow checks=${checks} failures=${failures}`); document.title = `${failures ? "FAIL" : "PASS"} ${checks - failures} of ${checks}`; }, 300));
+</script>

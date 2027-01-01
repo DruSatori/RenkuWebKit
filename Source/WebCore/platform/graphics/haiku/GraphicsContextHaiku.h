@@ -186,6 +186,8 @@ public:
     rgb_color viewColor(const Color& color) const { return alpha() == 1 ? color : withGlobalAlpha(color); }
     void applyGlobalAlphaToBitmaps();
     template<typename Draw> void eraseForCopy(const Draw&);
+    // The shadow of a text or of the line under it, in its final color: the same once more, moved by the offset.
+    std::optional<GraphicsDropShadow> textShadow() const;
     BitmapRef& fillBitmap(uint32_t color);
     bool readAsync(BitmapRef&);
     void syncAsyncReads();
