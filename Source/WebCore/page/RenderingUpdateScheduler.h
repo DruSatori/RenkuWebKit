@@ -27,6 +27,7 @@
 
 #include "AnimationFrameRate.h"
 #include "DisplayRefreshMonitorClient.h"
+#include <wtf/MonotonicTime.h>
 #include <wtf/Seconds.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakRef.h>
@@ -60,6 +61,7 @@ private:
     DisplayRefreshMonitorFactory* displayRefreshMonitorFactory() const final;
 
     NODELETE bool isScheduled() const;
+    Seconds delayUntilNextUpdateIsDue();
     void startTimer(Seconds);
     void clearScheduled();
 
@@ -67,6 +69,8 @@ private:
 
     WeakRef<Page> m_page;
     std::unique_ptr<Timer> m_refreshTimer;
+    MonotonicTime m_updateDueTime; // Of the update m_refreshTimer is for.
+    MonotonicTime m_lastUpdateDueTime;
     unsigned m_rescheduledRenderingUpdateCount { 0 };
     bool m_useTimer { false };
 };

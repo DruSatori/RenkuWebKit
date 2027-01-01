@@ -2879,6 +2879,7 @@ void Page::serviceCanvasPaintEvents()
 void Page::renderingUpdateCompleted()
 {
     m_renderingUpdateRemainingSteps.removeLast();
+    m_lastRenderingUpdateEndTimestamp = MonotonicTime::now();
 
     LOG_WITH_STREAM(EventLoop, stream << "Page " << this << " renderingUpdateCompleted() - steps " << m_renderingUpdateRemainingSteps << " unfulfilled steps " << m_unfulfilledRequestedSteps);
 
