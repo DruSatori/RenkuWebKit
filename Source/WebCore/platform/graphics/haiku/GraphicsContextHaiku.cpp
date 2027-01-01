@@ -643,7 +643,7 @@ bool GraphicsContextHaiku::RoundedClip::covers(const FloatRect& drawn) const
 //
 // Only for rectangles and bitmaps, which come out the same with a full mask and without one. In app_server text
 // loses its subpixel antialiasing under a mask, and shapes with curves are moved by a part of a pixel.
-GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, const FloatRect& bounds)
+GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, const FloatRect& bounds, Kind kind)
     : m_context(context)
 {
     // With other operators, a layer to blend or a shadow, more is touched than the bounds.
@@ -660,16 +660,18 @@ GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, 
         pixels.inflate(1);
     }
     if (!waiting.containsIf([](auto& call) { return call.isMask; })
-        || waiting.containsIf([&](auto& call) { return call.isMask && !(call.roundedClip && call.roundedClip->covers(pixels)); })) {
+        || waiting.containsIf([&](auto& call) { return call.isMask && !(call.roundedClip && (kind == Kind::Video || call.roundedClip->covers(pixels))); })) {
         context.willDraw();
         return;
     }
     static constexpr size_t mostReplayedCalls = 64; // see Tools/haiku-tests/clips/many-in-box.html
-    if (context.m_replayedCalls + waiting.size() > mostReplayedCalls) {
-        context.willDraw();
-        return;
+    if (kind != Kind::Video) { // It is one drawing, and its mask is the dearest.
+        if (context.m_replayedCalls + waiting.size() > mostReplayedCalls) {
+            context.willDraw();
+            return;
+        }
+        context.m_replayedCalls += waiting.size();
     }
-    context.m_replayedCalls += waiting.size();
 
     auto kept = std::exchange(waiting, { });
     context.m_view->PushState();
@@ -1279,7 +1281,13 @@ bool GraphicsContextHaiku::drawOpaqueBitmapInRoundedClips(const BBitmap& bitmap,
     if (!m_bitmap || !m_layers.isEmpty() || !m_cached.roundedClips
         || alpha() != 1 || compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal } || hasDropShadow())
         return false;
-    willDraw();
+    // The painter makes small masks for the corners. Only if it cannot, the view has to have the ones that wait.
+    const auto place = wholePixelsForBitmap(BAffineTransform(viewTransform()), rect);
+    std::optional<DrawingScope> drawing;
+    if (place && RoundedClipPainterHaiku::needsNoMask(*place, m_cached.roundedClips->span()))
+        drawing.emplace(*this, rect, DrawingScope::Kind::Video);
+    else
+        willDraw();
     if (!m_unclippedView) {
         m_unclippedView = new BView(m_bitmap->Bounds(), "unclipped", 0, 0);
         m_bitmap->AddChild(m_unclippedView);

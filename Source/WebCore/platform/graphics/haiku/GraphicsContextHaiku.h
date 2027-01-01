@@ -216,7 +216,8 @@ public:
     class DrawingScope {
         WTF_MAKE_NONCOPYABLE(DrawingScope);
     public:
-        DrawingScope(GraphicsContextHaiku&, const FloatRect& bounds);
+        enum class Kind : uint8_t { Shape, Video }; // Video: sees to rounded clips itself, wherever it is
+        DrawingScope(GraphicsContextHaiku&, const FloatRect& bounds, Kind = Kind::Shape);
         ~DrawingScope();
     private:
         GraphicsContextHaiku& m_context;
