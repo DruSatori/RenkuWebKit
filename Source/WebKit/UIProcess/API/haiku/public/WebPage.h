@@ -80,8 +80,9 @@ public:
 	 */
 	static	void				InitializeOnce();
 	/*!
-	 * \brief Terminates all WebProcesses and the NetworkProcess. Call once
-	 *        on the BApplication thread when the application quits.
+	 * \brief Terminates all WebProcesses. Call once on the BApplication
+	 *        thread when the application quits. The NetworkProcess writes what
+	 *        it still has and ends by itself once the application is gone.
 	 */
 	static	void				ShutdownOnce();
 	static	void				SetCacheModel(BWebKitCacheModel model);

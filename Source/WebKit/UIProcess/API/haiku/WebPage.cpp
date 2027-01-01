@@ -190,9 +190,8 @@ void BWebPage::ShutdownOnce()
 {
     ensureOnMainRunLoop([] {
         sharedProcessPool().terminateAllWebContentProcesses(ProcessTerminationReason::RequestedByClient);
-        WebsiteDataStore::forEachWebsiteDataStore([](WebsiteDataStore& dataStore) {
-            dataStore.terminateNetworkProcess();
-        });
+        // Not the NetworkProcess: that would kill it with what it has not written yet, e.g. the
+        // localStorage of the last half second. It writes that and ends when our connection closes.
     });
 }
 
