@@ -1441,7 +1441,7 @@ void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
 
     Color lineColor(strokeColor());
     FloatRect bounds = computeLineBoundsAndAntialiasingModeForText(
-        FloatRect(point, FloatSize(widths.end()->end, thickness)),
+        FloatRect(point, FloatSize(widths.back().end, thickness)),
         printing, lineColor);
     if (bounds.isEmpty() || !strokeColor().isVisible())
         return;
