@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Small changes all over a page, each frame, to see what painting them one by one costs. ?kind=spinners: ?n=12 that turn, far apart. cells: a table in which n cells change.
+  chat: a line more at the bottom of a list, and a clock at the top. corners: two boxes in opposite corners. near: n small boxes close together. header: scrolling under a fixed header.
+  diagonal: n boxes, each at a height of its own, so that they stay apart: n rectangles.
+  &heavy=2000: so many positioned elements more on the page, which makes each pass through it dearer. &below=2000: as many paragraphs far below the window, which a pass need not look at. &size=20: of the spinners and boxes. &frames=37: so many changes instead of 4 seconds of them, to compare the picture at the end. Says the frames a second.
+-->
+<meta charset=utf-8><title>running</title>
+<style>body { margin: 0; background: #fff; font: 13px sans-serif } .s, .h { position: absolute } td { border: 1px solid #ccc; width: 90px; height: 24px; padding: 0 6px } table { border-collapse: collapse; margin: 20px } #head { position: fixed; top: 0; left: 0; right: 0; height: 60px; background: #eef; z-index: 3 }
+#list { position: absolute; left: 40px; top: 100px; width: 600px; height: 700px; overflow: hidden; border: 1px solid #999 } #clock { position: absolute; left: 1600px; top: 10px }</style>
+<div id=page></div>
+<script>
+const query = new URLSearchParams(location.search), kind = query.get("kind") ?? "spinners", n = +(query.get("n") ?? 12), size = +(query.get("size") ?? 20), heavy = +(query.get("heavy") ?? 0), say = s => fetch("log", { method: "POST", body: s }).catch(() => { });
+const add = (html, css, cls = "s") => { const e = document.createElement("div"); e.className = cls; e.style.cssText = css; e.innerHTML = html; page.append(e); return e; };
+for (let i = 0; i < heavy; i++) add(i % 3 ? "" : "text", `left:${i * 37 % 1800}px;top:${i * 53 % 860}px;width:60px;height:16px;background:hsl(${i * 7 % 360},40%,95%)`, "h");
+if (query.has("below")) page.insertAdjacentHTML("beforeend", `<div style="position:absolute;top:2500px">${Array.from({ length: +query.get("below") }, (_, i) => `<p>Paragraph ${i}, far below <b>the window</b></p>`).join("")}</div>`);
+let change = () => { };
+if (kind === "spinners" || kind === "near" || kind === "corners" || kind === "diagonal") {
+    const at = i => kind === "diagonal" ? [30 + (i * 1031 % 1750), 10 + i * Math.floor(850 / n)] : kind === "corners" ? [i % 2 * 1700 + 20, i % 2 * 780 + 20] : kind === "near" ? [600 + i % 6 * (size + 8), 300 + Math.floor(i / 6) * (size + 8)] : [60 + i * 487 % 1700, 40 + i * 331 % 800];
+    const all = Array.from({ length: kind === "corners" ? 2 : n }, (_, i) => add("", `left:${at(i)[0]}px;top:${at(i)[1]}px;width:${size}px;height:${size}px`));
+    change = k => all.forEach((e, i) => e.style.background = `linear-gradient(${k * 11 + i * 30}deg,#07a,#fff)`);
+} else if (kind === "cells") {
+    page.innerHTML += `<table>${Array.from({ length: 30 }, (_, y) => `<tr>${Array.from({ length: 15 }, (_, x) => `<td>${x * y}</td>`).join("")}</tr>`).join("")}</table>`; const cells = [...document.querySelectorAll("td")];
+    change = k => { for (let i = 0; i < n; i++) cells[(k * 7 + i * 41) % cells.length].textContent = (k * 31 + i) % 1000; };
+} else if (kind === "chat") {
+    page.innerHTML += "<div id=list></div><div id=clock></div>";
+    change = k => { clock.textContent = `clock ${k}`; if (k % 4 === 0) { const p = document.createElement("p"); p.textContent = `Line ${k}: somebody says something in this chat`; list.append(p); list.scrollTop = 1e6; if (list.children.length > 60) list.firstChild.remove(); } };
+} else if (kind === "header") {
+    page.innerHTML += `<div id=head>A header that stays</div>${Array.from({ length: 150 }, (_, i) => `<p style="margin:12px 40px">Line ${i} ${"of a long text on this page ".repeat(5)}</p>`).join("")}`; let y = 0, d = 24;
+    change = () => { y += d; if (y > 1500 || y <= 0) d = -d; scrollTo(0, y); };
+}
+(async () => {
+    await new Promise(done => setTimeout(done, 1500)); const gaps = []; let last = performance.now(); const begin = last;
+    for (let k = 1; query.has("frames") ? k <= +query.get("frames") : last - begin < 4000; k++) { change(k); await new Promise(done => requestAnimationFrame(done)); const now = performance.now(); gaps.push(now - last); last = now; }
+    gaps.sort((a, b) => a - b); await say(`CHANGES ${location.search}: ${(gaps.length / (last - begin) * 1000).toFixed(1)} frames/s, longest gap ${gaps.at(-1).toFixed(0)} ms`); await say("SUMMARY DONE changes"); document.title = `done: ${(gaps.length / (last - begin) * 1000).toFixed(1)} frames/s`;
+})();
+</script>
