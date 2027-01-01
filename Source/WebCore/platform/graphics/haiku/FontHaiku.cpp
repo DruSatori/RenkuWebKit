@@ -84,6 +84,8 @@ void FontCascade::drawGlyphs(GraphicsContext& graphicsContext, const FontBase& f
     const FloatPoint& point, WebCore::FontSmoothingMode smoothing)
 {
     auto& context = static_cast<GraphicsContextHaiku&>(graphicsContext);
+    if (context.isNothingVisible())
+        return;
     using DrawingScope = GraphicsContextHaiku::DrawingScope;
     std::optional<DrawingScope> drawing;
     if (context.isWaiting() && context.drawsOnPage())

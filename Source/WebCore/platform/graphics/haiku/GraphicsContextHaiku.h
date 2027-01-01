@@ -45,7 +45,6 @@
 #include <span>
 #include <stack>
 #include <wtf/Function.h>
-#include <wtf/ScopedLambda.h>
 
 namespace WebCore {
 
@@ -87,6 +86,9 @@ public:
     // Waits until app_server has drawn everything sent so far (BView::Sync). Unlike a Sync on
     // platformContext(), it lets this context know its asynchronous reads are done.
     void syncDrawing();
+
+    // No drawing in this state can change a pixel. Then none is sent, nor any further clip.
+    bool isNothingVisible() const { return m_cached.clip && !m_cached.clip->IsValid(); }
 
     void didUpdateState(GraphicsContextState&) override;
     void drawRect(const FloatRect&, float borderThickness = 1) override;
@@ -163,6 +165,7 @@ public:
             float miterLimit;
         };
         std::optional<LineMode> lineMode; // likewise through setLineMode, known for a fresh view
+        std::optional<BRect> maskBox; // contains what the masks leave visible, in view pixels; none without masks that leave only a part
         unsigned maskClips { 0 }; // clips of this state and those below it that app_server keeps as masks, see mayAddMaskClip
 #if ENABLE(MEDIA_SOURCE)
         // The clips that app_server has as an alpha mask, in view pixels, if all of them are rounded rectangles.
@@ -210,9 +213,10 @@ public:
     };
     template<typename Call> void changeView(Call&&);
     void addWaitingCall(WaitingCall&&);
-    using ClipBox = ScopedLambda<std::optional<FloatRect>()>; // contains what stays visible; none if there is no such box
-    void clipToMask(Function<void(BView&)>&&, const ClipBox&);
-    void changeClip(Function<void(BView&)>&&, const ClipBox&);
+    enum class Keeps : bool { Outside, Inside }; // what of the shape stays visible
+    bool clipToMask(Function<void(BView&)>&&, BShape&, Keeps = Keeps::Inside);
+    bool mayChangeVisible(const FloatRect& pixels, Keeps);
+    void changeClip(Function<void(BView&)>&&, const FloatRect&, Keeps = Keeps::Inside);
     bool mayAddMaskClip();
     void clipToBox(const FloatRect&);
     void sendWaitingCalls() const;
