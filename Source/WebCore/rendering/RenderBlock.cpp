@@ -771,7 +771,8 @@ bool RenderBlock::simplifiedLayout()
     auto checkForRepaint = !needsSimplifiedNormalFlowLayout() ? std::optional { LayoutRepainter::CheckForRepaint::No } : std::nullopt;
     auto repainter = LayoutRepainter { *this, checkForRepaint };
 
-    LayoutStateMaintainer statePusher(*this, locationOffset(), isTransformed() || hasReflection() || writingMode().isBlockFlipped());
+    std::optional<LayoutStateMaintainer> statePusher;
+    statePusher.emplace(*this, locationOffset(), isTransformed() || hasReflection() || writingMode().isBlockFlipped());
     bool didOutOfFlowMovement = false;
     if (needsOutOfFlowMovementLayout()) {
         if (!tryLayoutDoingOutOfFlowMovementOnly())
@@ -797,6 +798,9 @@ bool RenderBlock::simplifiedLayout()
     if (outOfFlowChildNeedsLayout() || canContainFixedPosObjects)
         layoutOutOfFlowBoxes(RelayoutChildren::No, !outOfFlowChildNeedsLayout() && canContainFixedPosObjects ? FixedPositionObjectsOnly::Yes : FixedPositionObjectsOnly::No);
     addOverflowFromOutOfFlowBoxes();
+
+    // As in a full layout, our own state ends before anything is repainted. It includes our location, so with it repaint rects would be off by that.
+    statePusher.reset();
 
     // Transform-origin depends on box size. When simplified layout doesn't change our
     // dimensions, the transform computed in styleChanged() is still valid.

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Changes of positioned boxes and of what is around them, of all kinds that lead to a simplified layout and some that must not. Is everything
+  repainted that has changed? ?step=1 to 6: each cell goes through that many states, one at a time and each with a paint of its own; then the title
+  says "done". Take a screenshot, have the page painted anew as a whole (give the window another size and the old one again; minimizing it is not enough), take another: they have to be the same. A repaint
+  that is missing leaves something of an earlier state in the first one.
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 11px 8px; font: 11px/13px sans-serif; background: #fff; width: 1240px; height: 1500px }
+#all { display: flex; flex-wrap: wrap; gap: 8px; margin: 5px 0 0 7px }
+.cell { width: 146px; height: 128px; background: #eef; position: relative; overflow: hidden; color: #446 }
+.in { margin: 9px 0 0 13px; padding: 6px 0 0 5px } .rel { position: relative; width: 100px; height: 70px; background: #dde }
+.abs { position: absolute; left: 6px; top: 8px; width: 30px; height: 20px; background: #c40 } .flow { width: 40px; height: 16px; background: #2a7 }
+</style>
+<div id="all"></div>
+<script>
+const step = +(new URLSearchParams(location.search).get("step") ?? 6), all = document.getElementById("all"), cells = [];
+const abs = '<div class="in"><div class="rel"><div class="abs"></div></div></div>', q = (cell, s) => cell.querySelector(s);
+// name, content, and what is done in state n (1 to 6)
+function cell(name, html, change) { const c = document.createElement("div"); c.className = "cell"; c.innerHTML = name + html; all.append(c); cells.push([c, change]); }
+const wave = [0, 40, 10, 55, 0, 25, 60];
+cell("moved by left", abs, (c, n) => q(c, ".abs").style.left = `${wave[n]}px`);
+cell("moved by top", abs, (c, n) => q(c, ".abs").style.top = `${wave[n]}px`);
+cell("moved up and left", abs, (c, n) => { q(c, ".abs").style.left = `${-wave[n] / 4}px`; q(c, ".abs").style.top = `${-wave[n] / 5}px`; });
+cell("grows and shrinks", abs, (c, n) => { q(c, ".abs").style.width = `${10 + wave[n]}px`; q(c, ".abs").style.height = `${60 - wave[n]}px`; });
+cell("by right and bottom", abs, (c, n) => { const s = q(c, ".abs").style; s.left = s.top = "auto"; s.right = `${wave[n]}px`; s.bottom = `${wave[n] / 2}px`; });
+cell("out of its parent", abs, (c, n) => { q(c, ".abs").style.left = `${70 + wave[n]}px`; q(c, ".abs").style.top = `${50 + wave[n] / 2}px`; });
+cell("transform", abs, (c, n) => q(c, ".abs").style.transform = `translate(${wave[n]}px, ${wave[n] / 2}px) rotate(${n * 20}deg)`);
+cell("container transformed", '<div class="in" style="transform:rotate(8deg) scale(.9)"><div class="rel"><div class="abs"></div></div></div>', (c, n) => q(c, ".abs").style.left = `${wave[n]}px`);
+cell("scrolled container", '<div class="in"><div class="rel" style="overflow:auto"><div style="height:200px;background:linear-gradient(#fff,#8ac)"></div><div class="abs"></div></div></div>', (c, n) => { q(c, ".rel").scrollTop = n * 7; q(c, ".abs").style.top = `${20 + wave[n]}px`; });
+cell("scroll bars come and go", '<div class="in"><div class="rel" style="overflow:auto"><div class="abs"></div><div class="flow"></div></div></div>', (c, n) => q(c, ".abs").style.top = n % 2 ? "120px" : "10px");
+cell("right to left", `<div dir="rtl">${abs}</div>`, (c, n) => { const s = q(c, ".abs").style; s.left = "auto"; s.right = `${wave[n]}px`; });
+cell("vertical text", '<div class="in" style="writing-mode:vertical-rl;height:90px"><div class="rel">text<div class="abs"></div></div>more</div>', (c, n) => q(c, ".abs").style.top = `${wave[n]}px`);
+cell("columns", '<div class="in" style="columns:2;height:80px"><div style="height:60px;background:#cdd"></div><div class="rel" style="width:50px"><div class="abs"></div></div></div>', (c, n) => q(c, ".abs").style.top = `${wave[n]}px`);
+cell("sticky", '<div class="in"><div class="rel" style="overflow:auto"><div class="flow" style="position:sticky;top:0"></div><div style="height:180px;background:linear-gradient(#fff,#a8c)"></div></div></div>', (c, n) => { q(c, ".rel").scrollTop = n * 12; q(c, ".flow").style.top = `${n * 3}px`; });
+cell("fixed in a transform", '<div class="in" style="transform:translate(3px,2px)"><div class="rel"><div class="abs" style="position:fixed"></div></div></div>', (c, n) => { q(c, ".abs").style.left = `${20 + wave[n]}px`; q(c, ".abs").style.top = `${20 + wave[n] / 2}px`; });
+cell("flex", '<div class="in" style="display:flex;gap:5px"><div class="flow"></div><div class="rel" style="width:70px"><div class="abs"></div></div></div>', (c, n) => q(c, ".abs").style.left = `${wave[n]}px`);
+cell("grid", '<div class="in" style="display:grid;grid-template-columns:30px 80px"><div class="flow"></div><div class="rel" style="width:70px"><div class="abs"></div></div></div>', (c, n) => q(c, ".abs").style.width = `${10 + wave[n]}px`);
+cell("table", '<div class="in"><table cellpadding=4><tr><td>cell<td style="position:relative;width:70px;height:60px;background:#dde"><div class="abs"></div></table></div>', (c, n) => q(c, ".abs").style.left = `${wave[n]}px`);
+cell("the parent moves, too", abs, (c, n) => { q(c, ".in").style.marginLeft = `${13 + wave[n] / 4}px`; q(c, ".abs").style.left = `${wave[n]}px`; });
+cell("what is below moves", '<div class="in"><div class="flow"></div><div class="rel" style="height:40px"><div class="abs"></div></div>text</div>', (c, n) => { q(c, ".flow").style.height = `${8 + wave[n] / 3}px`; q(c, ".abs").style.top = `${wave[n] / 3}px`; });
+cell("shadow, outline, blur", abs, (c, n) => { const s = q(c, ".abs").style; s.left = `${15 + wave[n]}px`; s.boxShadow = "0 0 8px #000"; s.outline = "3px solid #06c"; s.outlineOffset = "4px"; s.filter = n % 2 ? "blur(2px)" : ""; });
+cell("text in it", '<div class="in"><div class="rel"><div class="abs" style="width:auto;height:auto;color:#fff">a</div></div></div>', (c, n) => q(c, ".abs").textContent = "words ".repeat(n % 3 + 1));
+cell("static position", '<div class="in"><div class="rel" style="position:static"><div class="flow"></div><div class="abs" style="left:auto;top:auto"></div></div></div>', (c, n) => { q(c, ".flow").style.height = `${10 + wave[n] / 2}px`; });
+cell("comes and goes", abs, (c, n) => q(c, ".abs").style.display = n % 2 ? "none" : "block");
+const frame = () => new Promise(done => requestAnimationFrame(() => setTimeout(done, 60)));
+(async () => {
+    await new Promise(done => addEventListener("load", () => setTimeout(done, 300)));
+    for (let n = 1; n <= step; n++)
+        for (const [c, change] of cells) { change(c, n); await frame(); } // one at a time, or a neighbour's repaint could cover for a missing one
+    await new Promise(done => setTimeout(done, 400));
+    document.title = "done";
+})();
+</script>
