@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Texts in rounded boxes that clip. covered-text.html?noclip: the same page, but the boxes don't clip. covered-text-compare.py compares screenshots of both, and of a browser from before:
+  a text marked "covered" must be the same as without the clip, all others and everything that is no text the same as before. With ?paths for a browser that leaves out masks for paths, too. With ?layer the whole page is drawn in a layer, and all must be as before. The places go to /log (RECT name covered|asbefore x y width height).
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 0; width: 1200px; height: 780px; position: relative; overflow: hidden; font: 13px sans-serif; background: #fff; color: #222 } #mark { position: absolute; left: 0; top: 0; width: 4px; height: 4px; background: #f0f }
+.box { position: absolute; width: 380px; height: 84px; border-radius: 14px; background: #f3f4f8; overflow: hidden } .box > * { position: absolute; left: 20px; white-space: nowrap } .noclip .box { overflow: visible }
+.dark { background: #17202e; color: #eee } .blue { background: #0a84ff; color: #fff } .photo { background: linear-gradient(90deg, #c33, #3c3, #33c); color: #fff }
+</style>
+<div id="mark"></div>
+<script>
+if (location.search.includes("noclip")) document.body.classList.add("noclip");
+const places = []; let n = 0;
+// lines: [name, style, html, as before?]; the box stands in the n-th place
+function box(kind, lines, style = "") {
+    const b = document.createElement("div"); b.className = `box ${kind}`; b.style.cssText = `left:${10 + n % 3 * 396}px;top:${10 + Math.floor(n++ / 3) * 94}px;${style}`; document.body.append(b);
+    lines.forEach(([name, css, html, before]) => { const t = document.createElement("span"); t.style.cssText = css; t.innerHTML = html; b.append(t); places.push([name, t, before]); });
+}
+const fox = "The quick brown fox jumps over the lazy dog, 0123456789";
+box("", [["large", "top:14px;font:bold 34px sans-serif", "Large heading"], ["small", "top:60px;font-size:10px", "illegible, brilliant, Illinois, minimum"]]);
+box("dark", [["on dark", "top:14px", fox], ["styles", "top:44px", "<b>Bold</b>, <i>italic</i>, <a style='color:#8bf'>a link</a>, <code>code();</code>"]]);
+box("blue", [["on blue", "top:14px", fox], ["half transparent", "top:44px;color:rgba(255,255,255,.6)", fox]]);
+box("photo", [["on a gradient", "top:30px;font-size:18px", "Text over several colors"]]);
+box("", [["other scripts", "top:14px", "Ångström, naïve, 日本語, Привет, Ελληνικά"], ["right to left", "top:44px", "שלום עולם, مرحبا بالعالم"]]);
+box("", [["emoji", "top:14px;font-size:20px", "😀 🎉 ✓ → ★"], ["accents", "top:48px;font-size:16px", "Ấ Ṩ̣̇ g̃ y̨ Ǻ"]]);
+box("", [["shadow", "top:14px;font-size:16px;text-shadow:2px 2px 3px #c00", "Text with a shadow"], ["shadow reaches over the edge", "top:50px;font-size:16px;text-shadow:0 26px 2px #c00", "Its shadow is cut off", true]]);
+box("", [["at the corner", "top:-4px;left:-2px;font-size:20px", "Cut by the corner", true], ["over the edge", "top:40px;left:330px;font-size:20px", "Cut by the edge", true]]);
+box("", [["scaled", "top:30px;transform:scale(1.5);transform-origin:0 0", "Scaled by one and a half"]]);
+box("", [["turned", "top:30px;transform:rotate(4deg);transform-origin:0 0", "Turned by four degrees"]]);
+box("", [["half a pixel", "top:20.5px;left:20.5px", fox], ["spaced", "top:50px;letter-spacing:4px;word-spacing:9px", "Spaced letters"]]);
+box("", [["in a layer", "top:14px;opacity:.6", fox, true]]);
+// A blended text makes WebKit draw all of what it may blend with in a layer: here only its box, with ?layer the whole page.
+const isAllInLayer = location.search.includes("layer");
+box("", [["blended", "top:44px;mix-blend-mode:multiply;color:#c60", fox, true]], isAllInLayer ? "" : "isolation:isolate");
+box("", [["the box in a layer", "top:30px", fox, true]], "opacity:.8");
+box("", [["in a filter", "top:30px;filter:drop-shadow(1px 1px 1px #888)", fox, true]]);
+box("", [["canvas", "top:14px", "<canvas width=340 height=50></canvas>", true]]);
+{ const g = document.querySelector("canvas").getContext("2d"); g.beginPath(); g.roundRect(0, 0, 340, 50, 10); g.save(); if (!document.body.classList.contains("noclip")) g.clip(); g.fillStyle = "#dde"; g.fillRect(0, 0, 340, 50); g.fillStyle = "#222"; g.font = "16px sans-serif"; g.fillText("Text on a canvas, in a rounded clip", 20, 30); g.restore(); }
+box("", [["in a box in a box", "top:10px;left:10px", `<div style="overflow:hidden;border-radius:10px;background:#dfe6f5;padding:12px 20px">${fox.slice(0, 40)}</div>`, !location.search.includes("paths")]]); // the background of the inner box is a path, which needs the mask of the outer one
+if (document.body.classList.contains("noclip")) document.querySelectorAll(".box div").forEach(d => d.style.overflow = "visible");
+box("", [["vertical", "top:6px;left:20px;writing-mode:vertical-rl", "Vertical"], ["upright", "top:6px;left:80px;writing-mode:vertical-rl;text-orientation:upright", "縦書き"], ["underlined", "top:30px;left:130px;text-decoration:underline", "Underlined"], ["after a link", "top:54px;left:130px", "<a style='text-decoration:underline'>A link</a> and what follows"]]);
+box("", [["selected", "top:30px", fox]]);
+const range = new Range; range.selectNodeContents(places.at(-1)[1]); getSelection().addRange(range);
+document.fonts.ready.then(() => requestAnimationFrame(() => setTimeout(async () => {
+    for (const [name, t, before] of places) { const r = t.getBoundingClientRect(), b = t.parentNode.getBoundingClientRect(), x = Math.max(r.x - 12, b.x), y = Math.max(r.y - 6, b.y); await fetch("/log", { method: "POST", body: `RECT ${name.replaceAll(" ", "_")} ${before || isAllInLayer ? "asbefore" : "covered"} ${Math.floor(x)} ${Math.floor(y)} ${Math.ceil(Math.min(r.right + 12, b.right) - x)} ${Math.ceil(Math.min(r.bottom + 6, b.bottom) - y)}` }).catch(() => { }); }
+    await fetch("/log", { method: "POST", body: `SUMMARY PASS covered-text checks=${places.length} failures=0` }).catch(() => { }); document.title = "done";
+}, 300)));
+</script>

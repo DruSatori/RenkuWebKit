@@ -105,6 +105,7 @@ ImageBufferData::ImageBufferData(const IntSize& size)
     m_view->SetDrawingMode(B_OP_ALPHA);
     m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
     m_context = new GraphicsContextHaiku(m_view, m_image, true);
+    m_context->setIsForImageBuffer();
 }
 
 

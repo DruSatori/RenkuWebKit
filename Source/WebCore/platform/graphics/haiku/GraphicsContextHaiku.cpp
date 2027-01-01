@@ -477,7 +477,7 @@ void GraphicsContextHaiku::addWaitingCall(WaitingCall&& waiting)
 {
     static constexpr size_t mostWaitingCalls = 1024;
     if (m_waitingCalls.isEmpty())
-        m_replayedCalls = 0;
+        m_replayedCalls = m_replayedTextCalls = 0;
     if (m_waitingCalls.size() >= mostWaitingCalls)
         sendWaitingCalls();
     m_waitingCalls.append(WTF::move(waiting));
@@ -641,14 +641,15 @@ bool GraphicsContextHaiku::RoundedClip::covers(const FloatRect& drawn) const
 // after which everything is handed over once, and the drawings that follow go to the view directly.
 // Masks that were sent already stay. What the drawing itself changes in the state is noted and waits, too.
 //
-// Only for rectangles and bitmaps, which come out the same with a full mask and without one. In app_server text
-// loses its subpixel antialiasing under a mask, and shapes with curves are moved by a part of a pixel.
+// Rectangles and bitmaps come out the same with a full mask and without one. Text does not: app_server cannot do subpixel
+// antialiasing under a mask. Without it the text looks as it does where nothing is clipped (see drawsOnPage()).
+// Not for shapes with curves, which would change in the same way.
 GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, const FloatRect& bounds, Kind kind)
     : m_context(context)
 {
     // With other operators, a layer to blend or a shadow, more is touched than the bounds.
     auto& waiting = context.m_waitingCalls;
-    if (waiting.isEmpty() || context.m_keptCalls || context.hasDropShadow() || context.compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal }) {
+    if (waiting.isEmpty() || context.m_keptCalls || (context.hasDropShadow() && kind != Kind::Text) || context.compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal }) {
         context.willDraw();
         return;
     }
@@ -666,11 +667,13 @@ GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, 
     }
     static constexpr size_t mostReplayedCalls = 64; // see Tools/haiku-tests/clips/many-in-box.html
     if (kind != Kind::Video) { // It is one drawing, and its mask is the dearest.
-        if (context.m_replayedCalls + waiting.size() > mostReplayedCalls) {
+        static constexpr size_t mostReplayedTextCalls = 4096;
+        size_t& replayedCalls = kind == Kind::Text ? context.m_replayedTextCalls : context.m_replayedCalls;
+        if (replayedCalls + waiting.size() > (kind == Kind::Text ? mostReplayedTextCalls : mostReplayedCalls)) {
             context.willDraw();
             return;
         }
-        context.m_replayedCalls += waiting.size();
+        replayedCalls += waiting.size();
     }
 
     auto kept = std::exchange(waiting, { });
@@ -1434,10 +1437,18 @@ void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
     float thickness, const std::span<const FloatSegment> widths, bool printing,
     bool, WebCore::StrokeStyle style)
 {
-    willDraw();
     HGTRACE(("drawLinesForText: (--todo print values)\n"));
     if (widths.empty() || style == WebCore::StrokeStyle::NoStroke)
         return;
+
+    // As the text itself. A mask that is sent for the line under a link stays for all of the text behind it.
+    std::optional<DrawingScope> drawing;
+    if (drawsOnPage() && !hasDropShadow()) {
+        FloatRect drawn(point, FloatSize(widths.back().end, thickness));
+        drawn.inflate(std::max(thickness, 1.f) + 1);
+        drawing.emplace(*this, drawn, DrawingScope::Kind::Text);
+    } else
+        willDraw();
 
     Color lineColor(strokeColor());
     FloatRect bounds = computeLineBoundsAndAntialiasingModeForText(

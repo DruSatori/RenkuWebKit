@@ -211,20 +211,30 @@ public:
     bool mayAddMaskClip();
     void clipToBox(const FloatRect&);
     void sendWaitingCalls() const;
+    bool isWaiting() const { return !m_waitingCalls.isEmpty(); } // without that there is no need to know the bounds
+    // And not on a layer, a canvas or the bitmap of a filter. Without a mask app_server uses subpixel antialiasing, whatever is below. Its
+    // colors are only right on something opaque.
+    bool drawsOnPage() const { return !m_isForImageBuffer && m_layers.isEmpty(); }
+    void setIsForImageBuffer() { m_isForImageBuffer = true; }
     // For a drawing call that touches nothing outside of bounds: instead of willDraw(), as long as it lives. Leaves out the
     // waiting masks if each of them covers all of bounds.
     class DrawingScope {
         WTF_MAKE_NONCOPYABLE(DrawingScope);
     public:
-        enum class Kind : uint8_t { Shape, Video }; // Video: sees to rounded clips itself, wherever it is
+        // Text: bounds contain its shadow, if there is one. And it has a limit of its own for repeated calls, as it looks different under a
+        // mask: a box should not have both.
+        // Video: sees to rounded clips itself, wherever it is.
+        enum class Kind : uint8_t { Shape, Text, Video };
         DrawingScope(GraphicsContextHaiku&, const FloatRect& bounds, Kind = Kind::Shape);
         ~DrawingScope();
     private:
         GraphicsContextHaiku& m_context;
         unsigned m_pushedStates { 0 }; // none: the drawing goes to the view as it is
     };
+    bool m_isForImageBuffer { false };
     std::optional<Vector<WaitingCall>> m_keptCalls; // what waits, while a DrawingScope leaves out some of it
     size_t m_replayedCalls { 0 }; // by DrawingScopes since something waits
+    size_t m_replayedTextCalls { 0 }; // likewise for text
     mutable Vector<WaitingCall> m_waitingCalls; // for m_view
 
     CachedState m_cached;
