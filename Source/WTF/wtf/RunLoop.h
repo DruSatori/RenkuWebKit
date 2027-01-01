@@ -58,8 +58,6 @@
 
 #if USE(HAIKU_EVENT_LOOP)
 #include <Handler.h>
-
-class BLooper;
 #endif
 
 #if USE(GENERIC_EVENT_LOOP)
@@ -69,6 +67,10 @@ class BLooper;
 namespace WTF {
 
 template<typename, CanBeGCThread> class ThreadSpecific;
+
+#if USE(HAIKU_EVENT_LOOP)
+class LoopHandler;
+#endif
 
 #if USE(GLIB_EVENT_LOOP)
 class ActivityObserver;
@@ -411,8 +413,7 @@ private:
     int m_nestedLoopLevel { 0 };
     std::atomic<bool> m_shouldStop { false };
 #elif USE(HAIKU_EVENT_LOOP)
-    BLooper* m_looper;
-    BHandler* m_handler;
+    LoopHandler* m_handler;
     friend class LoopHandler;
 #elif USE(GENERIC_EVENT_LOOP)
     void scheduleWithLock(TimerBase::ScheduledTask&) WTF_REQUIRES_LOCK(m_loopLock);

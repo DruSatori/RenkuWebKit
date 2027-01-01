@@ -28,6 +28,7 @@
 
 #include "AuxiliaryProcessMain.h"
 #include "NetworkProcess.h"
+#include <wtf/WTFProcess.h>
 
 namespace WebKit {
 
@@ -35,7 +36,8 @@ class NetworkProcessMainHaiku: public AuxiliaryProcessMainBase<NetworkProcess> {
 public:
     void platformFinalize() override
     {
-        /*process().destroySession(PAL::SessionID::defaultSessionID());*/
+        // Other threads are still running, so don't return to main(): exit() would run global destructors under them.
+        terminateProcess(EXIT_SUCCESS);
     }
 };
 
