@@ -235,6 +235,7 @@ Result paintRounded(BBitmap& source, RoundedCase one, Way way)
     }
     static auto& painter = *new WebCore::RoundedClipPainterHaiku; // Its bitmap cannot be deleted after the BApplication.
     Result result;
+    bool isFirst = true;
     auto once = [&](const BRect* repaint) {
         masked->PushState();
         if (repaint)
@@ -269,9 +270,17 @@ Result paintRounded(BBitmap& source, RoundedCase one, Way way)
             masked->PopState();
             masked->PopState();
         } else {
-            result.isUndone = way == Way::Split && painter.draw(*masked, *plain, source, one.rect, one.clips);
-            if (!result.isUndone)
+            // Of a piece that the clipping leaves nothing of, draw() has nothing to say. For all others it has to be the same.
+            BRegion clipping;
+            masked->GetClippingRegion(&clipping);
+            const bool isDrawn = way == Way::Split && painter.draw(*masked, *plain, source, one.rect, one.clips);
+            if (!isDrawn)
                 WebCore::drawVideoBitmap(*masked, source, one.rect);
+            if (clipping.CountRects()) {
+                result.isUndone = isDrawn && (isFirst || result.isUndone);
+                isFirst = false;
+            } else if (isDrawn)
+                failures++, printf("FAIL: %s: draw() says that it drew where nothing is to be drawn\n", one.name.c_str());
         }
         if (masked->Transform() != before || masked->DrawingMode() != B_OP_ALPHA || plain->DrawingMode() != B_OP_COPY || !plain->TransformTo(B_VIEW_COORDINATES).IsIdentity())
             failures++, printf("FAIL: %s: the views' state is not restored\n", one.name.c_str());
@@ -387,6 +396,7 @@ void runSquare()
         double zoom { 1 };
         std::function<void(BView&)> clip { }; // In view pixels, before the transform.
         std::function<bool(int, int)> isVisible { [](int, int) { return true; } };
+        bool isLeftToOthers { false }; // draw() has to return false, and to draw nothing.
     };
     std::vector<BRect> pieces;
     for (int y = 0; y < height; y += 37) {
@@ -405,6 +415,8 @@ void runSquare()
         { "zoomed 1.5 times", BRect(10, 10, 169, 129), { }, 13, 7, 1.5 },
         { "with a rectangle to clip to", BRect(10, 10, 329, 249), { }, 0, 0, 1, [](BView& v) { v.ClipToRect(BRect(15, 12, 200, 245)); }, [](int x, int y) { return x >= 15 && x <= 200 && y >= 12 && y <= 245; } },
         { "with a hole in the clipping", BRect(10, 10, 329, 249), { }, 0, 0, 1, [](BView& v) { v.ClipToInverseRect(BRect(12, 12, 60, 60)); }, [](int x, int y) { return x < 12 || x > 60 || y < 12 || y > 60; } },
+        // What a clipping region that could not be read looks like, too: draw() must not say that it drew.
+        { "with nothing left by the clipping", BRect(10, 10, 329, 249), { }, 0, 0, 1, [](BView& v) { v.ClipToRect(BRect()); }, [](int, int) { return false; }, true },
     };
     static auto& painter = *new WebCore::RoundedClipPainterHaiku;
     BBitmap* source = makeSource(160, 120, Pattern::Noise);
@@ -463,7 +475,7 @@ void runSquare()
             }
         }
         target.Unlock();
-        const bool isRight = isDrawn && most <= 1 && !wrongAlpha && !wrongOutside; // 1: a scaler that starts elsewhere rounds differently.
+        const bool isRight = isDrawn != one.isLeftToOthers && most <= 1 && !wrongAlpha && !wrongOutside; // 1: a scaler that starts elsewhere rounds differently.
         failures += !isRight;
         printf("%s: square, %s: drawn %d, largest difference %d, %d not opaque, %d changed outside\n", isRight ? "PASS" : "FAIL", one.name, isDrawn, most, wrongAlpha, wrongOutside);
     }

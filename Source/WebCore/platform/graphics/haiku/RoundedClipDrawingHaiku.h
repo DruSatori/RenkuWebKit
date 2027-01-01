@@ -56,6 +56,9 @@ public:
         split(*place, clips, inside, rim);
         BRegion clipping;
         masked.GetClippingRegion(&clipping); // In view pixels, whatever the transform.
+        // Nothing to draw, or app_server did not answer: BView does not say which. The usual way does not need to know.
+        if (!clipping.CountRects())
+            return false;
         inside.IntersectWith(&clipping);
         rim.IntersectWith(&clipping);
         m_tiles.clear();
