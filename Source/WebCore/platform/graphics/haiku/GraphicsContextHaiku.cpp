@@ -32,6 +32,7 @@
 
 #include "AffineTransform.h"
 #include "Color.h"
+#include "ColorInterpolation.h"
 #include "DisplayListRecorder.h"
 #include "Gradient.h"
 #include "ImageBuffer.h"
@@ -1001,11 +1002,82 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
     fillRectWithColor(rect, state().fillBrush().color());
 }
 
-void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
+// Conic gradients are painted here and not by app_server: for years it has ignored their angle and run the colors half way around and
+// back, and a version that is right takes another angle. This is the same with each.
+void GraphicsContextHaiku::fillRectWithConicGradient(const FloatRect& rect, const Gradient& gradient, const Gradient::ConicData& data, const AffineTransform& gradientSpaceTransform)
+{
+    const FloatRect visible = intersection(rect, clipBounds());
+    const auto inverse = gradientSpaceTransform.inverse();
+    const auto& stops = gradient.stops().stops();
+    if (visible.isEmpty() || !inverse || stops.isEmpty())
+        return;
+
+    // A page decides about these numbers, and below they become sizes and places in a table.
+    const AffineTransform transform = getCTM();
+    const double scaleX = transform.xScale(), scaleY = transform.yScale();
+    const double numbers[] = { visible.x(), visible.y(), visible.width(), visible.height(), scaleX, scaleY, data.point0.x(), data.point0.y(), data.angleRadians,
+        inverse->a(), inverse->b(), inverse->c(), inverse->d(), inverse->e(), inverse->f() };
+    if (!std::ranges::all_of(numbers, [](double number) { return std::isfinite(number); }))
+        return;
+
+    // A pixel of the bitmap for each of the target, as far as that is turned or skewed about as many.
+    constexpr float longest = 4096;
+    const int width = std::clamp<float>(std::ceil(visible.width() * scaleX), 1, longest);
+    const int height = std::clamp<float>(std::ceil(visible.height() * scaleY), 1, longest);
+    Ref bitmap = adoptRef(*new BitmapRef(BRect(0, 0, width - 1, height - 1), 0, B_RGBA32));
+    if (!bitmap->IsValid())
+        return;
+
+    // The colors of a full turn, at least two for each pixel along the edge.
+    Vector<uint32_t> colors(std::max(256, 4 * (width + height)));
+    size_t next = 0; // the first stop behind the color
+    for (size_t i = 0; i < colors.size(); i++) {
+        const float offset = (i + 0.5f) / colors.size();
+        while (next < stops.size() && stops[next].offset <= offset)
+            next++;
+        rgb_color color;
+        if (!next)
+            color = stops.first().color;
+        else if (next == stops.size())
+            color = stops.last().color;
+        else {
+            const auto& from = stops[next - 1];
+            const auto& to = stops[next];
+            const float part = (offset - from.offset) / (to.offset - from.offset);
+            color = interpolateColors(gradient.colorInterpolationMethod(), from.color, 1 - part, to.color, part);
+        }
+        colors[i] = static_cast<uint32_t>(color.alpha) << 24 | color.red << 16 | color.green << 8 | color.blue;
+    }
+
+    // From the bitmap's pixels to the gradient, in which the angle is clockwise from the top.
+    AffineTransform toGradient = *inverse;
+    toGradient.translate(visible.location());
+    toGradient.scale(visible.width() / width, visible.height() / height);
+    const float start = data.angleRadians / radiansPerTurnFloat - 0.25f;
+    for (int y = 0; y < height; y++) {
+        auto* pixels = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(bitmap->Bits()) + y * bitmap->BytesPerRow());
+        for (int x = 0; x < width; x++) {
+            const FloatPoint point = toGradient.mapPoint(FloatPoint(x + 0.5f, y + 0.5f));
+            const float turn = std::atan2(point.y() - data.point0.y(), point.x() - data.point0.x()) / radiansPerTurnFloat - start;
+            if (!std::isfinite(turn)) { // large numbers may still have become too large for a float
+                pixels[x] = 0;
+                continue;
+            }
+            pixels[x] = colors[std::min<size_t>((turn - std::floor(turn)) * colors.size(), colors.size() - 1)];
+        }
+    }
+    drawBitmap(bitmap.ptr(), visible, FloatRect(0, 0, width, height), { compositeOperation(), compositeMode().blendMode });
+}
+
+void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::Gradient& g, const WebCore::AffineTransform& gradientSpaceTransform, RequiresClipToRect)
 {
     DrawingScope drawing(*this, r);
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, r);
+    if (auto* conic = std::get_if<Gradient::ConicData>(&g.data())) {
+        fillRectWithConicGradient(r, g, *conic, gradientSpaceTransform);
+        return;
+    }
     // No ClipToRect: FillRect already stays inside r, and an unbalanced ClipToRect here
     // clipped every later draw in this context to r.
 
@@ -1179,6 +1251,14 @@ void GraphicsContextHaiku::fillPath(const Path& path)
 #endif
     HGTRACE(("fillPath: (--todo print values)\n"));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, path.fastBoundingRect());
+    if (RefPtr gradient = fillGradient()) {
+        if (auto* conic = std::get_if<Gradient::ConicData>(&gradient->data())) {
+            GraphicsContextStateSaver stateSaver(*this);
+            clipPath(path, fillRule());
+            fillRectWithConicGradient(path.fastBoundingRect(), *gradient, *conic, fillGradientSpaceTransform());
+            return;
+        }
+    }
     m_view->SetFillRule(fillRule() == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
     m_view->MovePenTo(B_ORIGIN);
 

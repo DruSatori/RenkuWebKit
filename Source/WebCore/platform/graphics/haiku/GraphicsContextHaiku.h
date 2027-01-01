@@ -32,6 +32,7 @@
 #if USE(HAIKU)
 
 #include "AffineTransform.h"
+#include "Gradient.h"
 #include "GraphicsContext.h"
 #include "RoundedClipHaiku.h"
 
@@ -188,6 +189,7 @@ public:
     template<typename Draw> void eraseForCopy(const Draw&);
     // The shadow of a text or of the line under it, in its final color: the same once more, moved by the offset.
     std::optional<GraphicsDropShadow> textShadow() const;
+    void fillRectWithConicGradient(const FloatRect&, const Gradient&, const Gradient::ConicData&, const AffineTransform& gradientSpaceTransform);
     BitmapRef& fillBitmap(uint32_t color);
     bool readAsync(BitmapRef&);
     void syncAsyncReads();
