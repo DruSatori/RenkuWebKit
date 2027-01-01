@@ -452,6 +452,30 @@ static void zero_fill_pages_with_mte_tag_storage(void* base, size_t size)
 }
 #endif /* PAS_ENABLE_MTE && PAS_OS(DARWIN) */
 
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+static uintptr_t reserved_begin;
+static uintptr_t reserved_end;
+
+void pas_page_malloc_set_reserved_range(uintptr_t begin, uintptr_t end)
+{
+    PAS_ASSERT(!reserved_end);
+    reserved_begin = begin;
+    reserved_end = end;
+}
+
+/* Ranges to commit or decommit may have been merged with neighbors outside of the reserved range. */
+static bool intersect_with_reserved_range(void** ptr, size_t* size)
+{
+    uintptr_t begin = PAS_MAX((uintptr_t)*ptr, reserved_begin);
+    uintptr_t end = PAS_MIN((uintptr_t)*ptr + *size, reserved_end);
+    if (begin >= end)
+        return false;
+    *ptr = (void*)begin;
+    *size = end - begin;
+    return true;
+}
+#endif /* PAS_RESERVED_MEMORY_NEEDS_COMMIT */
+
 void pas_page_malloc_zero_fill(void* base, size_t size, pas_memory_flavor flavor)
 {
     PAS_ASSERT(!pas_memory_flavor_client_owns_permissions(flavor), flavor);
@@ -490,6 +514,15 @@ void pas_page_malloc_zero_fill(void* base, size_t size, pas_memory_flavor flavor
     PAS_UNUSED_PARAM(result_ptr);
     PAS_UNUSED_PARAM(result);
 
+#if PAS_OS(HAIKU)
+    /* A new mapping would split the area of the reserved memory, and that is expensive for a large one. */
+    void* reserved = base;
+    size_t reserved_size = size;
+    if (intersect_with_reserved_range(&reserved, &reserved_size) && reserved_size == size
+        && !madvise(base, size, MADV_DONTNEED))
+        return;
+#endif
+
     PAS_PROFILE(ZERO_FILL_PAGE, base, size, flags, tag);
 #if PAS_ENABLE_MTE && PAS_OS(DARWIN)
     if (PAS_USE_MTE && pas_memory_flavor_needs_mte_tag_storage(flavor)) {
@@ -506,6 +539,26 @@ void pas_page_malloc_zero_fill(void* base, size_t size, pas_memory_flavor flavor
 #endif
 #endif /* PAS_OS(WINDOWS) */
 }
+
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+static bool try_commit_reserved(void* ptr, size_t size)
+{
+    return !intersect_with_reserved_range(&ptr, &size)
+        || !mprotect(ptr, size, PROT_READ | PROT_WRITE);
+}
+
+static void decommit_reserved(void* ptr, size_t size, bool is_part_of_used_page)
+{
+    if (!intersect_with_reserved_range(&ptr, &size))
+        return;
+
+    /* decommit_impl has freed the pages. That has to come first: memory stays set aside for pages that exist, whatever
+       their protection. If any of this fails, the memory is not given back or stays accessible, and committing it again
+       works all the same. Nobody expects decommitted memory to be zero after that. */
+    if (!is_part_of_used_page)
+        mprotect(ptr, size, PROT_NONE);
+}
+#endif /* PAS_RESERVED_MEMORY_NEEDS_COMMIT */
 
 static void commit_impl(void* ptr, size_t size, bool do_mprotect, bool is_symmetric, pas_memory_flavor flavor)
 {
@@ -576,9 +629,20 @@ static void commit_impl(void* ptr, size_t size, bool do_mprotect, bool is_symmet
 
 void pas_page_malloc_commit(void* ptr, size_t size, pas_memory_flavor flavor)
 {
+    bool did_commit = pas_page_malloc_try_commit(ptr, size, flavor);
+    PAS_ASSERT(did_commit);
+}
+
+bool pas_page_malloc_try_commit(void* ptr, size_t size, pas_memory_flavor flavor)
+{
     static const bool do_mprotect = true;
     static const bool is_symmetric = !!PAS_USE_SYMMETRIC_PAGE_ALLOCATION;
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+    if (!try_commit_reserved(ptr, size))
+        return false;
+#endif
     commit_impl(ptr, size, do_mprotect, is_symmetric, flavor);
+    return true;
 }
 
 void pas_page_malloc_commit_without_mprotect(void* ptr, size_t size, bool is_symmetric, pas_memory_flavor flavor)
@@ -686,11 +750,26 @@ static void decommit_impl(void* ptr, size_t size,
     }
 }
 
-void pas_page_malloc_decommit(void* ptr, size_t size, pas_memory_flavor flavor)
+static void decommit(void* ptr, size_t size, pas_memory_flavor flavor, bool is_part_of_used_page)
 {
     static const bool do_mprotect = true;
     static const bool is_symmetric = !!PAS_USE_SYMMETRIC_PAGE_ALLOCATION;
     decommit_impl(ptr, size, do_mprotect, is_symmetric, flavor);
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+    decommit_reserved(ptr, size, is_part_of_used_page);
+#else
+    PAS_UNUSED_PARAM(is_part_of_used_page);
+#endif
+}
+
+void pas_page_malloc_decommit(void* ptr, size_t size, pas_memory_flavor flavor)
+{
+    decommit(ptr, size, flavor, false);
+}
+
+void pas_page_malloc_decommit_part_of_used_page(void* ptr, size_t size, pas_memory_flavor flavor)
+{
+    decommit(ptr, size, flavor, true);
 }
 
 void pas_page_malloc_decommit_without_mprotect(void* ptr, size_t size, bool is_symmetric, pas_memory_flavor flavor)

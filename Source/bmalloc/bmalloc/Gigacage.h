@@ -75,8 +75,8 @@ constexpr size_t maximumCageSizeReductionForSlide = hasCapacityToUseLargeGigacag
 
 
 // In Linux, if `vm.overcommit_memory = 2` is specified, mmap with large size can fail if it exceeds the size of RAM.
-// So we specify GIGACAGE_ALLOCATION_CAN_FAIL = 1.
-#if BOS(LINUX)
+// So we specify GIGACAGE_ALLOCATION_CAN_FAIL = 1. Haiku has limits on address space, too.
+#if BOS(LINUX) || BOS(HAIKU)
 #define GIGACAGE_ALLOCATION_CAN_FAIL 1
 #else
 #define GIGACAGE_ALLOCATION_CAN_FAIL 0

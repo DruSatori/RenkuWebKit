@@ -186,8 +186,12 @@ bool pas_bitfit_allocator_commit_view(pas_bitfit_view* view,
         PAS_ASSERT(view->page_boundary);
         PAS_ASSERT(!view->is_owned);
 
-        pas_page_malloc_commit(
-            view->page_boundary, config->base.page_size, config->base.heap_config_ptr->memory_flavor);
+        if (!pas_page_malloc_try_commit(
+                view->page_boundary, config->base.page_size, config->base.heap_config_ptr->memory_flavor)) {
+            pas_lock_lock(&view->ownership_lock);
+            pas_lock_unlock_conditionally(commit_lock, commit_lock_hold_mode);
+            return false;
+        }
         config->base.create_page_header(
             view->page_boundary,
             pas_page_kind_for_bitfit_variant(config->variant),

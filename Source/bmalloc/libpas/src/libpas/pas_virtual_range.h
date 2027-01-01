@@ -43,6 +43,7 @@ struct pas_virtual_range {
     uintptr_t end;
     pas_lock* lock_ptr;
     pas_memory_flavor memory_flavor;
+    bool is_part_of_used_page;
 };
 
 static inline pas_virtual_range pas_virtual_range_create(uintptr_t begin,
@@ -55,6 +56,7 @@ static inline pas_virtual_range pas_virtual_range_create(uintptr_t begin,
     result.end = end;
     result.lock_ptr = lock_ptr;
     result.memory_flavor = flavor;
+    result.is_part_of_used_page = false;
     return result;
 }
 

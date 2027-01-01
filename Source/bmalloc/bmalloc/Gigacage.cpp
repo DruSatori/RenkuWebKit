@@ -39,9 +39,14 @@
 #include <mach/mach.h>
 #endif
 
+#if BOS(HAIKU)
+#include <sys/mman.h>
+#endif
+
 #if BUSE(LIBPAS)
 #include "pas_mte_config.h"
 #include "iso_heap.h"
+#include "pas_page_malloc.h"
 #endif
 
 #if GIGACAGE_ENABLED
@@ -82,6 +87,21 @@ namespace Gigacage {
 bool disablePrimitiveGigacageRequested = false;
 
 using namespace bmalloc;
+
+#if BOS(HAIKU)
+// The pages of the gigacage are given back with MADV_DONTNEED. Before 2026-12-14 that did nothing in Haiku, but said that
+// it worked. Try it instead of asking for a version, as there are many branches.
+static bool kernelSupportsGigacage()
+{
+    auto* page = static_cast<volatile char*>(tryVMAllocate(vmPageSize()));
+    if (!page)
+        return false;
+    *page = 1;
+    bool isZeroed = !madvise(const_cast<char*>(page), vmPageSize(), MADV_DONTNEED) && !*page;
+    vmDeallocate(const_cast<char*>(page), vmPageSize());
+    return isZeroed;
+}
+#endif
 
 void ensureGigacage()
 {
@@ -134,7 +154,14 @@ void ensureGigacage()
 
             // FIXME: Randomize where this goes.
             // https://bugs.webkit.org/show_bug.cgi?id=175245
+#if BOS(HAIKU)
+            bool isSupported = kernelSupportsGigacage();
+            void* base = isSupported ? tryVMReserve(maxAlignment, totalSize) : nullptr;
+            if (!base)
+                fprintf(stderr, "Warning: running without the gigacage, %s.\n", isSupported ? "could not reserve the address space" : "this kernel is too old for it");
+#else
             void* base = tryVMAllocate(maxAlignment, totalSize, VMTag::JSGigacage);
+#endif
             if (!base) {
                 if (GIGACAGE_ALLOCATION_CAN_FAIL)
                     return;
@@ -163,6 +190,9 @@ void ensureGigacage()
                 g_gigacageConfig.setAllocBasePtr(kind, thisBase);
 
 #if BUSE(LIBPAS)
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+                pas_page_malloc_set_reserved_range(reinterpret_cast<uintptr_t>(thisBase), reinterpret_cast<uintptr_t>(thisBase) + size);
+#endif
                 bmalloc_force_auxiliary_heap_into_reserved_memory(
                     &api::heapForKind(kind),
                     reinterpret_cast<uintptr_t>(thisBase),

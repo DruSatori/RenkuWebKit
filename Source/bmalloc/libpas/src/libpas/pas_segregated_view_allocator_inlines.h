@@ -176,8 +176,15 @@ pas_segregated_view_will_start_allocating(pas_segregated_view view,
                         num_locks_held);
                 }
             
-                pas_page_malloc_commit(exclusive->page_boundary, page_config.base.page_size,
-                                       page_config.base.heap_config_ptr->memory_flavor);
+                if (!pas_page_malloc_try_commit(exclusive->page_boundary, page_config.base.page_size,
+                                                page_config.base.heap_config_ptr->memory_flavor)) {
+                    /* Out of memory. The page is still as decommitting left it, so others may try again. */
+                    if (did_lock_lock)
+                        pas_lock_unlock(&exclusive->commit_lock);
+                    pas_segregated_directory_view_did_become_eligible_at_index(
+                        size_directory_base, exclusive->index);
+                    return NULL;
+                }
                 if (verbose) {
                     pas_log("Creating page header when committing exclusive page, view = %p, "
                             "boundary = %p.\n",

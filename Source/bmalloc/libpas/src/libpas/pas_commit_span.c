@@ -113,17 +113,18 @@ static void decommit(void* base, size_t size, void* arg)
 
     data = arg;
 
+    pas_virtual_range range;
+
     if (verbose)
         pas_log("did_add_first = %d, base = %p, size = %zu\n", data->span->did_add_first, base, size);
 
-    pas_deferred_decommit_log_add_already_locked(
-        data->log,
-        pas_virtual_range_create(
-            (uintptr_t)base,
-            (uintptr_t)base + size,
-            data->span->did_add_first ? NULL : data->commit_lock,
-            data->span->memory_flavor),
-        data->heap_lock_hold_mode);
+    range = pas_virtual_range_create(
+        (uintptr_t)base,
+        (uintptr_t)base + size,
+        data->span->did_add_first ? NULL : data->commit_lock,
+        data->span->memory_flavor);
+    range.is_part_of_used_page = true;
+    pas_deferred_decommit_log_add_already_locked(data->log, range, data->heap_lock_hold_mode);
 }
 
 void pas_commit_span_add_unchanged_and_decommit(pas_commit_span* span,

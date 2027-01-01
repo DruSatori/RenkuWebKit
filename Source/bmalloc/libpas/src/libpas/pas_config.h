@@ -123,6 +123,20 @@
 #endif
 #endif /* PAS_USE_SYMMETRIC_PAGE_ALLOCATION */
 
+/* Set this if the OS sets memory aside for whatever can be accessed, and a large range reserved for a heap therefore
+ * comes without access (see pas_page_malloc_set_reserved_range). pas_page_malloc_commit
+ * then makes it accessible, which fails if there is not enough memory; pas_page_malloc_decommit takes the access
+ * away again. madvise(MADV_DONTNEED) has to free pages at once. Unlike PAS_USE_SYMMETRIC_PAGE_ALLOCATION, this is about reserved memory only, and running out of
+ * memory makes an allocation from the large heap fail instead of crashing.
+ */
+#ifndef PAS_RESERVED_MEMORY_NEEDS_COMMIT
+#if PAS_OS(HAIKU)
+#define PAS_RESERVED_MEMORY_NEEDS_COMMIT 1
+#else
+#define PAS_RESERVED_MEMORY_NEEDS_COMMIT 0
+#endif
+#endif /* PAS_RESERVED_MEMORY_NEEDS_COMMIT */
+
 #define PAS_RISCV __PAS_RISCV
 
 #define PAS_ADDRESS_BITS                 48

@@ -483,7 +483,7 @@
 #endif
 #endif
 
-#if ((BOS(DARWIN) || BOS(LINUX)) && \
+#if ((BOS(DARWIN) || BOS(LINUX) || BOS(HAIKU)) && \
     !BUSE(MIMALLOC) && \
     (BCPU(X86_64) || (BCPU(ARM64) && !defined(__ILP32__) && (!BPLATFORM(IOS_FAMILY) || BPLATFORM(IOS)))))
 #define GIGACAGE_ENABLED 1

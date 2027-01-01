@@ -141,6 +141,27 @@ static void commit_all(
     log->total = 0;
 }
 
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+bool pas_large_free_heap_deferred_commit_log_try_commit_reserved(
+    pas_large_free_heap_deferred_commit_log* log)
+{
+    size_t index;
+
+    for (index = 1; index <= log->impl.size; ++index) {
+        pas_large_virtual_range range = *pas_large_virtual_range_min_heap_get_ptr_by_index(&log->impl, index);
+        if (pas_page_malloc_try_commit((void*)range.begin, pas_large_virtual_range_size(range), range.memory_flavor))
+            continue;
+        /* Part of the one that failed may be committed. */
+        for (; index; --index) {
+            range = *pas_large_virtual_range_min_heap_get_ptr_by_index(&log->impl, index);
+            pas_page_malloc_decommit((void*)range.begin, pas_large_virtual_range_size(range), range.memory_flavor);
+        }
+        return false;
+    }
+    return true;
+}
+#endif
+
 void pas_large_free_heap_deferred_commit_log_commit_all(
     pas_large_free_heap_deferred_commit_log* log,
     pas_physical_memory_transaction* transaction)

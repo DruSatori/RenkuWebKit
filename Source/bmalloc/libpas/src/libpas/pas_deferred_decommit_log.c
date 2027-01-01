@@ -222,7 +222,8 @@ static void decommit_all(pas_deferred_decommit_log* log,
             if (next_range.begin != range.end)
                 break;
 
-            if (next_range.memory_flavor != range.memory_flavor)
+            if (next_range.memory_flavor != range.memory_flavor
+                || next_range.is_part_of_used_page != range.is_part_of_used_page)
                 break;
 
             range.end = next_range.end;
@@ -236,7 +237,10 @@ static void decommit_all(pas_deferred_decommit_log* log,
                         (void*)range.end);
             }
 
-            pas_page_malloc_decommit((void*)range.begin, pas_virtual_range_size(range), range.memory_flavor);
+            if (range.is_part_of_used_page)
+                pas_page_malloc_decommit_part_of_used_page((void*)range.begin, pas_virtual_range_size(range), range.memory_flavor);
+            else
+                pas_page_malloc_decommit((void*)range.begin, pas_virtual_range_size(range), range.memory_flavor);
         }
         
         PAS_ASSERT(end_index);

@@ -56,7 +56,14 @@ PAS_API void pas_large_free_heap_deferred_commit_log_commit_all(
     pas_large_free_heap_deferred_commit_log* log,
     pas_physical_memory_transaction* transaction);
 
-/* Useful for writing tests. */
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+/* Commits what is in the log and leaves the log as it is. If there is not enough memory for all of it, this returns
+   false and nothing stays committed. */
+PAS_API bool pas_large_free_heap_deferred_commit_log_try_commit_reserved(
+    pas_large_free_heap_deferred_commit_log* log);
+#endif
+
+/* Only empties the log and lets go of the lock. Also useful for writing tests. */
 PAS_API void pas_large_free_heap_deferred_commit_log_pretend_to_commit_all(
     pas_large_free_heap_deferred_commit_log* log,
     pas_physical_memory_transaction* transaction);

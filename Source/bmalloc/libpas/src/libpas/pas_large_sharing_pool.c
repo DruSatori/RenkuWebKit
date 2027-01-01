@@ -859,6 +859,19 @@ static bool try_splat_impl(pas_range range,
         }
     }
     
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+    /* This may fail, so it has to happen before any state changes. If it does, the only thing to undo is the splitting,
+       and as no lock is missing, the caller does not try again. */
+    if (command == splat_allocate_and_commit && commit_log->total
+        && !pas_large_free_heap_deferred_commit_log_try_commit_reserved(commit_log)) {
+        pas_large_free_heap_deferred_commit_log_pretend_to_commit_all(commit_log, transaction);
+        merge_if_possible(min_node);
+        if (max_node != min_node)
+            merge_if_possible(max_node);
+        return false;
+    }
+#endif
+
     /* Now change the nodes' states. This may cause us to coalesce. */
     
     if (pas_large_sharing_pool_validate_each_splat) {
@@ -1155,7 +1168,12 @@ bool pas_large_sharing_pool_allocate_and_commit(
             pas_physical_page_sharing_pool_take(
                 commit_log.total, pas_lock_is_held, locks_held, num_locks_held);
             
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+            /* try_splat has done it already. */
+            pas_large_free_heap_deferred_commit_log_pretend_to_commit_all(&commit_log, transaction);
+#else
             pas_large_free_heap_deferred_commit_log_commit_all(&commit_log, transaction);
+#endif
         }
         break;
     }

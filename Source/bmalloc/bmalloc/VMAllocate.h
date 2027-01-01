@@ -275,6 +275,24 @@ inline void vmDeallocate(void* p, size_t vmSize)
     munmap(p, vmSize);
 }
 
+#if BOS(HAIKU)
+// Only addresses, nothing can be accessed. Haiku sets memory aside for what has access, so this takes none, and
+// mprotect() gets it later or fails (see PAS_RESERVED_MEMORY_NEEDS_COMMIT).
+inline void* tryVMReserve(size_t vmAlignment, size_t vmSize)
+{
+    void* mapped = mmap(0, vmAlignment + vmSize, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (mapped == MAP_FAILED)
+        return nullptr;
+    char* begin = static_cast<char*>(mapped);
+    char* aligned = roundUpToMultipleOf(vmAlignment, begin);
+    if (aligned != begin)
+        vmDeallocate(begin, aligned - begin);
+    if (size_t rightExtra = begin + vmAlignment - aligned)
+        vmDeallocate(aligned + vmSize, rightExtra);
+    return aligned;
+}
+#endif
+
 inline void vmRevokePermissions(void* p, size_t vmSize)
 {
     vmValidate(p, vmSize);

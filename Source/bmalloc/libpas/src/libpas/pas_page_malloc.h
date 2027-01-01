@@ -94,6 +94,20 @@ PAS_API void pas_page_malloc_zero_fill(void* base, size_t size, pas_memory_flavo
 PAS_API void pas_page_malloc_commit(void* base, size_t size, pas_memory_flavor flavor);
 PAS_API void pas_page_malloc_decommit(void* base, size_t size, pas_memory_flavor flavor);
 
+/* The same, but committing this again never fails, not even with PAS_RESERVED_MEMORY_NEEDS_COMMIT: the pages go, but
+   the memory stays set aside until all of the page is decommitted. An allocation in a used page has no way to fail. */
+PAS_API void pas_page_malloc_decommit_part_of_used_page(void* base, size_t size, pas_memory_flavor flavor);
+
+#if PAS_RESERVED_MEMORY_NEEDS_COMMIT
+/* Says that this range, which must not be accessible yet, needs committing. There can be one. Other memory reserved for
+   heaps, like that for JavaScriptCore's structures, is accessible from the start. */
+PAS_API void pas_page_malloc_set_reserved_range(uintptr_t begin, uintptr_t end);
+#endif
+
+/* Like pas_page_malloc_commit, but returns false if there is not enough memory, which only happens with
+   PAS_RESERVED_MEMORY_NEEDS_COMMIT. Part of the range may be committed then. */
+PAS_API bool pas_page_malloc_try_commit(void* base, size_t size, pas_memory_flavor flavor);
+
 /* In testing mode, we have commit/decommit mprotect the memory as a way of helping us see if we are
    accidentally reading or writing that memory. But sometimes we use commit/decommit in a way that prevents
    us from making such assertions, like if we allow some reads and writes to decommitted memory in rare

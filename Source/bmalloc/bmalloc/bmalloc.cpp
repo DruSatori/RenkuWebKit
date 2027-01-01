@@ -33,6 +33,7 @@
 #if BENABLE(LIBPAS)
 #include "bmalloc_heap_config.h"
 #include "tagged_bmalloc_heap_utils.h"
+#include "pas_page_malloc.h"
 #include "pas_page_sharing_pool.h"
 #include "pas_platform.h"
 #include "pas_prefault_supply.h"
@@ -145,8 +146,14 @@ void* tryLargeZeroedMemalignVirtual(size_t requiredAlignment, size_t requestedSi
     else
         result = tryMemalign(alignment, size, mode, kind);
 
+#if BOS(HAIKU) && BUSE(LIBPAS)
+    // Knows how to do that without splitting the area of the Gigacage.
+    if (result)
+        pas_page_malloc_zero_fill(result, size, pas_memory_flavor_plain);
+#else
     if (result)
         vmZeroAndPurge(result, size);
+#endif
 
     return result;
 }
