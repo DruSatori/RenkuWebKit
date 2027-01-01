@@ -109,10 +109,10 @@ Seconds RenderingUpdateScheduler::delayUntilNextUpdateIsDue()
 
     auto now = MonotonicTime::now();
     m_updateDueTime = m_lastUpdateDueTime + interval;
-    // Too late for that, or nothing was updated for a while: start anew. A display would let us wait for half an interval
-    // on average. When updates take longer than the interval, this is the time that input, timers and network get.
+    // Too late for that: start anew. When updates take longer than the interval, this is the time that input, timers and
+    // network get, so wait a full interval. A page at rest does not need that, and the answer to a key should come soon.
     if (m_updateDueTime <= now)
-        m_updateDueTime = now + interval / 2;
+        m_updateDueTime = now + (now - page->lastRenderingUpdateEndTimestamp() < interval ? interval : interval / 2);
     return m_updateDueTime - now;
 }
 
