@@ -31,6 +31,7 @@
 #include <Messenger.h>
 #include <OS.h>
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <stdio.h>
 #include <wtf/Lock.h>
@@ -42,15 +43,18 @@ the main thread, which already has a BApplication on it. So,
 
 * If we're on the main thread, we attach the BHandler to the existing
   BApplication, or
-* If we're on a new thread, we create a new BLooper ourselves and attach the
-  BHandler to it.
-
-Either way, the RunLoop should then be ready to handle messages sent to it.
+* On all other threads, and in programs without a BApplication, run() waits on a
+  semaphore and does the work itself. A BLooper of our own would not do:
+  BLooper::Quit() calls exit_thread() in the looper's thread, so that run() would
+  never return, and a program without a BApplication would end right there.
+  There is no BHandler on these threads either: libbe's list of handlers is
+  destroyed by exit(), and a thread that ends just then would free from it again.
 
 Timers: each RunLoop's LoopHandler keeps its active timers in a map ordered by
 deadline. A timer thread, spawned on first use, sleeps on a semaphore until the
 earliest deadline, then posts a single 'tmrf' to the handler (a local port
-write; nothing goes through the registrar). The 'tmrf' carries no timer pointer:
+write; nothing goes through the registrar), or wakes our own loop. The 'tmrf'
+carries no timer pointer:
 the handler fires whatever is due in the map at that point, so a stopped,
 restarted or destroyed timer can never be reached through a stale message.
 Only one 'tmrf' is in flight at a time. The map, the thread's bookkeeping and
@@ -67,16 +71,14 @@ static bigtime_t addClamped(bigtime_t time, bigtime_t interval)
     return interval > B_INFINITE_TIMEOUT - time ? B_INFINITE_TIMEOUT : time + interval;
 }
 
-class LoopHandler: public BHandler
+class LoopHandler
 {
     public:
-        LoopHandler()
-            : BHandler("RunLoop")
-        {
-        }
-
         ~LoopHandler()
         {
+            delete m_receiver.load();
+            if (m_loopSem >= 0)
+                delete_sem(m_loopSem);
             if (m_timerThread < 0)
                 return;
             {
@@ -89,24 +91,82 @@ class LoopHandler: public BHandler
             delete_sem(m_timerSem);
         }
 
-        void MessageReceived(BMessage* message) override
+        // Called on the RunLoop thread, whose looper this is.
+        void attachTo(BLooper& looper)
         {
-            if (message->what == 'loop') {
-                RunLoop::currentSingleton().performWork();
-            } else if (message->what == 'tmrf') {
-                fireDueTimers();
-            } else {
-                message->PrintToStream();
-                BHandler::MessageReceived(message);
+            if (!m_receiver)
+                m_receiver = new Receiver(*this);
+            looper.LockLooper();
+            looper.AddHandler(m_receiver.load());
+            looper.UnlockLooper();
+
+            Locker locker { m_timerLock };
+            m_timerTarget = BMessenger(m_receiver.load());
+            wakeTimerThreadIfNeeded();
+        }
+
+        // Null unless attached to a looper.
+        BHandler* receiver() const { return m_receiver; }
+
+        // The loop for threads without a BApplication. May be nested.
+        void runOwnLoop(RunLoop& runLoop)
+        {
+            bool shouldStop = false;
+            bool* outerShouldStop;
+            {
+                Locker locker { m_timerLock };
+                if (m_loopSem < 0) {
+                    m_loopSem = create_sem(0, "RunLoop");
+                    RELEASE_ASSERT(m_loopSem >= 0);
+                }
+                outerShouldStop = std::exchange(m_shouldStop, &shouldStop);
+                m_hasWork = true; // what was dispatched before we were here
+                wakeTimerThreadIfNeeded();
+            }
+
+            for (;;) {
+                bool hasWork;
+                bool hasDueTimers;
+                {
+                    Locker locker { m_timerLock };
+                    if (shouldStop) {
+                        // An outer loop looks at the flags again before it sleeps.
+                        m_shouldStop = outerShouldStop;
+                        return;
+                    }
+                    hasWork = std::exchange(m_hasWork, false);
+                    hasDueTimers = std::exchange(m_hasDueTimers, false);
+                    m_isSleeping = !hasWork && !hasDueTimers;
+                }
+                if (hasWork)
+                    runLoop.performWork();
+                if (hasDueTimers)
+                    fireDueTimers();
+                if (!hasWork && !hasDueTimers) {
+                    while (acquire_sem(m_loopSem) == B_INTERRUPTED) { }
+                }
             }
         }
 
-        // Called on the RunLoop thread once the handler is attached to its looper.
-        void setTimerTarget()
+        // These two return false if the loop isn't ours. They may be called from any thread.
+        bool stopOwnLoop()
         {
             Locker locker { m_timerLock };
-            m_timerTarget = BMessenger(this);
-            wakeTimerThreadIfNeeded();
+            if (!m_shouldStop)
+                return false;
+            *m_shouldStop = true;
+            wakeOwnLoop();
+            return true;
+        }
+
+        bool wakeUpOwnLoop()
+        {
+            Locker locker { m_timerLock };
+            if (!m_shouldStop)
+                return false;
+            m_hasWork = true;
+            wakeOwnLoop();
+            return true;
         }
 
         // May be called from any thread (e.g. JSC's GC thread scheduling heap timers).
@@ -135,6 +195,31 @@ class LoopHandler: public BHandler
         }
 
     private:
+        class Receiver : public BHandler
+        {
+            public:
+                Receiver(LoopHandler& owner)
+                    : BHandler("RunLoop")
+                    , m_owner(owner)
+                {
+                }
+
+                void MessageReceived(BMessage* message) override
+                {
+                    if (message->what == 'loop') {
+                        RunLoop::currentSingleton().performWork();
+                    } else if (message->what == 'tmrf') {
+                        m_owner.fireDueTimers();
+                    } else {
+                        message->PrintToStream();
+                        BHandler::MessageReceived(message);
+                    }
+                }
+
+            private:
+                LoopHandler& m_owner;
+        };
+
         using TimerKey = std::pair<bigtime_t, uint64_t>; // deadline, then start order
 
         void fireDueTimers()
@@ -174,6 +259,14 @@ class LoopHandler: public BHandler
             wakeTimerThreadIfNeeded();
         }
 
+        // Call after setting a flag. The loop looks at the flags before it sleeps, so
+        // the semaphore is only needed, and only released once, while it sleeps.
+        void wakeOwnLoop() WTF_REQUIRES_LOCK(m_timerLock)
+        {
+            if (std::exchange(m_isSleeping, false))
+                release_sem_etc(m_loopSem, 1, B_DO_NOT_RESCHEDULE);
+        }
+
         void wakeTimerThreadIfNeeded() WTF_REQUIRES_LOCK(m_timerLock)
         {
             if (m_timers.empty() || m_timers.begin()->first.first >= m_waitingUntil)
@@ -200,13 +293,18 @@ class LoopHandler: public BHandler
             m_timerLock.lock();
             while (!m_quitting) {
                 bigtime_t deadline = B_INFINITE_TIMEOUT;
-                // Without a target yet (RunLoop::run() not reached) wait for setTimerTarget().
-                if (!m_firePosted && !m_timers.empty() && m_timerTarget.IsValid())
+                // Without a target yet (RunLoop::run() not reached) wait for attachTo() or runOwnLoop().
+                if (!m_firePosted && !m_timers.empty() && (m_shouldStop || m_timerTarget.IsValid()))
                     deadline = m_timers.begin()->first.first;
 
                 if (deadline <= system_time()) {
                     m_firePosted = true;
                     m_waitingUntil = 0; // fireDueTimers() takes over the waking
+                    if (m_shouldStop) {
+                        m_hasDueTimers = true;
+                        wakeOwnLoop();
+                        continue;
+                    }
                     BMessenger target = m_timerTarget;
                     m_timerLock.unlock();
                     // Fails harmlessly once the looper is gone (RunLoop::stop()).
@@ -224,6 +322,7 @@ class LoopHandler: public BHandler
             m_timerLock.unlock();
         }
 
+        std::atomic<BHandler*> m_receiver { nullptr };
         Lock m_timerLock;
         std::map<TimerKey, RunLoop::TimerBase*> m_timers WTF_GUARDED_BY_LOCK(m_timerLock);
         uint64_t m_nextSequence WTF_GUARDED_BY_LOCK(m_timerLock) { 0 };
@@ -231,14 +330,18 @@ class LoopHandler: public BHandler
         bigtime_t m_waitingUntil WTF_GUARDED_BY_LOCK(m_timerLock) { B_INFINITE_TIMEOUT };
         bool m_firePosted WTF_GUARDED_BY_LOCK(m_timerLock) { false };
         bool m_quitting WTF_GUARDED_BY_LOCK(m_timerLock) { false };
+        bool* m_shouldStop WTF_GUARDED_BY_LOCK(m_timerLock) { nullptr }; // of the innermost runOwnLoop()
+        bool m_hasWork WTF_GUARDED_BY_LOCK(m_timerLock) { false };
+        bool m_hasDueTimers WTF_GUARDED_BY_LOCK(m_timerLock) { false };
+        bool m_isSleeping WTF_GUARDED_BY_LOCK(m_timerLock) { false }; // or about to
+        sem_id m_loopSem { -1 };
         sem_id m_timerSem { -1 };
         thread_id m_timerThread { -1 };
 };
 
 
 RunLoop::RunLoop()
-    : m_looper(nullptr)
-    , m_handler(new LoopHandler)
+    : m_handler(new LoopHandler)
 {
 }
 
@@ -250,80 +353,58 @@ RunLoop::~RunLoop()
 
 void RunLoop::run()
 {
-    // Find the looper that we should attach our handler to.
-    BLooper* looper;
-    BLooper* currentLooper = BLooper::LooperForThread(find_thread(NULL));
-    if (currentLooper) {
-        // This thread already has a looper (likely the BApplication looper).
-        // Attach our handler to it.
-        looper = currentLooper;
-    } else {
-        thread_info main_thread;
+    auto& runLoop = currentSingleton();
+
+    // Find the looper that we should attach our handler to. This thread may
+    // already have one (likely the BApplication looper).
+    BLooper* looper = BLooper::LooperForThread(find_thread(NULL));
+    if (!looper && be_app) {
+        // If BApplication has not been started yet and we are on the main
+        // thread, it will almost certainly become this thread's BLooper in the
+        // future.
+        thread_info mainThread;
         int32 cookie = 0;
-        get_next_thread_info(0, &cookie, &main_thread);
-		if (find_thread(NULL) == main_thread.thread) {
-		    if (be_app) {
-		        // BApplication has not been started yet and we are on the main
-		        // thread. This BApplication will almost certainly become this
-		        // thread's BLooper in the future.
-		        looper = be_app;
-		    } else {
-		        // No BApplication on the main thread (e.g. NetworkProcess, which
-		        // doesn't run one) — create our own BLooper, same as we would on
-		        // a secondary thread.
-		        currentSingleton().m_looper = looper = new BLooper();
-		    }
-		} else {
-		    // No existing BLooper or BApplication is on this thread. Let's
-		    // create one and manage its lifecycle.
-		    currentSingleton().m_looper = looper = new BLooper();
-		}
+        get_next_thread_info(0, &cookie, &mainThread);
+        if (find_thread(NULL) == mainThread.thread)
+            looper = be_app;
+    }
+    if (!looper) {
+        runLoop.m_handler->runOwnLoop(runLoop);
+        return;
     }
 
-    looper->LockLooper();
-    looper->AddHandler(currentSingleton().m_handler);
-    looper->UnlockLooper();
-    static_cast<LoopHandler*>(currentSingleton().m_handler)->setTimerTarget();
+    runLoop.m_handler->attachTo(*looper);
 
     // There might already be messages available to process, so lets address
     // those if there are any.
-    currentSingleton().wakeUp();
-
-    if (currentSingleton().m_looper) {
-        // We need to run the looper we created.
-        currentSingleton().m_looper->Loop();
-    }
+    runLoop.wakeUp();
 }
 
 void RunLoop::stop()
 {
-    if (!m_handler->LockLooper())
+    if (m_handler->stopOwnLoop())
         return;
 
-    BLooper* looper = m_handler->Looper();
-    looper->RemoveHandler(m_handler);
+    BHandler* receiver = m_handler->receiver();
+    if (!receiver || !receiver->LockLooper())
+        return;
+
+    BLooper* looper = receiver->Looper();
+    looper->RemoveHandler(receiver);
     looper->Unlock();
-
-    if (m_looper) {
-        // We created the looper that we attached to. We have to stop that as
-        // well.
-        thread_id thread = m_looper->Thread();
-        status_t ret;
-
-        m_looper->PostMessage(B_QUIT_REQUESTED);
-        m_looper = nullptr;
-
-        wait_for_thread(thread, &ret);
-    }
 }
 
 void RunLoop::wakeUp()
 {
+    if (m_handler->wakeUpOwnLoop())
+        return;
+
     // We shouldn't wake up the looper if the RunLoop hasn't been started yet
     // or after it has been shut down. Both of these can be caught simply by
     // checking if there is a Looper available to message in the first place.
-    if (m_handler->Looper())
-        m_handler->Looper()->PostMessage('loop', m_handler);
+    BHandler* receiver = m_handler->receiver();
+    if (receiver && receiver->Looper())
+        receiver->Looper()->PostMessage('loop', receiver);
 }
 
 RunLoop::TimerBase::TimerBase(WTF::Ref<RunLoop>&& runLoop, WTF::ASCIILiteral description)
@@ -340,7 +421,7 @@ RunLoop::TimerBase::~TimerBase()
 void RunLoop::TimerBase::start(Seconds nextFireInterval, bool repeat)
 {
     bigtime_t interval = std::max<bigtime_t>(nextFireInterval.microsecondsAs<bigtime_t>(), 0);
-    static_cast<LoopHandler*>(m_runLoop->m_handler)->schedule(*this, interval, repeat);
+    m_runLoop->m_handler->schedule(*this, interval, repeat);
 }
 
 bool RunLoop::TimerBase::isActive() const
@@ -353,14 +434,16 @@ void RunLoop::TimerBase::stop()
     if (!m_isActive)
         return;
     assertIsCurrent(m_runLoop.get());
-    static_cast<LoopHandler*>(m_runLoop->m_handler)->unschedule(*this);
+    m_runLoop->m_handler->unschedule(*this);
 }
 
 RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
 {
     RunLoop::currentSingleton().performWork();
 
-    if (RunLoop::currentSingleton().m_handler->Looper()->IsMessageWaiting())
+    BHandler* receiver = RunLoop::currentSingleton().m_handler->receiver();
+    BLooper* looper = receiver ? receiver->Looper() : nullptr;
+    if (looper && looper->IsMessageWaiting())
         return CycleResult::Continue;
     else
         return CycleResult::Stop;
