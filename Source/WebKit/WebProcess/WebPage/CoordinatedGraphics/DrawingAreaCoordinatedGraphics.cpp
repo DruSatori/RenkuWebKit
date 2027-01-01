@@ -684,7 +684,16 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     IntRect bounds = m_dirtyRegion.bounds();
     ASSERT(webPage->bounds().contains(bounds));
 
-    IntSize bitmapSize = bounds.size();
+    IntRect bitmapBounds = bounds;
+#if PLATFORM(HAIKU)
+    // app_server fills the first column of a bitmap only in part if a clip to a shape begins left of it, such as that of a rounded box:
+    // white lines stay where something has moved. So there is a column more, which is neither painted nor shown.
+    // Not for a bitmap that begins with the page's first pixel: nothing is moved there, and only then does app_server draw frames sharply.
+    // Can go once app_server is repaired and no system without that is supported (RenkuOS issue 20).
+    if (!bounds.location().isZero())
+        bitmapBounds.shiftXEdgeBy(-1);
+#endif
+    IntSize bitmapSize = bitmapBounds.size();
     float deviceScaleFactor = webPage->corePage()->deviceScaleFactor();
     bitmapSize.scale(deviceScaleFactor);
 #if PLATFORM(HAIKU)
@@ -738,7 +747,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     if (graphicsContext) {
         graphicsContext->save(); // the context is used again next frame
         graphicsContext->applyDeviceScaleFactor(deviceScaleFactor);
-        graphicsContext->translate(-bounds.x(), -bounds.y());
+        graphicsContext->translate(-bitmapBounds.x(), -bitmapBounds.y());
     }
 #else
     auto graphicsContext = bitmap->createGraphicsContext();
@@ -748,7 +757,7 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     }
 #endif
 
-    updateInfo.updateRectBounds = bounds;
+    updateInfo.updateRectBounds = bitmapBounds;
 
     for (const auto& rect : rects) {
         if (graphicsContext) {
