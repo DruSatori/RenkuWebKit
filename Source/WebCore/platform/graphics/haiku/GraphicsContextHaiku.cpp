@@ -456,6 +456,8 @@ template<typename Call> void GraphicsContextHaiku::changeView(Call&& call)
 {
     if (m_waitingCalls.isEmpty()) {
         call(*m_view);
+        if (m_keptCalls) // the state it is made in goes away after the drawing
+            m_keptCalls->append({ std::forward<Call>(call) });
         return;
     }
     addWaitingCall({ std::forward<Call>(call) });
@@ -466,6 +468,8 @@ template<typename Call> void GraphicsContextHaiku::changeView(Call&& call)
 void GraphicsContextHaiku::addWaitingCall(WaitingCall&& waiting)
 {
     static constexpr size_t mostWaitingCalls = 1024;
+    if (m_waitingCalls.isEmpty())
+        m_replayedCalls = 0;
     if (m_waitingCalls.size() >= mostWaitingCalls)
         sendWaitingCalls();
     m_waitingCalls.append(WTF::move(waiting));
@@ -566,7 +570,7 @@ void GraphicsContextHaiku::clipToMask(Function<void(BView&)>&& call, const ClipB
     if (m_cached.clip && !m_cached.clip->IsValid())
         return;
     if (mayAddMaskClip())
-        addWaitingCall({ WTF::move(call) });
+        addWaitingCall({ WTF::move(call), false, true });
     else if (auto rect = box())
         clipToBox(*rect);
 }
@@ -593,6 +597,93 @@ void GraphicsContextHaiku::willDraw() const
     m_hasPendingDrawing = true;
     if (m_bitmap)
         syncAsyncReader(*m_bitmap); // another context may still have to read the old pixels
+}
+
+// Whether the mask is full in every pixel that touches the rectangle. By geometry alone: a corner of the
+// rectangle that is in the box of a rounded corner has to be inside the ellipse, by a pixel, as the pixels
+// at its rim are covered in part, and app_server gets the ellipse as Bezier curves.
+bool GraphicsContextHaiku::RoundedClip::covers(const FloatRect& drawn) const
+{
+    const FloatRect& box = rect.rect();
+    if (drawn.x() < std::ceil(box.x()) || drawn.y() < std::ceil(box.y()) || drawn.maxX() > std::floor(box.maxX()) || drawn.maxY() > std::floor(box.maxY()))
+        return false;
+    auto isInside = [](const FloatSize& radius, float fromLeft, float fromTop) { // the distances of a corner of drawn from the same corner of the box
+        if (fromLeft >= radius.width() || fromTop >= radius.height())
+            return true;
+        const float width = radius.width() - 1, height = radius.height() - 1;
+        if (width <= 0 || height <= 0)
+            return false;
+        const float x = (radius.width() - fromLeft) / width, y = (radius.height() - fromTop) / height;
+        return x * x + y * y <= 1;
+    };
+    const auto& radii = rect.radii();
+    const float left = drawn.x() - box.x(), top = drawn.y() - box.y(), right = box.maxX() - drawn.maxX(), bottom = box.maxY() - drawn.maxY();
+    return isInside(radii.topLeft(), left, top) && isInside(radii.topRight(), right, top)
+        && isInside(radii.bottomLeft(), left, bottom) && isInside(radii.bottomRight(), right, bottom);
+}
+
+// Most of what is drawn in a rounded box does not reach its corners, and there the mask changes nothing. app_server
+// makes a mask as large as the shape, so for a small icon in a large box that is nearly all the work. Such a drawing
+// goes to a state of its own, on top of the one it belongs to: it gets everything that waits but the masks, if all of
+// them cover all of it. Afterwards that state goes away, and what waited goes on waiting, for something that needs the
+// masks. If one of them is needed, all are handed over as before: in the state of its own it would be made for this
+// drawing only, and again for the next one.
+//
+// Each such drawing sends again what waits, which is only worth it for a few. So there is a limit for all of them together,
+// after which everything is handed over once, and the drawings that follow go to the view directly.
+// Masks that were sent already stay. What the drawing itself changes in the state is noted and waits, too.
+//
+// Only for rectangles and bitmaps, which come out the same with a full mask and without one. In app_server text
+// loses its subpixel antialiasing under a mask, and shapes with curves are moved by a part of a pixel.
+GraphicsContextHaiku::DrawingScope::DrawingScope(GraphicsContextHaiku& context, const FloatRect& bounds)
+    : m_context(context)
+{
+    // With other operators, a layer to blend or a shadow, more is touched than the bounds.
+    auto& waiting = context.m_waitingCalls;
+    if (waiting.isEmpty() || context.m_keptCalls || context.hasDropShadow() || context.compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal }) {
+        context.willDraw();
+        return;
+    }
+
+    FloatRect pixels = context.viewTransform().mapRect(bounds);
+    const FloatRect whole(roundedIntRect(pixels));
+    if (pixels != whole) { // The edges are antialiased, or rounded in some way.
+        pixels = enclosingIntRect(pixels);
+        pixels.inflate(1);
+    }
+    if (!waiting.containsIf([](auto& call) { return call.isMask; })
+        || waiting.containsIf([&](auto& call) { return call.isMask && !(call.roundedClip && call.roundedClip->covers(pixels)); })) {
+        context.willDraw();
+        return;
+    }
+    static constexpr size_t mostReplayedCalls = 64; // see Tools/haiku-tests/clips/many-in-box.html
+    if (context.m_replayedCalls + waiting.size() > mostReplayedCalls) {
+        context.willDraw();
+        return;
+    }
+    context.m_replayedCalls += waiting.size();
+
+    auto kept = std::exchange(waiting, { });
+    context.m_view->PushState();
+    m_pushedStates = 1;
+    for (auto& call : kept) {
+        if (call.isMask)
+            continue;
+        call.call(*context.m_view);
+        m_pushedStates += call.isPushState;
+    }
+    context.m_keptCalls = WTF::move(kept);
+    context.willDraw();
+}
+
+GraphicsContextHaiku::DrawingScope::~DrawingScope()
+{
+    if (!m_pushedStates)
+        return;
+    while (m_pushedStates--)
+        m_context.m_view->PopState();
+    ASSERT(m_context.m_waitingCalls.isEmpty());
+    m_context.m_waitingCalls = *std::exchange(m_context.m_keptCalls, std::nullopt);
 }
 
 // Draws a filled rectangle with a stroked border.
@@ -632,7 +723,12 @@ void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const Float
 
 void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& options)
 {
-    willDraw();
+    // The call has an operator and a blend mode of its own, whatever the state's are.
+    std::optional<DrawingScope> drawing;
+    if (options.compositeOperator() == CompositeOperator::SourceOver && options.blendMode() == BlendMode::Normal)
+        drawing.emplace(*this, destRect);
+    else
+        willDraw();
     HGTRACE(("drawBitmap:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("            dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
 
@@ -784,7 +880,7 @@ void GraphicsContextHaiku::strokePath(const Path& path)
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 {
-    willDraw();
+    DrawingScope drawing(*this, rect);
     HGTRACE(("fillRect(color): [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
 
@@ -804,7 +900,7 @@ void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color&
 {
     Color translucentColor;
     const Color& color = alpha() == 1 ? baseColor : (translucentColor = withGlobalAlpha(baseColor));
-    willDraw();
+    DrawingScope drawing(*this, rect);
     // An opaque color drawn source-over just replaces the pixels: a plain FillRect does that and does
     // not wait for app_server. Only on whole device pixels though: app_server antialiases other edges
     // (with subpixel color fringes when that is on), which the bitmap path below does not.
@@ -872,7 +968,7 @@ BitmapRef& GraphicsContextHaiku::fillBitmap(uint32_t color)
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect requiresClipToRect)
 {
-    willDraw();
+    DrawingScope drawing(*this, rect);
     HGTRACE(("fillRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
     if (RefPtr fillGradient = this->fillGradient()) {
@@ -892,7 +988,7 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
 
 void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
 {
-    willDraw();
+    DrawingScope drawing(*this, r);
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, r);
     // No ClipToRect: FillRect already stays inside r, and an unbalanced ClipToRect here
@@ -1120,6 +1216,22 @@ void GraphicsContextHaiku::clipPath(const Path& path, WindRule windRule)
     }, [&] () -> std::optional<FloatRect> { return boxContaining(*path.platformPath()); });
 }
 
+void GraphicsContextHaiku::clipRoundedRect(const FloatRoundedRect& rect)
+{
+    const auto maskClips = m_cached.maskClips;
+    GraphicsContext::clipRoundedRect(rect); // clipPath()
+    if (m_cached.maskClips == maskClips)
+        return; // nothing visible, or too many: no mask was added
+
+    // The shape is known then, unless Path::addRoundedRect() changed it (radii that do not fit) or left it out.
+    const AffineTransform transform = viewTransform();
+    if (rect.isEmpty() || !rect.isRenderable() || transform.b() || transform.c() || transform.a() <= 0 || transform.d() <= 0)
+        return;
+    auto scaled = [&](const FloatSize& radius) { return FloatSize(radius.width() * transform.a(), radius.height() * transform.d()); };
+    const auto& radii = rect.radii();
+    m_waitingCalls.last().roundedClip = RoundedClip { FloatRoundedRect(transform.mapRect(rect.rect()), scaled(radii.topLeft()), scaled(radii.topRight()), scaled(radii.bottomLeft()), scaled(radii.bottomRight())) };
+}
+
 void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, const FloatRect& destRect)
 {
     HGTRACE(("clipToNativeImage [%f:%f] [%f:%f]\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
@@ -1163,7 +1275,11 @@ void GraphicsContextHaiku::drawBitmap(BitmapRef* image, const WebCore::FloatSize
     const FloatRect& tileRect, const AffineTransform&,
     const FloatPoint& phase, const FloatSize&, const RasterDrawingOptions& options)
 {
-    willDraw();
+    std::optional<DrawingScope> drawing;
+    if (options.compositeOperator() == CompositeOperator::SourceOver && options.blendMode() == BlendMode::Normal)
+        drawing.emplace(*this, destRect);
+    else
+        willDraw();
     HGTRACE(("drawBitmap: (--todo print values)\n"));
     if (!image->IsValid()) // If the image hasn't fully loaded.
         return;
