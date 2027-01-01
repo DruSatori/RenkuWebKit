@@ -215,6 +215,7 @@ public:
     // And not on a layer, a canvas or the bitmap of a filter. Without a mask app_server uses subpixel antialiasing, whatever is below. Its
     // colors are only right on something opaque.
     bool drawsOnPage() const { return !m_isForImageBuffer && m_layers.isEmpty(); }
+    bool isForImageBuffer() const { return m_isForImageBuffer; }
     void setIsForImageBuffer() { m_isForImageBuffer = true; }
     // For a drawing call that touches nothing outside of bounds: instead of willDraw(), as long as it lives. Leaves out the
     // waiting masks if each of them covers all of bounds.

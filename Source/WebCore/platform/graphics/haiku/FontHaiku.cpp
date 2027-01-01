@@ -84,7 +84,8 @@ void FontCascade::drawGlyphs(GraphicsContext& graphicsContext, const FontBase& f
 
     rgb_color color = static_cast<GraphicsContextHaiku&>(graphicsContext).viewColor(graphicsContext.fillColor());
 
-    if (color.alpha < 255 || graphicsContext.isInTransparencyLayer())
+    // B_OP_OVER takes what is below for opaque: on a transparent canvas the soft edges would be mixed with black.
+    if (color.alpha < 255 || graphicsContext.isInTransparencyLayer() || context.isForImageBuffer())
         view->SetDrawingMode(B_OP_ALPHA);
     else
         view->SetDrawingMode(B_OP_OVER);
