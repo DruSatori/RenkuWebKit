@@ -494,9 +494,9 @@ void GraphicsContext::drawVideoFrame(const VideoFrame& frame, const FloatRect& d
     IntSize size = image->size();
     if (options.orientation().usesWidthAsHeight())
         size = size.transposedSize();
-    // Copy is equivalent to SourceOver when the frame's alpha is not used, and cheaper.
+    // Copy is equivalent to SourceOver when the frame is drawn opaque, and cheaper.
     auto compositeOperator = options.compositeOperator();
-    if (compositeOperator == CompositeOperator::SourceOver && (shouldDiscardAlpha == ShouldDiscardAlpha::Yes || !image->hasAlpha()))
+    if (compositeOperator == CompositeOperator::SourceOver && alpha() == 1 && (shouldDiscardAlpha == ShouldDiscardAlpha::Yes || !image->hasAlpha()))
         compositeOperator = CompositeOperator::Copy;
     drawNativeImage(*image, destination, { { }, size }, { options, compositeOperator });
 }

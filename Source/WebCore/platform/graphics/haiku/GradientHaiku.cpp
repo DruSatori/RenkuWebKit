@@ -28,7 +28,7 @@
 #include "config.h"
 #include "Gradient.h"
 
-#include "GraphicsContext.h"
+#include "GraphicsContextHaiku.h"
 #include <GradientConic.h>
 #include <GradientLinear.h>
 #include <GradientRadialFocus.h>
@@ -37,9 +37,9 @@
 
 namespace WebCore {
 
-const BGradient& Gradient::getHaikuGradient() const
+const BGradient& Gradient::getHaikuGradient(float globalAlpha, bool premultiplied) const
 {
-	if (m_gradient)
+	if (m_gradient && m_gradientAlpha == globalAlpha && m_gradientIsPremultiplied == premultiplied)
 		return *m_gradient;
 
 	WTF::switchOn(m_data,
@@ -54,9 +54,12 @@ const BGradient& Gradient::getHaikuGradient() const
 		}
 	);
 
+	m_gradientAlpha = globalAlpha;
+	m_gradientIsPremultiplied = premultiplied;
+
 	int i = 0;
 	for (const GradientColorStop& stop: m_stops) {
-		rgb_color color(stop.color);
+		rgb_color color(colorWithGlobalAlpha(stop.color, globalAlpha, premultiplied));
 		m_gradient->AddColorStop(BGradient::ColorStop(color, stop.offset * 255), i);
 		i++;
 	}

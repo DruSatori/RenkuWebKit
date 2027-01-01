@@ -49,6 +49,10 @@ namespace WebCore {
 struct AsyncBitmapReader;
 class BitmapRef;
 
+// The color to draw with for a color and the global alpha. premultiplied: also scale the color channels, see
+// GraphicsContextHaiku::premultipliesGlobalAlpha.
+Color colorWithGlobalAlpha(const Color&, float globalAlpha, bool premultiplied);
+
 class GraphicsContextHaiku: public GraphicsContext {
 public:
     // Creates a GraphicsContext from a BView.
@@ -139,7 +143,6 @@ public:
         AffineTransform local; // the current BView state's own transform
         mutable std::optional<BRect> clip; // frame of the view's clipping region (GetClippingRegion), read once when unknown
         std::optional<rgb_color> highColor; // last set through setHighColor, unknown until then
-        std::optional<rgb_color> lowColor; // likewise through setLowColor
         std::optional<float> penSize; // likewise through setPenSize
         struct LineMode {
             cap_mode cap;
@@ -154,12 +157,17 @@ public:
     void setHighColor(rgb_color);
     rgb_color highColor() const;
     void setLowColor(rgb_color);
-    rgb_color lowColor() const;
     void setPenSize(float);
     float penSize() const;
     void setLineMode(const CachedState::LineMode&);
     CachedState::LineMode lineMode() const;
     void fillRectWithColor(const FloatRect&, const Color&);
+    alpha_function viewAlphaFunction() const;
+    bool premultipliesGlobalAlpha() const;
+    Color withGlobalAlpha(const Color& color) const { return colorWithGlobalAlpha(color, alpha(), premultipliesGlobalAlpha()); }
+    rgb_color viewColor(const Color& color) const { return alpha() == 1 ? color : withGlobalAlpha(color); }
+    void applyGlobalAlphaToBitmaps();
+    template<typename Draw> void eraseForCopy(const Draw&);
     BitmapRef& fillBitmap(uint32_t color);
     bool readAsync(BitmapRef&);
     void syncAsyncReads();
