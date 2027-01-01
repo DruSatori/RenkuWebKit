@@ -1002,6 +1002,12 @@ bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool
             packet->duration = held.sample.duration;
             cursor->advance();
         }
+        // libavformat has the encoder delay cut off the first frames it reads. As it begins anew with each unit, that would take a
+        // piece out of the sound at the beginning of every segment. Only the stream's own beginning has the delay.
+        size_t sideDataSize = 0;
+        auto* skippedSamples = av_packet_get_side_data(packet.get(), AV_PKT_DATA_SKIP_SAMPLES, &sideDataSize);
+        if (skippedSamples && sideDataSize >= 4 && held.sample.presentationTime > 0)
+            std::fill_n(skippedSamples, 4, 0); // How many at the start; what follows is about the end.
         // Fallback for the last frame of a track in a Cluster when no duration was seen yet: the frame rate
         // (from the WebM DefaultDuration) or the codec's frame size.
         if (stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0)
