@@ -34,6 +34,11 @@ namespace WTF {
 // Expect _exit call on UNIX platforms.
 [[noreturn]] WTF_EXPORT_PRIVATE void terminateProcess(int status);
 
+#if OS(HAIKU)
+// Called before the process ends by one of these two, on the thread that ends it, which can be any, and by several at once. Has to return soon.
+WTF_EXPORT_PRIVATE void setCallBeforeProcessEnds(void (*)());
+#endif
+
 } // namespace WTF
 
 using WTF::exitProcess;

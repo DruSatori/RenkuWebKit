@@ -36,7 +36,20 @@
 #include <windows.h>
 #endif
 
+#if OS(HAIKU)
+#include <atomic>
+#endif
+
 namespace WTF {
+
+#if OS(HAIKU)
+static std::atomic<void (*)()> callBeforeProcessEnds { nullptr };
+
+void setCallBeforeProcessEnds(void (*call)())
+{
+    callBeforeProcessEnds = call;
+}
+#endif
 
 void exitProcess(int status)
 {
@@ -58,6 +71,10 @@ void exitProcess(int status)
     // let the process crash explicitly.
     CRASH();
 #else
+#if OS(HAIKU)
+    if (auto call = callBeforeProcessEnds.load())
+        call();
+#endif
     exit(status);
 #endif
 }
@@ -69,6 +86,10 @@ void terminateProcess(int status)
     // See comment in exitProcess.
     exitProcess(status);
 #else
+#if OS(HAIKU)
+    if (auto call = callBeforeProcessEnds.load())
+        call();
+#endif
     _exit(status);
 #endif
 }

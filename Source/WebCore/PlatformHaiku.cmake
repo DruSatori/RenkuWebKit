@@ -153,6 +153,7 @@ list(APPEND WebCore_SOURCES
   platform/graphics/haiku/PlatformDisplayHaiku.cpp
   platform/graphics/haiku/ShareableBitmapHaiku.cpp
   platform/graphics/haiku/SimpleFontDataHaiku.cpp
+  platform/graphics/haiku/SoundPlayerHaiku.cpp
   platform/graphics/haiku/SoundPlayerTeardownHaiku.cpp
   platform/graphics/haiku/SystemFontDatabaseHaiku.cpp
   platform/graphics/haiku/TileHaiku.cpp

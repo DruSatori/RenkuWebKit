@@ -27,6 +27,7 @@
 #include "HEVCUtilities.h"
 #include "MediaSilenceHaiku.h"
 #include "NotImplemented.h"
+#include "SoundPlayerHaiku.h"
 #include "SoundPlayerTeardownHaiku.h"
 #include "VP9Utilities.h"
 #include "wtf/text/CString.h"
@@ -250,7 +251,7 @@ public:
     BMediaFile* mediaFile { nullptr };
     BMediaTrack* audioTrack { nullptr };
     BMediaTrack* videoTrack { nullptr };
-    BSoundPlayer* soundPlayer { nullptr };
+    std::unique_ptr<SoundPlayerHaiku> soundPlayer;
     bool soundPlayerCounted { false }; // controlLock; counted with soundPlayerTeardownBegan() (see countAbortedSoundPlayer())
     // An audio track whose BSoundPlayer failed at load; controlLock. Not audioTrack (so the video plays on the system
     // clock) until "media audio" has created a player for it, once, on the first play() (see retryAudio()).
@@ -594,17 +595,14 @@ void MediaPlayerPrivate::Pipeline::shutDown()
     bigtime_t loaderJoined = system_time();
 
     // Without any lock held: deleting the sound player waits for its node thread, which may be in playCallback().
-    BSoundPlayer* sound;
+    std::unique_ptr<SoundPlayerHaiku> sound;
     bool counted;
     {
         BAutolock locker(controlLock);
         sound = std::exchange(soundPlayer, nullptr);
         counted = std::exchange(soundPlayerCounted, false);
     }
-    if (sound) {
-        sound->Stop();
-        delete sound;
-    }
+    sound = nullptr;
     if (counted)
         soundPlayerTeardownEnded();
     bigtime_t soundDeleted = system_time();
@@ -861,9 +859,9 @@ void MediaPlayerPrivate::Pipeline::setPaused(bool pause)
     paused = pause;
     if (soundPlayer) {
         if (pause)
-            soundPlayer->Stop(false);
+            soundPlayer->stop();
         else
-            soundPlayer->Start();
+            soundPlayer->start();
     } else if (!pause)
         startAudioRetry();
 }
@@ -914,11 +912,10 @@ void MediaPlayerPrivate::Pipeline::retryAudio()
         return;
 
     waitForSoundPlayerTeardowns(this);
-    BSoundPlayer* sound = new BSoundPlayer(&format, "HTML5 Audio", playCallback, NULL, this);
-    if (status_t status = sound->InitCheck(); status != B_OK || abort) {
-        if (status != B_OK)
-            mediaLog(this, "audio: retry: no sound player (%s), audio left out", strerror(status));
-        delete sound;
+    auto sound = SoundPlayerHaiku::create(format, "HTML5 Audio", playCallback, this);
+    if (!sound || abort) {
+        if (!sound)
+            mediaLog(this, "audio: retry: no sound player, audio left out");
         return;
     }
 
@@ -933,10 +930,10 @@ void MediaPlayerPrivate::Pipeline::retryAudio()
     }
     {
         BAutolock locker(controlLock);
-        soundPlayer = sound;
+        soundPlayer = WTF::move(sound);
         countAbortedSoundPlayer();
         if (!paused && !abort)
-            sound->Start();
+            soundPlayer->start();
     }
     callOnOwner([](MediaPlayerPrivate& player, Pipeline&) {
         player.m_hasAudio = true;
@@ -1267,7 +1264,7 @@ MediaPlayer::NetworkState MediaPlayerPrivate::Pipeline::identifyTracks()
     BMediaTrack* video = nullptr;
     BMediaTrack* pendingAudio = nullptr;
     media_raw_audio_format pendingFormat { };
-    BSoundPlayer* sound = nullptr;
+    std::unique_ptr<SoundPlayerHaiku> sound;
     BBitmap* bitmap = nullptr;
 
     for (int i = file->CountTracks() - 1; i >= 0 && !((audio || pendingAudio) && video); i--) {
@@ -1316,14 +1313,12 @@ MediaPlayer::NetworkState MediaPlayerPrivate::Pipeline::identifyTracks()
             waitForSoundPlayerTeardowns(this);
             if (abort)
                 break;
-            sound = new BSoundPlayer(&format.u.raw_audio, "HTML5 Audio", playCallback, NULL, this);
-            if (status_t soundStatus = sound->InitCheck(); soundStatus != B_OK) {
-                mediaLog(this, "track %d: no sound player (%s), retrying on play", i, strerror(soundStatus));
-                // No usable audio output (e.g. media_server is down or was restarted): keep the track aside, so the
-                // video plays against the system clock instead of waiting for an audio clock that never runs, and
+            sound = SoundPlayerHaiku::create(format.u.raw_audio, "HTML5 Audio", playCallback, this);
+            if (!sound) {
+                mediaLog(this, "track %d: no sound player, retrying on play", i);
+                // No usable audio output (e.g. media_server is down, was restarted or has no buffers left): keep the track
+                // aside, so the video plays against the system clock instead of waiting for an audio clock that never runs, and
                 // try once more on play() (retryAudio()).
-                delete sound;
-                sound = nullptr;
                 pendingAudio = track;
                 pendingFormat = format.u.raw_audio;
                 continue;
@@ -1367,13 +1362,13 @@ MediaPlayer::NetworkState MediaPlayerPrivate::Pipeline::identifyTracks()
     {
         // Under controlLock, so that this and setPaused() see each other's change.
         BAutolock locker(controlLock);
-        soundPlayer = sound;
+        soundPlayer = WTF::move(sound);
         countAbortedSoundPlayer();
         pendingAudioTrack = pendingAudio;
         pendingAudioFormat = pendingFormat;
         if (result == MediaPlayer::NetworkState::Loaded && !paused && !abort) {
-            if (sound)
-                sound->Start();
+            if (soundPlayer)
+                soundPlayer->start();
             else
                 startAudioRetry(); // autoplay: play() came before the tracks were known
         }

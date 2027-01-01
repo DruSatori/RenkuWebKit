@@ -42,11 +42,11 @@
 #include "EditorState.h"
 #include "InjectUserScriptImmediately.h"
 #include "PageLoadState.h"
-#include "ProcessTerminationReason.h"
 #include "WebFrameProxy.h"
 #include "WebPageProxy.h"
 #include "WebPreferences.h"
 #include "WebProcessPool.h"
+#include "WebProcessProxy.h"
 #include "WebUserContentControllerProxy.h"
 #include "WebView.h"
 #include "WebViewConstants.h"
@@ -72,6 +72,8 @@
 
 #include <Message.h>
 #include <Looper.h>
+#include <OS.h>
+#include <signal.h>
 
 #include <algorithm>
 #include <array>
@@ -189,7 +191,29 @@ void BWebPage::InitializeOnce()
 void BWebPage::ShutdownOnce()
 {
     ensureOnMainRunLoop([] {
-        sharedProcessPool().terminateAllWebContentProcesses(ProcessTerminationReason::RequestedByClient);
+        // Each ends by itself when its connection closes, even while a script runs, and gives back what it has of the media
+        // servers before (see SoundPlayerHaiku). Killing it would leave that there. It takes some milliseconds. What is
+        // still there after the limit does not answer, or has crashed, and is killed.
+        Vector<team_id> teams;
+        for (auto& process : Vector<Ref<WebProcessProxy>> { sharedProcessPool().processes() }) {
+            if (auto team = process->processID())
+                teams.append(team);
+            process->shutDown();
+        }
+        auto isRunning = [](team_id team) {
+            team_info info;
+            return get_team_info(team, &info) == B_OK;
+        };
+        const bigtime_t limit = system_time() + 500000;
+        for (auto team : teams) {
+            while (isRunning(team) && system_time() < limit)
+                snooze(2000);
+        }
+        for (auto team : teams) {
+            if (isRunning(team))
+                kill(team, SIGKILL);
+        }
+
         // Not the NetworkProcess: that would kill it with what it has not written yet, e.g. the
         // localStorage of the last half second. It writes that and ends when our connection closes.
     });
