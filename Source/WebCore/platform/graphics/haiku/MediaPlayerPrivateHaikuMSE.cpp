@@ -69,7 +69,7 @@ bool isMediaSourceEnabledByDefault()
     static const bool enabled = [] {
         const char* value = getenv("WEBKIT_MSE");
         if (!value)
-            return false; // The default.
+            return true; // The default.
         auto string = StringView::fromLatin1(value);
         return !string.isEmpty() && string != "0"_s;
     }();

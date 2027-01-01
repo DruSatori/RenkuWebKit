@@ -12,10 +12,10 @@ Setup: run demuxer-test/make-fixtures.sh fixtures, video-test/make-fixtures.sh f
 ffmpeg, and audio-test/make-fixtures.sh fixtures/audio; make-expected.py writes the expected values), copy this directory to the test machine and serve it over HTTP
 (fetch() does not work from file:), e.g.
     python3 -m http.server 8000
-then start a WebKit browser, e.g. MiniBrowser, with WEBKIT_MSE=1 in its environment (the MSE engine is off without it) and open
+then start a WebKit browser, e.g. MiniBrowser, without WEBKIT_MSE=0 in its environment (which turns the MSE engine off) and open
 http://localhost:8000/mse-append.html
 
-Unattended: ?auto=on runs every case and ?auto=off (for a browser without WEBKIT_MSE=1) checks that the MSE
+Unattended: ?auto=on runs every case and ?auto=off (for a browser with WEBKIT_MSE=0) checks that the MSE
 interfaces do not exist: in the page, a worker and iframes, and again after navigating to the page a second time. Every log line is then also POSTed to log on the same server; the last one starts with SUMMARY.
 ?auto=bench plays the clips of video-bench/make-clips.sh from clips/ and logs the dropped frames of each.
 -->
@@ -34,7 +34,7 @@ td, th { border: 1px solid #ccc; padding: 2px 6px; font: 12px monospace; }
 </head>
 <body>
 <h3>Media Source Extensions on Haiku: appending and video playback</h3>
-<p>The browser must run with <code>WEBKIT_MSE=1</code>. How to make the fixtures is in this page's source.</p>
+<p>The browser must run without <code>WEBKIT_MSE=0</code>. How to make the fixtures is in this page's source.</p>
 <table id="types"><tr><th>type</th><th>MediaSource.isTypeSupported</th><th>expected</th></tr></table>
 <p>
 <select id="fixture"></select>

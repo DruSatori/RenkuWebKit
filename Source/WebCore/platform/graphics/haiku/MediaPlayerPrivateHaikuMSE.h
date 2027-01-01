@@ -53,8 +53,8 @@ class MediaSourcePrivateHaiku;
  * system's clock, and play() tries again to get one. Rates below 0.5 or above 4 are silent; a negative one holds the clock.
  * Volume and mute are applied to the samples.
  *
- * Until it was tried on real sites, isMediaSourceEnabledByDefault() turns MSE off: window.MediaSource does not exist and supportsType()
- * answers IsNotSupported for everything, so that sites keep using their progressive fallback.
+ * With WEBKIT_MSE=0 in the environment, isMediaSourceEnabledByDefault() turns MSE off: window.MediaSource does not exist and
+ * supportsType() answers IsNotSupported for everything, so that sites use their progressive fallback.
  */
 class MediaPlayerPrivateHaikuMSE final
     : public MediaPlayerPrivateInterface
