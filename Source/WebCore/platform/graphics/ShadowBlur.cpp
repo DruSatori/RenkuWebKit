@@ -950,6 +950,26 @@ void ShadowBlur::blurShadowBuffer(ImageBuffer& layerImage, const IntSize& templa
 
 void ShadowBlur::blurAndColorShadowBuffer(ImageBuffer& layerImage, const IntSize& templateSize)
 {
+#if PLATFORM(HAIKU)
+    // With SourceIn app_server leaves the color multiplied by the alpha, which is too dark when the image is drawn. So color the pixels here,
+    // where they are at hand anyway.
+    PixelBufferFormat format { AlphaPremultiplication::Unpremultiplied, PixelFormat::RGBA8, ColorSpace::SRGB() };
+    const IntRect bounds({ }, templateSize);
+    auto layerData = layerImage.getPixelBuffer(format, bounds);
+    if (!layerData)
+        return;
+    auto pixels = layerData->bytes();
+    if (m_type == BlurShadow)
+        blurLayerImage(pixels, layerData->size(), layerData->size().width() * 4);
+    const auto [red, green, blue, alpha] = m_color.toColorTypeLossy<SRGBA<uint8_t>>().resolved();
+    for (size_t i = 0; i + 3 < pixels.size(); i += 4) {
+        pixels[i] = red;
+        pixels[i + 1] = green;
+        pixels[i + 2] = blue;
+        pixels[i + 3] = (pixels[i + 3] * alpha + 127) / 255;
+    }
+    layerImage.putPixelBuffer(*layerData, bounds);
+#else
     blurShadowBuffer(layerImage, templateSize);
 
     // Mask the image with the shadow color.
@@ -958,6 +978,7 @@ void ShadowBlur::blurAndColorShadowBuffer(ImageBuffer& layerImage, const IntSize
     shadowContext.setCompositeOperation(CompositeOperator::SourceIn);
     shadowContext.setFillColor(m_color);
     shadowContext.fillRect(FloatRect(0, 0, templateSize.width(), templateSize.height()));
+#endif
 }
 
 void ShadowBlur::drawShadowLayer(const AffineTransform& transform, const IntRect& clipBounds, const FloatRect& layerArea, NOESCAPE const DrawShadowCallback& drawShadow, NOESCAPE const DrawBufferCallback& drawBuffer)
