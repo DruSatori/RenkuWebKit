@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  What is seen when more clips are nested than GraphicsContextHaiku hands over as masks (HAIKU_MOST_MASK_CLIPS)? For a build with that limit
+  lowered to 3, opened with ?limit=3. Without ?limit the same has to pass in any build. Each case sets clips that nearly cover each other and
+  fills all. Whatever is inside all shapes has to be filled: a clip beyond the limit may leave more visible, never less. With ?limit, what is
+  only outside the last shape but inside its box has to be filled too (else the limit is not at work), and nothing outside the box ("box").
+  The title says "done N failed", the page which.
+-->
+<meta charset="utf-8"><title>running</title><pre id="out"></pre>
+<script>
+const limit = +(new URLSearchParams(location.search).get("limit") ?? 0), out = document.getElementById("out");
+const circle = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, 7); }; // not ellipse(): the port has none yet
+let failed = 0;
+// setup(c) sets the state, last(c) makes the path of the last clip. inside: points to be filled always. corner: a point of the box outside of the
+// shape. outside: a point well outside of the box. All in canvas pixels.
+function check(name, { setup = () => { }, last, rule = "nonzero", inside, corner, outside }) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 100;
+    const c = canvas.getContext("2d", { willReadFrequently: false });
+    const at = ([x, y]) => c.getImageData(x, y, 1, 1).data[3], wrong = [];
+    c.save();
+    for (let i = 0; i < 3; i++) { circle(c, 50, 50, 70 + i / 10); c.clip(); }
+    setup(c);
+    last(c);
+    c.clip(rule);
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillRect(0, 0, 100, 100);
+    for (const point of inside)
+        at(point) > 250 || wrong.push(`${point} is missing (${at(point)})`);
+    if (outside)
+        at(outside) < 5 || wrong.push(`${outside} is outside, but filled`);
+    if (corner && limit && at(corner) < 250)
+        wrong.push(`${corner}: the limit is not at work (${at(corner)})`);
+    if (corner && !limit && at(corner) > 5)
+        wrong.push(`${corner} is outside, but filled`);
+    // After restore() there are no clips, and the next one is a mask again.
+    for (let i = 0; i < 4; i++)
+        c.restore(); // the cases save up to twice
+    c.clearRect(0, 0, 100, 100);
+    circle(c, 50, 50, 30); c.clip(); c.fillRect(0, 0, 100, 100);
+    at([50, 50]) > 250 && at([24, 24]) < 5 || wrong.push("after restore() the clip is not round");
+    failed += !!wrong.length;
+    out.textContent += `${wrong.length ? "FAIL" : "PASS"} ${name} ${wrong.join("; ")}\n`;
+}
+const round = { last: c => circle(c, 50, 50, 30), inside: [[50, 50], [50, 22], [77, 50], [31, 31]], corner: [23, 23], outside: [12, 50] };
+check("circle", round);
+check("circle, saved between", { ...round, setup: c => { c.save(); c.save(); } });
+check("moved", { ...round, setup: c => c.translate(20, 10), last: c => circle(c, 30, 40, 30) });
+check("scaled", { ...round, setup: c => c.scale(2, .5), last: c => { c.save(); c.scale(.5, 2); circle(c, 50, 50, 30); c.restore(); } });
+check("mirrored", { ...round, setup: c => { c.translate(100, 0); c.scale(-1, 1); } });
+check("mirrored, saved between", { ...round, setup: c => { c.translate(100, 0); c.scale(-1, 1); c.save(); c.translate(1, 0); }, last: c => circle(c, 49, 50, 30) });
+const diamond = { last: c => { c.beginPath(); c.rect(-20, -20, 40, 40); }, inside: [[50, 50], [50, 25], [75, 50], [36, 50]], corner: [26, 26], outside: [12, 50] };
+check("rectangle turned by 45 degrees", { ...diamond, setup: c => { c.translate(50, 50); c.rotate(Math.PI / 4); } });
+// The turn is in a state below: its box may be left out altogether.
+check("the same, saved between", { ...diamond, corner: undefined, outside: undefined, setup: c => { c.translate(50, 50); c.rotate(Math.PI / 4); c.save(); c.scale(1.5, 1.5); }, last: c => { c.beginPath(); c.rect(-13.4, -13.4, 26.8, 26.8); } });
+check("star, evenodd", { rule: "evenodd", last: c => { c.beginPath(); c.moveTo(50, 20); c.lineTo(68, 80); c.lineTo(20, 42); c.lineTo(80, 42); c.lineTo(32, 80); c.closePath(); }, inside: [[50, 30], [28, 45], [72, 45]], corner: [23, 77], outside: [12, 50] });
+check("curve", { last: c => { c.beginPath(); c.moveTo(20, 80); c.bezierCurveTo(20, 0, 80, 0, 80, 80); c.closePath(); }, inside: [[50, 24], [50, 70], [25, 70]], corner: [22, 25], outside: [8, 50] });
+// Shapes without area: nothing is visible. An empty path is only right beyond the limit so far: below it BView leaves such a clip out.
+check("line", { last: c => { c.beginPath(); c.moveTo(20, 50); c.lineTo(80, 50); }, inside: [], outside: [50, 50] });
+check("line, turned", { setup: c => { c.translate(50, 50); c.rotate(.5); }, last: c => { c.beginPath(); c.moveTo(-30, 0); c.lineTo(30, 0); }, inside: [], outside: [50, 50] });
+if (limit) {
+    check("empty path", { last: c => c.beginPath(), inside: [], outside: [50, 50] });
+    check("empty path, then a circle", { setup: c => { c.beginPath(); c.clip(); }, last: c => circle(c, 50, 50, 30), inside: [], outside: [50, 50] });
+    check("empty path where the turn is in a state below", { setup: c => { c.translate(50, 50); c.rotate(.7); c.save(); c.scale(1.5, .7); }, last: c => c.beginPath(), inside: [], outside: [50, 50] });
+}
+// Part of a circle: its box is larger than need be. Only that nothing is missing counts.
+check("arc", { last: c => { c.beginPath(); c.moveTo(50, 50); c.arc(50, 50, 30, Math.PI * .75, Math.PI * 1.5); c.closePath(); }, inside: [[45, 50], [35, 40], [23, 47]] });
+// Fails below the limit on an app_server that takes BShape::Bounds() for the size of a mask: it cuts off what the arc adds.
+check("arc after a closed part", { last: c => { c.beginPath(); c.rect(45, 45, 10, 10); c.moveTo(80, 50); c.arc(50, 50, 30, 0, 3); c.closePath(); }, inside: [[50, 50], [50, 76], [70, 60]] });
+document.title = `done ${failed} failed`;
+</script>

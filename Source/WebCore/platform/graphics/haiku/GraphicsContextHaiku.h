@@ -43,6 +43,7 @@
 #include <span>
 #include <stack>
 #include <wtf/Function.h>
+#include <wtf/ScopedLambda.h>
 
 namespace WebCore {
 
@@ -150,6 +151,7 @@ public:
             float miterLimit;
         };
         std::optional<LineMode> lineMode; // likewise through setLineMode, known for a fresh view
+        unsigned maskClips { 0 }; // clips of this state and those below it that app_server keeps as masks, see mayAddMaskClip
     };
     AffineTransform viewTransform() const { return m_cached.base * m_cached.local; }
     void setLocalTransform(const AffineTransform&);
@@ -180,8 +182,11 @@ public:
     };
     template<typename Call> void changeView(Call&&);
     void addWaitingCall(WaitingCall&&);
-    void clipToMask(Function<void(BView&)>&&);
-    void changeClip(Function<void(BView&)>&&);
+    using ClipBox = ScopedLambda<std::optional<FloatRect>()>; // contains what stays visible; none if there is no such box
+    void clipToMask(Function<void(BView&)>&&, const ClipBox&);
+    void changeClip(Function<void(BView&)>&&, const ClipBox&);
+    bool mayAddMaskClip();
+    void clipToBox(const FloatRect&);
     void sendWaitingCalls() const;
     mutable Vector<WaitingCall> m_waitingCalls; // for m_view
 
