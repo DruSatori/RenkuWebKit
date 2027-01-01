@@ -9,7 +9,7 @@
 #if ENABLE(MEDIA_SOURCE)
 
 #include "AudioOutputHaiku.h"
-#include <SoundPlayer.h>
+#include "SoundPlayerHaiku.h"
 #include <atomic>
 
 namespace WebCore {
@@ -20,7 +20,8 @@ namespace WebCore {
  * Everything here asks the media servers, which can take 15 seconds each time if they do not answer, or longer if a
  * connection is half made. So it all happens on the renderer's thread, which nobody waits for. If the web process ends
  * meanwhile, the thread ends with it: the process leaves through _exit() when the UI process is gone or closes the
- * connection, so no destructor of libmedia runs while the thread is in there, and media_server cleans up after the team.
+ * connection, so no destructor of libmedia runs while the thread is in there. SoundPlayerHaiku gives back what the media
+ * servers would keep of it.
  *
  * A BSoundPlayer that is going away is counted (SoundPlayerTeardownHaiku.h) from willBeDestroyed() until it is deleted, and a
  * new one waits for up to two seconds until none is, like the progressive player's.
@@ -44,7 +45,7 @@ private:
 
     const Fill m_fill;
     std::atomic<bool> m_isCounted { false };
-    std::unique_ptr<BSoundPlayer> m_player;
+    std::unique_ptr<SoundPlayerHaiku> m_player;
 };
 
 } // namespace WebCore
