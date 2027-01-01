@@ -340,15 +340,11 @@ void Connection::platformOpen()
         {
             int fd;
             while ((fd = protectedThis->socketDescriptor()) != -1) {
-                int maxFd = fd;
-                fd_set fdSet;
-                FD_ZERO(&fdSet);
-                FD_SET(fd, &fdSet);
-
-                if (-1 != select(maxFd + 1, &fdSet, 0, 0, 0)) {
-                    if (FD_ISSET(fd, &fdSet))
-                        protectedThis->readyReadHandler();
-                }
+                // Not select(): on Haiku it sleeps on when platformInvalidate() closes the socket,
+                // and this thread would keep the connection forever.
+                struct pollfd pollfd { fd, POLLIN, 0 };
+                if (poll(&pollfd, 1, -1) > 0 && (pollfd.revents & (POLLIN | POLLHUP | POLLERR)))
+                    protectedThis->readyReadHandler();
             }
 
         }
