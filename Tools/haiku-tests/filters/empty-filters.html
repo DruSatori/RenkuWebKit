@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  CSS filters whose element is empty or clipped away: WebKit need not run them, but the picture has to be the same as if it did.
+  ?step=0 to 5 goes through the changes up to that step, with something moving over all of it all the time, and then stands still; the title
+  says "done". Compare screenshots of each step between a build with and one without the shortcut. Step 1 adds content, 2 takes it away, 3 adds
+  it again and scrolls, 4 moves things in and out of their clips, 5 changes filters. ?only=empty shows the first table alone.
+-->
+<meta charset="utf-8"><title>running</title>
+<style>
+body { margin: 8px; font: 13px/16px sans-serif; background: #fff; width: 1240px }
+section { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px }
+.cell { width: 112px; height: 52px; background: #eef; position: relative; font-size: 9px; line-height: 10px; color: #668 }
+.box { position: absolute; left: 14px; top: 16px; width: 84px; height: 28px; font: bold 14px/28px sans-serif; color: #c20 }
+.clip { position: absolute; left: 10px; top: 14px; width: 90px; height: 34px; overflow: hidden }
+.full { background: linear-gradient(90deg, #06c, #c60); }
+#mover { position: absolute; left: 0; top: 0; width: 160px; height: 420px; background: #0a03 }
+</style>
+<svg width="0" height="0" style="position:absolute"><defs>
+<filter id="flood" x="0" y="0" width="1" height="1"><feFlood flood-color="#0a0" flood-opacity=".5"/></filter>
+<filter id="turbulence" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency=".05"/></filter>
+<filter id="alpha" x="0" y="0" width="1" height="1"><feComponentTransfer><feFuncA type="linear" slope="1" intercept=".4"/></feComponentTransfer></filter>
+<filter id="matrix" x="0" y="0" width="1" height="1"><feColorMatrix values="1 0 0 0 .5  0 1 0 0 0  0 0 1 0 0  0 0 0 1 .5"/></filter>
+<filter id="plain"><feGaussianBlur stdDeviation="2"/></filter>
+</defs></svg>
+<section id="functions"></section><section id="cases"></section><div id="mover"></div>
+<script>
+const query = new URLSearchParams(location.search), lastStep = +(query.get("step") ?? 5);
+const picture = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="84" height="28"><circle cx="42" cy="14" r="12" fill="#07a"/></svg>');
+const functions = ["blur(3px)", "drop-shadow(3px 3px 2px #000)", "opacity(.5)", "brightness(1.5)", "contrast(2)", "grayscale(1)", "hue-rotate(90deg)", "invert(1)", "saturate(3)", "sepia(1)",
+    "invert(1) blur(2px)", "blur(2px) invert(1) drop-shadow(2px 2px 1px #080)", "url(#flood)", "url(#turbulence)", "url(#alpha)", "url(#matrix)", "url(#plain)", "blur(2px) url(#flood)", "url(#flood) blur(2px)", "invert(1) url(#matrix)"];
+const changing = [];
+function cell(parent, label, html) {
+    const element = document.createElement("div");
+    element.className = "cell";
+    element.innerHTML = `${label}${html}`;
+    parent.append(element);
+    return element;
+}
+for (const one of functions) {
+    // Always empty; transparent things only; filled and emptied; always filled.
+    cell(document.getElementById("functions"), `${one}, empty`, `<div class="box" style="filter:${one}"></div>`);
+    cell(document.getElementById("functions"), "transparent", `<div class="box" style="filter:${one};color:transparent;border:3px solid transparent;box-sizing:border-box;background:#0f00">text</div>`);
+    changing.push(cell(document.getElementById("functions"), "changes", `<div class="box" style="filter:${one}"></div>`).querySelector(".box"));
+    cell(document.getElementById("functions"), "filled", `<div class="box full" style="filter:${one}">text</div>`);
+}
+const cases = document.getElementById("cases"), f = "filter:blur(4px)";
+const late = cell(cases, "late picture", `<img class="box" style="${f}">`).querySelector("img");
+const lower = cell(cases, "only its end filled", `<div class="box" style="${f};top:-40px;height:84px"><div style="margin-top:62px" class="full">&nbsp;</div></div>`);
+cell(cases, "nested, both empty", `<div class="box" style="${f}"><div class="box" style="${f};left:0;top:0"></div></div>`);
+const nested = cell(cases, "nested, changes", `<div class="box" style="${f}"><div class="box" style="filter:drop-shadow(4px 4px 1px #000);left:0;top:0"></div></div>`).querySelector(".box .box");
+cell(cases, "nested, outer has nothing", `<div class="box" style="filter:drop-shadow(3px 3px 1px #000)"><div class="box full" style="filter:invert(1);left:0;top:0;width:40px"></div></div>`);
+cell(cases, "opacity, filled", `<div class="box full" style="${f};opacity:.4"></div>`);
+cell(cases, "opacity, empty", `<div class="box" style="${f};opacity:.4"></div>`);
+cell(cases, "opacity 0", `<div class="box full" style="${f};opacity:0"></div>`);
+cell(cases, "blend mode", `<div class="box full" style="${f};mix-blend-mode:multiply"></div>`);
+const edge = cell(cases, "beside its clip, blur reaches in", `<div class="clip"><div class="box full" style="${f};left:-86px;top:2px"></div></div>`).querySelector(".box");
+const away = cell(cases, "far from its clip", `<div class="clip"><div class="box full" style="${f};left:-140px;top:2px"></div></div>`).querySelector(".box");
+cell(cases, "rounded clip", `<div class="clip" style="border-radius:17px"><div class="box full" style="${f};left:0;top:0"></div></div>`);
+cell(cases, "transform inside a clip", `<div class="clip"><div style="transform:translate(-70px,3px) rotate(4deg)"><div class="box full" style="${f};left:0;top:0"></div></div></div>`);
+const turned = cell(cases, "transform outside its clip", `<div class="clip"><div style="transform:translate(-130px,3px)"><div class="box full" style="${f};left:0;top:0"></div></div></div>`).querySelector(".clip > div");
+const scroller = cell(cases, "scrolled", `<div class="clip"><div style="height:200px;position:relative"><div class="box full" style="${f};left:4px;top:60px"></div></div></div>`).querySelector(".clip");
+cell(cases, "clip-path", `<div style="clip-path:circle(14px at 60px 30px);position:absolute;inset:0"><div class="box full" style="${f}"></div></div>`);
+cell(cases, "columns", `<div class="clip" style="columns:3;column-gap:4px"><div class="full" style="${f};height:80px"></div></div>`);
+cell(cases, "fixed inside", `<div class="clip"><div style="${f};width:80px;height:30px"><div class="full" style="position:fixed;left:10px;top:6px;width:40px;height:14px"></div></div></div>`);
+const child = cell(cases, "child layer appears", `<div class="box" style="${f}"><div style="position:relative;z-index:1;height:20px"></div></div>`).querySelector(".box > div");
+const hidden = cell(cases, "hidden, then not", `<div class="box full" style="${f};visibility:hidden"></div>`).querySelector(".box");
+const steps = [() => { }, () => {
+    for (const box of changing)
+        box.textContent = "text", box.classList.add("full");
+    late.src = picture;
+    nested.classList.add("full");
+    child.classList.add("full");
+}, () => {
+    for (const box of changing)
+        box.textContent = "", box.classList.remove("full");
+    nested.classList.remove("full");
+    child.classList.remove("full");
+    hidden.style.visibility = "visible";
+}, () => {
+    for (const box of changing)
+        box.textContent = "again";
+    nested.textContent = "again";
+    scroller.scrollTop = 52;
+}, () => {
+    edge.style.left = "-60px";
+    away.style.left = "-84px";
+    turned.style.transform = "translate(-84px,3px)";
+    scroller.scrollTop = 20;
+    hidden.style.visibility = "hidden";
+}, () => {
+    for (const box of changing)
+        box.style.filter = "blur(1px) sepia(1)";
+    edge.style.filter = "none";
+    away.style.left = "-140px";
+    late.removeAttribute("src");
+}];
+if (query.get("only") === "empty")
+    cases.remove();
+const mover = document.getElementById("mover");
+let frame = 0, step = 0;
+(function tick() {
+    if (!(frame % 60) && step <= lastStep)
+        steps[step++]();
+    // Over everything, then over the upper halves only, so that the damage is a part of the elements.
+    mover.style.left = `${frame * 23 % 1240}px`;
+    mover.style.top = `${frame % 2 * 500}px`;
+    mover.style.height = `${[420, 20, 7][frame % 3]}px`;
+    if (++frame < (lastStep + 1) * 60 + 10)
+        return requestAnimationFrame(tick);
+    mover.remove();
+    setTimeout(() => { document.title = `done ${lastStep}`; }, 500);
+})();
+</script>

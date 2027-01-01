@@ -43,6 +43,27 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CSSFilterRenderer);
 
+bool CSSFilterRenderer::keepsNothingNothing(const Style::Filter& filter)
+{
+    // Only what is known to: a shadow and a blur of nothing are nothing, and in the matrices of the others the result's alpha
+    // depends on the alpha of the source alone. Not references to SVG filters, which can make images of their own (feFlood).
+    return std::ranges::all_of(filter, [](auto& value) {
+        return WTF::switchOn(value,
+            [](const Style::BlurFunction&) { return true; },
+            [](const Style::BrightnessFunction&) { return true; },
+            [](const Style::ContrastFunction&) { return true; },
+            [](const Style::DropShadowFunction&) { return true; },
+            [](const Style::GrayscaleFunction&) { return true; },
+            [](const Style::HueRotateFunction&) { return true; },
+            [](const Style::InvertFunction&) { return true; },
+            [](const Style::OpacityFunction&) { return true; },
+            [](const Style::SaturateFunction&) { return true; },
+            [](const Style::SepiaFunction&) { return true; },
+            [](const auto&) { return false; }
+        );
+    });
+}
+
 RefPtr<CSSFilterRenderer> CSSFilterRenderer::create(RenderElement& renderer, const Style::Filter& filter, const FilterGeometry& geometry, OptionSet<FilterRenderingMode> preferredRenderingModes, OptionSet<FilterRenderingOption> renderingOptions, const GraphicsContext& destinationContext)
 {
     bool hasFilterThatMovesPixels = filter.hasFilterThatMovesPixels();

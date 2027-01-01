@@ -3803,6 +3803,78 @@ bool RenderLayer::shouldHaveFiltersForPainting(GraphicsContext& context, OptionS
     return true;
 }
 
+// Whether an element, its children aside, is a plain box that paints nothing, whatever part of it is painted.
+static bool isKnownToPaintNothing(const RenderElement& renderer)
+{
+    // Not the many that paint something by themselves, like list items, tables, form controls, column rules or anything replaced.
+    switch (renderer.type()) {
+    case RenderObject::Type::BlockFlow:
+    case RenderObject::Type::FlexibleBox:
+    case RenderObject::Type::Grid:
+    case RenderObject::Type::Inline:
+        break;
+    default:
+        return false;
+    }
+    if (renderer.isRenderFragmentContainer() || renderer.isRenderFragmentedFlow() || renderer.isRenderTextControl() || renderer.isRenderSVGBlock())
+        return false;
+
+    auto& style = renderer.style();
+    if (renderer.hasVisibleBoxDecorations() || style.hasOutline() || renderer.hasMask() || renderer.hasReflection() || renderer.hasBackdropFilter())
+        return false;
+
+    // The caret, and the gaps in a selection.
+    if (style.usedUserModify() != UserModify::ReadOnly || renderer.settings().caretBrowsingEnabled() || renderer.selectionState() != RenderObject::HighlightState::None)
+        return false;
+
+    if (CheckedPtr layerObject = dynamicDowncast<RenderLayerModelObject>(renderer); layerObject && layerObject->hasLayer()) {
+        if (auto* scrollableArea = layerObject->layer()->scrollableArea(); scrollableArea && scrollableArea->hasOverflowControls())
+            return false;
+    }
+    return !renderer.hasFilter() || CSSFilterRenderer::keepsNothingNothing(style.filter());
+}
+
+static bool subtreeIsKnownToPaintNothing(const RenderElement& renderer, unsigned& budget)
+{
+    if (!budget || !isKnownToPaintNothing(renderer))
+        return false;
+    budget--;
+
+    for (CheckedRef child : childrenOfType<RenderObject>(renderer)) {
+        if (CheckedPtr text = dynamicDowncast<RenderText>(child.get())) {
+            if (text->hasRenderedText())
+                return false;
+            continue;
+        }
+        CheckedPtr element = dynamicDowncast<RenderElement>(child.get());
+        if (!element || !subtreeIsKnownToPaintNothing(*element, budget))
+            return false;
+    }
+    return true;
+}
+
+// Whether painting can go without the filter because nobody could see the difference: nothing of the result is to be painted, or
+// there is nothing to filter.
+//
+// This goes by the page's geometry, elements and styles alone, never by what has been painted. A filter takes long, and a page can
+// measure that. Were it skipped because the pixels are transparent, a page could find out what is in a frame or an image of another
+// site, one pixel after the other. So a frame, an image, a video or a canvas counts because it is there, whatever is in it, whether it
+// has loaded and whether it is in view.
+bool RenderLayer::isFilterWithoutEffect(GraphicsContext& context, const LayoutRect& paintDirtyRect, const LayerFragments& fragments) const
+{
+    if (renderer().isSVGLayerAwareRenderer())
+        return false;
+
+    // applyFilters() clips the result to the background rect. The clip from outside a transform is in the context already.
+    if (fragments.size() == 1 && (!fragments[0].backgroundRect().rect().intersects(paintDirtyRect) || context.clipBounds().isEmpty()))
+        return true;
+
+    if (!CSSFilterRenderer::keepsNothingNothing(renderer().style().filter()))
+        return false;
+    unsigned budget = 200; // It is asked for each paint. Larger ones hardly paint nothing.
+    return subtreeIsKnownToPaintNothing(renderer(), budget);
+}
+
 RenderLayerFilters* RenderLayer::filtersForPainting(GraphicsContext& context, OptionSet<PaintLayerFlag> paintFlags, OptionSet<PaintBehavior> paintBehavior)
 {
     if (!shouldHaveFiltersForPainting(context, paintFlags, paintBehavior))
@@ -4031,6 +4103,7 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
 
     { // Scope for filter-related state changes.
         ClipRect backgroundRect;
+        bool shouldSkipFilter = false;
 
         if (shouldHaveFiltersForPainting(context, paintFlags, paintBehavior)) {
             // When we called collectFragments() last time, paintDirtyRect was reset to represent the filter bounds.
@@ -4047,7 +4120,8 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
             // FIXME: Handle more than one fragment.
             backgroundRect = layerFragments.isEmpty() ? ClipRect() : layerFragments[0].backgroundRect();
 
-            if (haveTransparency) {
+            shouldSkipFilter = isFilterWithoutEffect(context, paintingInfo.paintDirtyRect, layerFragments);
+            if (haveTransparency && !shouldSkipFilter) {
                 // If we have a filter and transparency, we have to eagerly start a transparency layer here, rather than risk a child layer lazily starts one with the wrong context.
                 beginTransparencyLayers(context, paintingInfo, paintingInfo.paintDirtyRect);
             }
@@ -4070,7 +4144,10 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
                 svgFilterOffset = toLayoutSize(svgBlock->nominalSVGLayoutLocation());
         }
 
-        auto* filterContext = setupFilters(context, localPaintingInfo, localPaintFlags, svgFilterOffset, backgroundRect);
+        if (shouldSkipFilter && m_filters)
+            protect(m_filters)->discardSourceImage(); // It misses what is not painted into it now.
+        // Without a filter the contents are painted as they are. They have the same clip, or there are none.
+        auto* filterContext = shouldSkipFilter ? nullptr : setupFilters(context, localPaintingInfo, localPaintFlags, svgFilterOffset, backgroundRect);
 
         auto svgFilterContentOffset = svgFilterOffset;
         if (filterContext && filtersInSVGUserSpace)

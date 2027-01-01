@@ -59,6 +59,8 @@ public:
     FilterStyleVector createFilterStyles(GraphicsContext&, const FilterStyle& sourceStyle) const final;
 
     static bool isIdentity(const RenderElement&, const Style::Filter&);
+    // Whether it is certain that nothing comes out of the filter if nothing goes in.
+    static bool keepsNothingNothing(const Style::Filter&);
     static IntOutsets calculateOutsets(const RenderElement&, const Style::Filter&, const FloatRect& targetBoundingBox);
 
 private:

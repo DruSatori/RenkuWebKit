@@ -79,6 +79,11 @@ bool RenderLayerFilters::hasSourceImage() const
     return m_targetSwitcher && m_targetSwitcher->hasSourceImage();
 }
 
+void RenderLayerFilters::discardSourceImage()
+{
+    m_targetSwitcher = nullptr;
+}
+
 void RenderLayerFilters::updateReferenceFilterClients(const Style::Filter& filter)
 {
     removeReferenceFilterClients();
