@@ -276,6 +276,7 @@ if (ENABLE_MEDIA_SOURCE)
         platform/graphics/haiku/AudioOutputSoundPlayerHaiku.cpp
         platform/graphics/haiku/AudioRendererHaiku.cpp
         platform/graphics/haiku/AudioTempoHaiku.cpp
+        platform/graphics/haiku/EncryptionReaderHaiku.cpp
         platform/graphics/haiku/MediaPlayerPrivateHaikuMSE.cpp
         platform/graphics/haiku/MediaSourceDemuxerHaiku.cpp
         platform/graphics/haiku/MediaSourcePrivateHaiku.cpp

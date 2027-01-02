@@ -23,11 +23,11 @@ fi
 mkdir -p "$build"
 # shellcheck disable=SC2086
 ${CXX:-c++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$here" -I"$source" $FFMPEG_CFLAGS \
-	"$here/DemuxerTest.cpp" "$source/MediaSourceDemuxerHaiku.cpp" $FFMPEG_LIBS -o "$build/DemuxerTest"
+	"$here/DemuxerTest.cpp" "$source/MediaSourceDemuxerHaiku.cpp" "$source/EncryptionReaderHaiku.cpp" $FFMPEG_LIBS -o "$build/DemuxerTest"
 
 for sanitizer in address,undefined thread; do
 	${CXX:-c++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=$sanitizer -I"$here" -I"$source" $FFMPEG_CFLAGS \
-		"$here/ParserStateTest.cpp" "$source/MediaSourceDemuxerHaiku.cpp" $FFMPEG_LIBS -o "$build/ParserStateTest-$sanitizer"
+		"$here/ParserStateTest.cpp" "$source/MediaSourceDemuxerHaiku.cpp" "$source/EncryptionReaderHaiku.cpp" $FFMPEG_LIBS -o "$build/ParserStateTest-$sanitizer"
 done
 
 t=$build/DemuxerTest

@@ -8,11 +8,13 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "EncryptionReaderHaiku.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct AVCodecParameters;
@@ -44,6 +46,10 @@ namespace WebCore {
  * A WebM block without a duration is held back until the next block of its track arrives and gets the distance to
  * it; the last such block of a Cluster gets the largest duration seen on its track, else the track's frame rate
  * (as Chromium's WebM parser does). So the frames reported do not depend on how the stream was split into appends.
+ *
+ * Encryption: what the file says about it is read by EncryptionReaderHaiku and handed on with each frame, which stays encrypted;
+ * libavformat does not get to see it. In WebM, the signal byte, IV and partitions are taken off the frame's data. Initialization
+ * Data is reported behind the initialization segment or before the frames it came with.
  *
  * Memory: a unit (initialization segment, "moof" with its "mdat", WebM element) is buffered until it is complete, so
  * its declared size is limited (defaultMaximumUnitSize), together with what has been collected of an initialization
@@ -98,21 +104,27 @@ public:
         uint32_t width { 0 }; /**< Of its track in the current initialization segment; 0 unless it is video. */
         uint32_t height { 0 };
         std::shared_ptr<const AVCodecParameters> parameters; /**< Of its track in the current initialization segment. */
-        PacketPtr packet; /**< The coded frame, ready for libavcodec. */
+        PacketPtr packet; /**< The coded frame, ready for libavcodec unless it is encrypted. */
+        std::shared_ptr<const SampleEncryptionHaiku> encryption; /**< Null for a clear frame. */
     };
 
     /** @brief Defaults for a track's samples in MP4 fragments, from its "trex" box. */
     struct TrackDefaults {
         uint32_t trackID { 0 };
+        uint32_t sampleEntry { 0 }; /**< 1-based. */
         uint32_t duration { 0 };
         uint32_t size { 0 };
     };
+
+    using InitData = EncryptionReaderHaiku::InitData;
 
     class Client {
     public:
         virtual ~Client() = default;
         virtual void demuxerDidParseInitializationSegment(InitializationSegment&&) = 0;
         virtual void demuxerDidParseSample(Sample&&) = 0;
+        /** @brief For an "encrypted" event. */
+        virtual void demuxerDidParseInitData(InitData&&) { }
     };
 
     /**
@@ -157,16 +169,20 @@ private:
     /** @brief Reads the "trex" boxes of an MP4 initialization segment; false if a box is malformed. */
     static bool readTrackDefaults(std::span<const uint8_t> initializationSegment, std::vector<TrackDefaults>&);
     /** @brief Demuxes [initialization segment, @a unit] and delivers its frames; @a endsCluster: no WebM block
-     * of the current Cluster follows (always true for MP4). */
-    bool demuxMediaUnit(std::span<const uint8_t> unit, bool endsCluster, Client&);
+     * of the current Cluster follows (always true for MP4). Hides encryption boxes in @a unit. */
+    bool demuxMediaUnit(std::span<uint8_t> unit, bool endsCluster, Client&);
     bool deliverSamples(bool endsCluster, Client&);
     bool fail(std::string&& message);
+
+    using WebMKeyIDs = std::vector<std::pair<uint64_t, std::vector<uint8_t>>>; /**< By TrackNumber; encrypted tracks only. */
 
     struct InitializationState {
         std::vector<uint8_t> data; /**< The initialization segment; prefix of every demuxed unit. */
         std::vector<Track> tracks;
         std::vector<uint64_t> streamTrackIDs; /**< Track ID of each libavformat stream of data. */
         std::vector<TrackDefaults> trackDefaults; /**< MP4 only. */
+        std::vector<EncryptionReaderHaiku::MP4TrackEncryption> encryptedTracks; /**< MP4 only. */
+        WebMKeyIDs webmKeyIDs;
     };
 
     /** @brief Whether a unit of @a size bytes, headers included, may be buffered now. */
@@ -184,6 +200,7 @@ private:
     std::shared_ptr<const InitializationState> m_initializationBeforeLastAppend;
     uint64_t m_skipRemaining { 0 }; /**< Bytes still to come of a box or element that is skipped. */
     std::vector<uint64_t> m_webmTrackNumbers; /**< TrackNumbers of the last WebM Tracks element, in stream order. */
+    WebMKeyIDs m_webmKeyIDs; /**< Of the same element, until the initialization segment is complete. */
     /** Per track of m_initialization, in its time base: the longest duration seen, for WebM blocks without one. */
     std::vector<std::pair<uint64_t, int64_t>> m_maximumDurations;
     std::vector<std::pair<uint64_t, int64_t>> m_maximumDurationsBeforeLastAppend;
