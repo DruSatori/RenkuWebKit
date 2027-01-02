@@ -30,19 +30,39 @@
 #include "PageIdentifier.h"
 #include "PlatformMediaDecodingConfiguration.h"
 
+#if ENABLE(ENCRYPTED_MEDIA)
+#include "CDMEncryptionScheme.h"
+#include "CDMRequirement.h"
+#include "CDMSessionType.h"
+#endif
+
 namespace WebCore {
 
 struct MediaDecodingConfiguration : MediaConfiguration {
-    /** MediaCapabilitiesKeySystemConfiguration in the IDL. */
+#if ENABLE(ENCRYPTED_MEDIA)
+    struct KeySystemTrackConfiguration {
+        String robustness;
+        std::optional<CDMEncryptionScheme> encryptionScheme;
+    };
+#endif
+
+    // MediaCapabilitiesKeySystemConfiguration in the IDL.
     struct CapabilitiesKeySystemConfiguration {
         String keySystem;
-
-        CapabilitiesKeySystemConfiguration isolatedCopy() const { return { keySystem.isolatedCopy() }; }
+#if ENABLE(ENCRYPTED_MEDIA)
+        String initDataType;
+        CDMRequirement distinctiveIdentifier { CDMRequirement::Optional };
+        CDMRequirement persistentState { CDMRequirement::Optional };
+        Vector<CDMSessionType> sessionTypes;
+        std::optional<KeySystemTrackConfiguration> audio;
+        std::optional<KeySystemTrackConfiguration> video;
+#endif
     };
 
     MediaDecodingType type;
     std::optional<CapabilitiesKeySystemConfiguration> keySystemConfiguration { };
 
+    // Without keySystemConfiguration, which is refused outside of documents.
     MediaDecodingConfiguration isolatedCopy() const;
 };
 
@@ -51,7 +71,6 @@ inline MediaDecodingConfiguration MediaDecodingConfiguration::isolatedCopy() con
     return {
         MediaConfiguration::isolatedCopy(),
         type,
-        crossThreadCopy(keySystemConfiguration),
     };
 }
 

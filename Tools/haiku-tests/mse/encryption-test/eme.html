@@ -45,6 +45,97 @@ async function testKeySystems() {
         check(await ask(keySystem) === "NotSupportedError", `${keySystem}: ${await ask(keySystem)}`);
 }
 
+const toText = buffer => new TextDecoder().decode(buffer), toBytes = text => new TextEncoder().encode(text);
+const base64 = hex => btoa(String.fromCharCode(...hex.match(/../g).map(byte => parseInt(byte, 16)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+const keyID = base64("00112233445566778899aabbccddeeff"), key = base64("0123456789abcdeffedcba9876543210");
+const outcome = promise => promise.then(result => result === undefined ? "done" : String(result), error => error.name);
+
+/** The configuration that is found for one capability, or the error's name. */
+async function supported(contentType, more = {}, capability = {}) {
+    const kind = contentType.startsWith("audio") ? "audioCapabilities" : "videoCapabilities";
+    return navigator.requestMediaKeySystemAccess("org.w3.clearkey", [{ [kind]: [{ contentType, ...capability }], ...more }]).then(access => access.getConfiguration(), error => error.name);
+}
+
+async function testConfigurations() {
+    log("=== Clear Key configurations");
+    for (const type of Object.values(types))
+        check((await supported(type)).persistentState === "not-allowed", `${type} is supported`);
+    for (const type of ["video/mp4; codecs=\"hvc1.1.6.L93.B0\"", "audio/mpeg", "video/mp4; codecs=\"nonsense\"", ""])
+        check(await supported(type || "video/mp4; foo=bar") === "NotSupportedError", `"${type}", which Media Source does not play: ${await supported(type || "video/mp4; foo=bar")}`);
+    for (const [scheme, type, expected] of [["cenc", types.avc, true], ["cbcs", types.avc, true], ["cbcs", types.aac, true], ["cenc", types.vp9, true], ["cbcs", types.vp9, false], [null, types.vp9, true]]) {
+        const result = await supported(type, {}, { encryptionScheme: scheme });
+        check(expected ? typeof result === "object" : result === "NotSupportedError", `${scheme} in ${type}: ${typeof result === "object" ? "supported" : result}`);
+    }
+    for (const more of [{ persistentState: "required" }, { distinctiveIdentifier: "required" }, { sessionTypes: ["persistent-license"] }, { sessionTypes: ["temporary", "persistent-license"] }, { initDataTypes: ["nonsense"] }])
+        check(await supported(types.avc, more) === "NotSupportedError", `${JSON.stringify(more)}: ${await supported(types.avc, more)}`);
+    check(await supported(types.avc, {}, { robustness: "SW_SECURE_CRYPTO" }) === "NotSupportedError", "a robustness is not supported");
+    for (const initDataType of ["cenc", "keyids", "webm"])
+        check((await supported(types.avc, { initDataTypes: [initDataType] })).initDataTypes?.[0] === initDataType, `init data of the type ${initDataType}`);
+}
+
+async function testSessions() {
+    log("=== Clear Key sessions");
+    const newKeys = async () => (await navigator.requestMediaKeySystemAccess("org.w3.clearkey", [{ videoCapabilities: [{ contentType: types.avc }] }])).createMediaKeys();
+    const request = async (mediaKeys, type, data) => {
+        const session = mediaKeys.createSession(), message = new Promise(resolve => session.addEventListener("message", resolve, { once: true }));
+        await session.generateRequest(type, data);
+        const { messageType, message: body } = await message;
+        return [session, `${messageType} ${toText(body)}`];
+    };
+    const license = (more = {}, keyMore = {}) => toBytes(JSON.stringify({ keys: [{ kty: "oct", kid: keyID, k: key, ...keyMore }], ...more }));
+    const expected = `license-request {"kids":["${keyID}"],"type":"temporary"}`, keyids = toBytes(`{"kids":["${keyID}"]}`);
+    const system = [0x10, 0x77, 0xef, 0xec, 0xc0, 0xb2, 0x4d, 0x02, 0xac, 0xe3, 0x3c, 0x1e, 0x52, 0xe2, 0xfb, 0x4b], id = [...atob(keyID.replace(/-/g, "+").replace(/_/g, "/"))].map(c => c.charCodeAt());
+    const pssh = (systemID, ids, data = []) => { const body = [1, 0, 0, 0, ...systemID, 0, 0, 0, ids.length, ...ids.flat(), 0, 0, 0, data.length, ...data]; return [0, 0, 0, body.length + 8, 0x70, 0x73, 0x73, 0x68, ...body]; };
+    const a = await newKeys(), b = await newKeys(), sessions = [];
+    for (const [mediaKeys, type, data, what] of [[a, "keyids", keyids, "keyids"], [b, "keyids", keyids, "keyids for other MediaKeys"], [a, "webm", new Uint8Array(id), "webm"], [a, "cenc", new Uint8Array(pssh(system, [id])), "cenc"],
+        [a, "cenc", new Uint8Array([...pssh(system.map(x => x ^ 1), [system]), ...pssh(system, [id], [1, 2, 3])]), "cenc behind another system's box"]]) {
+        const [session, message] = await request(mediaKeys, type, data);
+        check(message === expected, `${what}: ${message}`);
+        sessions.push(session);
+    }
+    const ids = sessions.map(session => session.sessionId);
+    check(new Set(ids).size === ids.length && ids.every(id => Number(id) > 0 && Number(id) < 2 ** 32), `session IDs: ${ids}`);
+    check(await outcome(a.createSession().generateRequest("cenc", new Uint8Array(pssh(system.map(x => x ^ 1), [id])))) === "NotSupportedError", "only another system's box: NotSupportedError");
+    try {
+        a.createSession("persistent-license");
+        check(false, "persistent-license");
+    } catch (error) {
+        check(error.name === "NotSupportedError", `persistent-license: ${error.name}`);
+    }
+
+    const session = sessions[0], statuses = () => [...session.keyStatuses].map(([id, status]) => `${id.byteLength} ${status}`).join();
+    for (const [data, what] of [[toBytes("nonsense"), "no JSON"], [license({ keys: [] }), "no keys"], [license({}, { k: key.slice(2) }), "a key that is too short"], [license({}, { k: key + key }), "a key that is too long"], [license({}, { kty: "RSA" }), "no symmetric key"],
+        [license({}, { kid: "" }), "no key ID"], [license({ type: "persistent-license" }), "another session type"], [keyids, "a release acknowledgement"], [license({ filler: "x".repeat(70000) }), "more than 64 KB"]])
+        check(await outcome(session.update(data)) === "TypeError" && !session.keyStatuses.size, `license with ${what}: refused`);
+    const changed = event(session, "keystatuseschange");
+    check(await outcome(session.update(toBytes(JSON.stringify({ keys: [{ kty: "oct", kid: "AA", k: "AA" }, { kty: "oct", kid: keyID, k: key }] })))) === "done" && await changed === "keystatuseschange" && statuses() === "16 usable", `license with a good and a bad key: ${statuses()}`);
+    check(await outcome(session.update(license({ type: "temporary" }))) === "done", "the same again with its type");
+    check(Number.isNaN(session.expiration), "it does not expire");
+    const released = event(session, "keystatuseschange");
+    let hasMessage = false;
+    session.onmessage = () => { hasMessage = true; };
+    check(await outcome(session.remove()) === "done" && await released === "keystatuseschange" && statuses() === "16 released" && !hasMessage, `after remove(): ${statuses()}, no message`);
+    check(await outcome(session.close()) === "done" && await outcome(session.closed) !== "nothing" && !session.keyStatuses.size, "after close(): no keys");
+    check(await outcome(session.update(license())) === "InvalidStateError", "update() after close()");
+}
+
+async function testCapabilities() {
+    log("=== mediaCapabilities");
+    const ask = async (type, keySystemConfiguration, video = types.avc) => navigator.mediaCapabilities.decodingInfo({ type, video: { contentType: video, width: 320, height: 240, bitrate: 1, framerate: 25 }, keySystemConfiguration }).catch(error => error.name);
+    const text = info => typeof info === "string" ? info : `${info.supported ? "supported" : "not supported"}, ${info.keySystemAccess ? "access" : "no access"}`;
+    for (const [type, configuration, expected, contentType] of [["media-source", { keySystem: "org.w3.clearkey" }, "supported, access"], ["file", { keySystem: "org.w3.clearkey" }, "not supported, no access"],
+        ["media-source", { keySystem: "com.widevine.alpha" }, "not supported, no access"], ["media-source", { keySystem: "" }, "not supported, no access"],
+        ["media-source", { keySystem: "org.w3.clearkey", initDataType: "cenc", persistentState: "not-allowed", sessionTypes: ["temporary"], video: { encryptionScheme: "cbcs" } }, "supported, access"],
+        ["media-source", { keySystem: "org.w3.clearkey", video: { encryptionScheme: "cbcs" } }, "not supported, no access", types.vp9], ["media-source", { keySystem: "org.w3.clearkey", persistentState: "required" }, "not supported, no access"],
+        ["media-source", { keySystem: "org.w3.clearkey", video: { robustness: "HW_SECURE_ALL" } }, "not supported, no access"], ["media-source", { keySystem: "org.w3.clearkey", audio: { } }, "TypeError"],
+        ["media-source", undefined, "supported, no access"]]) {
+        const info = await ask(type, configuration, contentType);
+        check(text(info) === expected, `${type} ${JSON.stringify(configuration)} ${contentType || ""}: ${text(info)}`);
+        if (info.keySystemAccess)
+            check(info.keySystemAccess.keySystem === "org.w3.clearkey" && (await info.keySystemAccess.createMediaKeys()) instanceof MediaKeys, "MediaKeys from there");
+    }
+}
+
 /** As long as nothing can decrypt it, encrypted data is refused. */
 async function testRefused() {
     log("=== encrypted data is refused");
@@ -87,8 +178,10 @@ async function testRefused() {
     log(`auto=${isOn ? "on" : "off"} ${navigator.userAgent}`);
     try {
         testInterfaces();
-        if (isOn)
-            await testKeySystems();
+        if (isOn) {
+            for (const test of [testKeySystems, testConfigurations, testSessions, testCapabilities])
+                await test();
+        }
         await testRefused();
     } catch (error) {
         check(false, `exception: ${error}`);

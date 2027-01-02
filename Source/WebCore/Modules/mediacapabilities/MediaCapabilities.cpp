@@ -26,6 +26,7 @@
 #include "config.h"
 #include "MediaCapabilities.h"
 
+#include "CDM.h"
 #include "DocumentPage.h"
 #include "EventLoop.h"
 #include "JSDOMConvertDictionary.h"
@@ -38,6 +39,7 @@
 #include "MediaCapabilitiesEncodingInfo.h"
 #include "MediaDecodingConfiguration.h"
 #include "MediaEncodingConfiguration.h"
+#include "MediaKeySystemRequest.h"
 #include "NavigatorBase.h"
 #include "PlatformMediaCapabilitiesLogging.h"
 #include "PlatformMediaEngineConfigurationFactory.h"
@@ -228,6 +230,54 @@ static void gatherEncodingInfo(Document& document, PlatformMediaEncodingConfigur
     PlatformMediaEngineConfigurationFactory::createEncodingConfiguration(WTF::move(configuration), WTF::move(encodingCallback));
 }
 
+#if ENABLE(ENCRYPTED_MEDIA)
+/**
+ * Runs the Check Encrypted Decoding Support algorithm, with the same request for permission as
+ * navigator.requestMediaKeySystemAccess(): what it finds can be used to create MediaKeys too.
+ * https://w3c.github.io/media-capabilities/#check-encrypted-decoding-support
+ */
+static void checkEncryptedDecodingSupport(Document& document, const MediaDecodingConfiguration& configuration, Ref<DeferredPromise>&& promise, Function<void(Document&, RefPtr<MediaKeySystemAccess>&&, Ref<DeferredPromise>&&)>&& callback)
+{
+    auto& keySystemConfiguration = *configuration.keySystemConfiguration;
+    auto capabilities = [](const String& contentType, const auto& track) -> Vector<CDMMediaCapability> {
+        return { { contentType, track ? track->robustness : emptyString(), track ? track->encryptionScheme : std::nullopt } };
+    };
+    MediaKeySystemConfiguration candidate;
+    if (!keySystemConfiguration.initDataType.isEmpty())
+        candidate.initDataTypes = { AtomString { keySystemConfiguration.initDataType } };
+    candidate.distinctiveIdentifier = keySystemConfiguration.distinctiveIdentifier;
+    candidate.persistentState = keySystemConfiguration.persistentState;
+    candidate.sessionTypes = keySystemConfiguration.sessionTypes;
+    if (configuration.audio)
+        candidate.audioCapabilities = capabilities(configuration.audio->contentType, keySystemConfiguration.audio);
+    if (configuration.video)
+        candidate.videoCapabilities = capabilities(configuration.video->contentType, keySystemConfiguration.video);
+
+    Ref request = MediaKeySystemRequest::create(document, keySystemConfiguration.keySystem, WTF::move(promise));
+    request->setAllowCallback([keySystem = keySystemConfiguration.keySystem, candidate = WTF::move(candidate), weakDocument = WeakPtr { document }, callback = WTF::move(callback)](String&& mediaKeysHashSalt, RefPtr<DeferredPromise>&& promise) mutable {
+        RefPtr document = weakDocument.get();
+        if (!document || !promise) {
+            if (promise)
+                promise->reject(ExceptionCode::InvalidStateError);
+            return;
+        }
+        Ref implementation = CDM::create(*document, keySystem, mediaKeysHashSalt);
+        implementation->getSupportedConfiguration(WTF::move(candidate), [keySystem, implementation, weakDocument, promise = promise.releaseNonNull(), callback = WTF::move(callback)](std::optional<MediaKeySystemConfiguration> supported) mutable {
+            RefPtr document = weakDocument.get();
+            if (!document) {
+                promise->reject(ExceptionCode::InvalidStateError);
+                return;
+            }
+            RefPtr<MediaKeySystemAccess> access;
+            if (supported)
+                access = MediaKeySystemAccess::create(*document, keySystem, WTF::move(*supported), WTF::move(implementation));
+            callback(*document, WTF::move(access), WTF::move(promise));
+        });
+    });
+    request->start();
+}
+#endif
+
 void MediaCapabilities::decodingInfo(ScriptExecutionContext& context, MediaDecodingConfiguration&& configuration, Ref<DeferredPromise>&& promise)
 {
     // 2.4 Media Capabilities Interface
@@ -254,20 +304,60 @@ void MediaCapabilities::decodingInfo(ScriptExecutionContext& context, MediaDecod
         return;
     }
 
-#if !ENABLE(ENCRYPTED_MEDIA) || PLATFORM(HAIKU)
-    // Without EME, or as long as the media engine refuses encrypted data, no key system is supported.
-    if (configuration.keySystemConfiguration) {
-        if (configuration.type != MediaDecodingType::File && configuration.type != MediaDecodingType::MediaSource)
-            promise->reject(ExceptionCode::TypeError);
-        else if (!is<Document>(context))
-            promise->reject(ExceptionCode::InvalidStateError);
-        else if (!context.isSecureContext())
-            promise->reject(ExceptionCode::SecurityError);
-        else
-            promise->resolve<IDLDictionary<MediaCapabilitiesDecodingInfo>>({ { false, false, false }, WTF::move(configuration) });
-        return;
-    }
+    if (auto& keySystemConfiguration = configuration.keySystemConfiguration) {
+        // A configuration for encrypted media is for files and Media Source, and describes no track that is not there.
+        bool isValid = configuration.type == MediaDecodingType::File || configuration.type == MediaDecodingType::MediaSource;
+#if ENABLE(ENCRYPTED_MEDIA)
+        isValid = isValid && (!keySystemConfiguration->audio || configuration.audio) && (!keySystemConfiguration->video || configuration.video);
 #endif
+        if (!isValid) {
+            promise->reject(ExceptionCode::TypeError);
+            return;
+        }
+        RefPtr document = dynamicDowncast<Document>(context);
+        if (!document) {
+            promise->reject(ExceptionCode::InvalidStateError);
+            return;
+        }
+        if (!context.isSecureContext()) {
+            promise->reject(ExceptionCode::SecurityError);
+            return;
+        }
+
+        bool isKeySystemSupported = false;
+#if ENABLE(ENCRYPTED_MEDIA)
+        isKeySystemSupported = document->settings().encryptedMediaAPIEnabled() && CDM::supportsKeySystem(keySystemConfiguration->keySystem);
+#endif
+#if PLATFORM(HAIKU)
+        // Encrypted files are not supported.
+        isKeySystemSupported = isKeySystemSupported && configuration.type == MediaDecodingType::MediaSource;
+#endif
+        if (!isKeySystemSupported) {
+            promise->resolve<IDLDictionary<MediaCapabilitiesDecodingInfo>>({ { false, false, false }, WTF::move(configuration) });
+            return;
+        }
+
+#if ENABLE(ENCRYPTED_MEDIA)
+        auto copy = configuration;
+        checkEncryptedDecodingSupport(*document, copy, WTF::move(promise), [configuration = WTF::move(configuration)](Document& document, RefPtr<MediaKeySystemAccess>&& access, Ref<DeferredPromise>&& promise) mutable {
+            if (!access) {
+                promise->resolve<IDLDictionary<MediaCapabilitiesDecodingInfo>>({ { false, false, false }, WTF::move(configuration) });
+                return;
+            }
+            auto keySystemConfiguration = configuration.keySystemConfiguration;
+            gatherDecodingInfo(document, toPlatform(WTF::move(configuration)), [keySystemConfiguration = WTF::move(keySystemConfiguration), access = WTF::move(access), promise = WTF::move(promise), document = Ref { document }](PlatformMediaCapabilitiesDecodingInfo&& platformInfo) mutable {
+                auto info = fromPlatform(WTF::move(platformInfo));
+                info.configuration.keySystemConfiguration = WTF::move(keySystemConfiguration);
+                if (info.supported)
+                    info.keySystemAccess = WTF::move(access);
+                document->eventLoop().queueTask(TaskSource::MediaElement, [promise = WTF::move(promise), info = WTF::move(info)] mutable {
+                    promise->resolve<IDLDictionary<MediaCapabilitiesDecodingInfo>>(WTF::move(info));
+                });
+            });
+        });
+        return;
+#endif
+    }
 
     // 4. Let p be a new promise.
     // 5. In parallel, run the create a MediaCapabilitiesInfo algorithm with configuration and resolve p with its result.

@@ -34,16 +34,17 @@
 #if ENABLE(ENCRYPTED_MEDIA)
 
 #include "CDMKeySystemConfiguration.h"
+#include "CDMMediaCapability.h"
 #include "CDMRestrictions.h"
 #include "CDMSessionType.h"
 #include "CDMUtilities.h"
+#include "ISOProtectionSystemSpecificHeaderBox.h"
 #include "InitDataRegistry.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "SharedBuffer.h"
 #include <algorithm>
-#include <iterator>
 #include <ranges>
-#include <wtf/Hasher.h>
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
@@ -57,69 +58,35 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CDMFactoryClearKey);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CDMPrivateClearKey);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CDMInstanceClearKey);
 
-static std::optional<Vector<Ref<KeyHandle>>> parseLicenseFormat(const JSON::Object& root)
+// https://w3c.github.io/encrypted-media/#clear-key-license-format
+// A license is a JWK Set with at least one valid key. Others in it are ignored.
+static std::optional<Vector<Ref<KeyHandle>>> parseLicenseFormat(const JSON::Object& root, CDMSessionType sessionType)
 {
-    // If the 'keys' key is present in the root object, parse the JSON further
-    // according to the specified 'license' format.
-    auto it = root.find("keys"_s);
-    if (it == root.end())
+    // The "type" member is optional and defaults to "temporary". It has to be the type of the session.
+    ASSERT_UNUSED(sessionType, sessionType == CDMSessionType::Temporary);
+    if (root.find("type"_s) != root.end() && root.getString("type"_s) != "temporary"_s)
         return std::nullopt;
 
-    // Retrieve the keys array.
-    auto keysArray = Ref { it->value }->asArray();
+    auto keysArray = root.getArray("keys"_s);
     if (!keysArray)
         return std::nullopt;
 
     Vector<Ref<KeyHandle>> decodedKeys;
-    bool validFormat = std::all_of(keysArray->begin(), keysArray->end(),
-        [&decodedKeys] (const auto& value) {
-            auto keyObject = value->asObject();
-            if (!keyObject)
-                return false;
+    for (auto& value : *keysArray) {
+        auto keyObject = value->asObject();
+        if (!keyObject || keyObject->getString("kty"_s) != "oct"_s)
+            continue;
 
-            auto keyType = keyObject->getString("kty"_s);
-            if (!keyType || !equalLettersIgnoringASCIICase(keyType, "oct"_s))
-                return false;
+        auto keyID = base64URLDecode(keyObject->getString("kid"_s));
+        auto keyValue = base64URLDecode(keyObject->getString("k"_s));
+        if (!keyID || keyID->isEmpty() || !keyValue || keyValue->size() != ClearKey::KeySizeInBytes)
+            continue;
 
-            auto keyID = keyObject->getString("kid"_s);
-            if (!keyID)
-                return false;
-
-            auto keyValue = keyObject->getString("k"_s);
-            if (!keyValue)
-                return false;
-
-            auto keyIDData = base64URLDecode(keyID);
-            if (!keyIDData)
-                return false;
-
-            auto keyHandleValueData = base64URLDecode(keyValue);
-            if (!keyHandleValueData)
-                return false;
-
-            decodedKeys.append(KeyHandle::create(CDMInstanceSession::KeyStatus::Usable, WTF::move(*keyIDData), WTF::move(*keyHandleValueData)));
-            return true;
-        });
-    if (!validFormat)
+        decodedKeys.append(KeyHandle::create(CDMInstanceSession::KeyStatus::Usable, WTF::move(*keyID), WTF::move(*keyValue)));
+    }
+    if (decodedKeys.isEmpty())
         return std::nullopt;
     return decodedKeys;
-}
-
-static bool parseLicenseReleaseAcknowledgementFormat(const JSON::Object& root)
-{
-    // If the 'kids' key is present in the root object, parse the JSON further
-    // according to the specified 'license release acknowledgement' format.
-    auto it = root.find("kids"_s);
-    if (it == root.end())
-        return false;
-
-    // Retrieve the kids array.
-    auto kidsArray = Ref { it->value }->asArray();
-    if (!kidsArray)
-        return false;
-
-    // FIXME: Return the key IDs and validate them.
-    return true;
 }
 
 // https://www.w3.org/TR/eme-initdata-cenc/#common-system
@@ -139,118 +106,40 @@ static bool parseLicenseReleaseAcknowledgementFormat(const JSON::Object& root)
 // 0x00, 0x00, 0x00, 0x00,                         // Size of Data (0)
 // ];
 
-// This function extracts the KeyIds count and the location of the first KeyId in initData buffer.
-static std::pair<unsigned, unsigned> extractKeyidsLocationFromCencInitData(const SharedBuffer& initData)
+// The key IDs in the first 'pssh' box with the Common SystemID.
+static CDMKeyIDs extractKeyIDsFromCencInitData(const SharedBuffer& initData)
 {
-    std::pair<unsigned, unsigned> keyIdsMap(0, 0);
+    auto psshBoxes = InitDataRegistry::extractPsshBoxesFromCenc(initData);
+    if (!psshBoxes)
+        return { };
 
-    // Check the initData size.
-    if (initData.isEmpty() || initData.size() > std::numeric_limits<unsigned>::max())
-        return keyIdsMap;
-
-    auto data = initData.span();
-    unsigned initDataSize = data.size();
-    unsigned index = 0;
-    unsigned psshSize = 0;
-
-    // Search in the concatenated or the simple InitData, the ClearKey PSSH.
-    bool foundPssh = false;
-    while (true) {
-
-        // Check the overflow InitData.
-        if (index + 12 + ClearKey::cencSystemId.size() >= initDataSize)
-            return keyIdsMap;
-
-        psshSize = data[index + 2] * 256 + data[index + 3];
-
-        // Check the pssh size
-        if (!psshSize)
-            return keyIdsMap;
-
-        // 12 = BMFF box header + Full box header.
-        if (spanHasPrefix(data.subspan(index + 12), std::span { ClearKey::cencSystemId })) {
-            foundPssh = true;
-            break;
-        }
-        index += psshSize;
+    for (auto& psshBox : *psshBoxes) {
+        if (!psshBox || psshBox->systemID() != ClearKey::cencSystemId)
+            continue;
+        return WTF::map(psshBox->keyIDs(), [](auto& keyID) -> CDMKeyID {
+            return SharedBuffer::create(std::span<const uint8_t> { keyID });
+        });
     }
-
-    // Check if the InitData contains the ClearKey PSSH.
-    if (!foundPssh)
-        return keyIdsMap;
-
-    index += (12 + ClearKey::cencSystemId.size()); // 12 (BMFF box header + Full box header) + SystemID size.
-
-    // Check the overflow.
-    if (index + 3 >= initDataSize)
-        return keyIdsMap;
-
-    keyIdsMap.first = data[index + 3]; // Read the KeyIdsCount.
-    index += 4; // KeyIdsCount size.
-
-    // Check the overflow.
-    if ((index + (keyIdsMap.first * ClearKey::KeyIDSizeInBytes)) >= initDataSize)
-        return keyIdsMap;
-
-    keyIdsMap.second = index; // The location of the first KeyId in initData.
-
-    return keyIdsMap;
+    return { };
 }
 
-// This function checks if the initData sharedBuffer is a valid CENC initData.
-static bool isCencInitData(const SharedBuffer& initData)
+static CDMKeyIDs extractKeyIDs(const String& initDataType, const SharedBuffer& initData)
 {
-    std::pair<unsigned, unsigned> keyIdsMap = extractKeyidsLocationFromCencInitData(initData);
-    return ((keyIdsMap.first) && (keyIdsMap.second));
+    if (initDataType == InitDataRegistry::cencName())
+        return extractKeyIDsFromCencInitData(initData);
+    return InitDataRegistry::singleton().extractKeyIDs(initDataType, initData).value_or(CDMKeyIDs { });
 }
 
-static CDMKeyID extractKeyidsFromCencInitData(const SharedBuffer& initData)
+// https://w3c.github.io/encrypted-media/#clear-key-request-format
+static Ref<SharedBuffer> createLicenseRequest(const CDMKeyIDs& keyIDs)
 {
-    std::pair<unsigned, unsigned> keyIdsMap = extractKeyidsLocationFromCencInitData(initData);
-    unsigned keyIdCount = keyIdsMap.first;
-    unsigned index = keyIdsMap.second;
-
-    // Check if initData is a valid CENC initData.
-    if (!keyIdCount || !index)
-        return SharedBuffer::create();
-    auto data = initData.span();
+    auto keyIDsArray = JSON::Array::create();
+    for (auto& keyID : keyIDs)
+        keyIDsArray->pushString(base64URLEncodeToString(keyID->makeContiguous()->span()));
 
     auto object = JSON::Object::create();
-    auto keyIdsArray = JSON::Array::create();
-
-    // Read the KeyId
-    // 9.1.3 License Request Format
-    // This section describes the format of the license request provided to the application via the message attribute of the message event.
-    // The format is a JSON object containing the following members:
-    // "kids"
-    // An array of key IDs. Each element of the array is the base64url encoding of the octet sequence containing the key ID value.
-    for (unsigned i = 0; i < keyIdCount; i++) {
-        keyIdsArray->pushString(base64URLEncodeToString(data.subspan(index, ClearKey::KeyIDSizeInBytes)));
-        index += ClearKey::KeyIDSizeInBytes;
-    }
-
-    object->setArray("kids"_s, WTF::move(keyIdsArray));
-    return SharedBuffer::create(utf8Bytes(object->toJSONString()));
-}
-
-static CDMKeyID extractKeyIdFromWebMInitData(const SharedBuffer& initData)
-{
-    // Check if initData is a valid WebM initData.
-    if (initData.isEmpty() || initData.size() > std::numeric_limits<unsigned>::max())
-        return SharedBuffer::create();
-
-    auto object = JSON::Object::create();
-    auto keyIdsArray = JSON::Array::create();
-
-    // Read the KeyId
-    // 9.1.3 License Request Format
-    // This section describes the format of the license request provided to the application via the message attribute of the message event.
-    // The format is a JSON object containing the following members:
-    // "kids"
-    // An array of key IDs. Each element of the array is the base64url encoding of the octet sequence containing the key ID value.
-    keyIdsArray->pushString(base64URLEncodeToString(initData.span()));
-
-    object->setArray("kids"_s, WTF::move(keyIdsArray));
+    object->setArray("kids"_s, WTF::move(keyIDsArray));
+    object->setString("type"_s, "temporary"_s);
     return SharedBuffer::create(utf8Bytes(object->toJSONString()));
 }
 
@@ -272,8 +161,8 @@ std::unique_ptr<CDMPrivate> CDMFactoryClearKey::createCDM(const String& keySyste
 
 bool CDMFactoryClearKey::supportsKeySystem(const String& keySystem)
 {
-    // `org.w3.clearkey` is the only supported key system.
-    return equalLettersIgnoringASCIICase(keySystem, "org.w3.clearkey"_s);
+    // `org.w3.clearkey` is the only supported key system. String comparison is case-sensitive.
+    return keySystem == "org.w3.clearkey"_s;
 }
 
 CDMPrivateClearKey::CDMPrivateClearKey() = default;
@@ -288,52 +177,34 @@ Vector<String> CDMPrivateClearKey::supportedInitDataTypes() const
     };
 }
 
-NODELETE static bool containsPersistentLicenseType(const Vector<CDMSessionType>& types)
+static bool supportsEncryptionScheme(const CDMMediaCapability& capability)
 {
-    return std::ranges::find(types, CDMSessionType::PersistentLicense) != types.end();
+    // Content encrypted with 'cbcs' exists in ISO BMFF only. WebM defines AES-CTR alone.
+    if (capability.encryptionScheme != CDMEncryptionScheme::cbcs)
+        return true;
+    auto type = MIMEType::parse(capability.contentType);
+    return type && !type->essence().endsWith("/webm"_s);
 }
 
 bool CDMPrivateClearKey::supportsConfiguration(const CDMKeySystemConfiguration& configuration) const
 {
-    // Reject any configuration that marks distinctive identifier as required.
-    if (configuration.distinctiveIdentifier == CDMRequirement::Required)
+    // There is no distinctive identifier, and no state is persisted.
+    if (configuration.distinctiveIdentifier == CDMRequirement::Required || configuration.persistentState == CDMRequirement::Required)
         return false;
 
-    // Reject any configuration that marks persistent state as required, unless
-    // the 'persistent-license' session type has to be supported.
-    if (configuration.persistentState == CDMRequirement::Required && !containsPersistentLicenseType(configuration.sessionTypes))
-        return false;
-
-    return true;
+    return std::ranges::all_of(configuration.audioCapabilities, supportsEncryptionScheme)
+        && std::ranges::all_of(configuration.videoCapabilities, supportsEncryptionScheme);
 }
 
-bool CDMPrivateClearKey::supportsConfigurationWithRestrictions(const CDMKeySystemConfiguration& configuration, const CDMRestrictions& restrictions) const
+bool CDMPrivateClearKey::supportsConfigurationWithRestrictions(const CDMKeySystemConfiguration& configuration, const CDMRestrictions&) const
 {
-    // Reject any configuration that marks distincitive identifier as required, or that marks
-    // distinctive identifier as optional even when restrictions mark it as denied.
-    if ((configuration.distinctiveIdentifier == CDMRequirement::Optional && restrictions.distinctiveIdentifierDenied)
-        || configuration.distinctiveIdentifier == CDMRequirement::Required)
-        return false;
-
-    // Reject any configuration that marks persistent state as optional even when
-    // restrictions mark it as denied.
-    if (configuration.persistentState == CDMRequirement::Optional && restrictions.persistentStateDenied)
-        return false;
-
-    // Reject any configuration that marks persistent state as required, unless
-    // the 'persistent-license' session type has to be supported.
-    if (configuration.persistentState == CDMRequirement::Required && !containsPersistentLicenseType(configuration.sessionTypes))
-        return false;
-
-    return true;
+    // Nothing that restrictions are about is used.
+    return supportsConfiguration(configuration);
 }
 
 bool CDMPrivateClearKey::supportsSessionTypeWithConfiguration(const CDMSessionType& sessionType, const CDMKeySystemConfiguration& configuration) const
 {
-    // Only support the 'temporary' and 'persistent-license' session types.
-    if (sessionType != CDMSessionType::Temporary && sessionType != CDMSessionType::PersistentLicense)
-        return false;
-    return supportsConfiguration(configuration);
+    return sessionType == CDMSessionType::Temporary && supportsConfiguration(configuration);
 }
 
 Vector<String> CDMPrivateClearKey::supportedRobustnesses() const
@@ -342,20 +213,14 @@ Vector<String> CDMPrivateClearKey::supportedRobustnesses() const
     return { emptyString() };
 }
 
-CDMRequirement CDMPrivateClearKey::distinctiveIdentifiersRequirement(const CDMKeySystemConfiguration&, const CDMRestrictions& restrictions) const
+CDMRequirement CDMPrivateClearKey::distinctiveIdentifiersRequirement(const CDMKeySystemConfiguration&, const CDMRestrictions&) const
 {
-    // Distinctive identifier is not allowed if it's been denied, otherwise it's optional.
-    if (restrictions.distinctiveIdentifierDenied)
-        return CDMRequirement::NotAllowed;
-    return CDMRequirement::Optional;
+    return CDMRequirement::NotAllowed;
 }
 
-CDMRequirement CDMPrivateClearKey::persistentStateRequirement(const CDMKeySystemConfiguration&, const CDMRestrictions& restrictions) const
+CDMRequirement CDMPrivateClearKey::persistentStateRequirement(const CDMKeySystemConfiguration&, const CDMRestrictions&) const
 {
-    // Persistent state is not allowed if it's been denied, otherwise it's optional.
-    if (restrictions.persistentStateDenied)
-        return CDMRequirement::NotAllowed;
-    return CDMRequirement::Optional;
+    return CDMRequirement::NotAllowed;
 }
 
 bool CDMPrivateClearKey::distinctiveIdentifiersAreUniquePerOriginAndClearable(const CDMKeySystemConfiguration&) const
@@ -387,23 +252,14 @@ bool CDMPrivateClearKey::supportsSessions() const
 
 bool CDMPrivateClearKey::supportsInitData(const String& initDataType, const SharedBuffer& initData) const
 {
-    // Validate the initData buffer as an JSON object in keyids case.
-    if (equalLettersIgnoringASCIICase(initDataType, "keyids"_s) && CDMUtilities::parseJSONObject(initData))
-        return true;
-
-    // Validate the initData buffer as CENC initData.
-    if (equalLettersIgnoringASCIICase(initDataType, "cenc"_s) && isCencInitData(initData))
-        return true;
-
-    // Validate the initData buffer as WebM initData.
-    if (equalLettersIgnoringASCIICase(initDataType, "webm"_s) && !initData.isEmpty())
-        return true;
-
-    return false;
+    return !extractKeyIDs(initDataType, initData).isEmpty();
 }
 
 RefPtr<SharedBuffer> CDMPrivateClearKey::sanitizeResponse(const SharedBuffer& response) const
 {
+    if (response.size() > ClearKey::MaximumLicenseSizeInBytes)
+        return nullptr;
+
     // Validate the response buffer as an JSON object.
     if (!CDMUtilities::parseJSONObject(response))
         return nullptr;
@@ -452,24 +308,17 @@ RefPtr<CDMInstanceSession> CDMInstanceClearKey::createSession()
 
 void CDMInstanceSessionClearKey::requestLicense(LicenseType, KeyGroupingStrategy, const String& initDataType, Ref<SharedBuffer>&& initData, LicenseCallback&& callback)
 {
-    if (RefPtr parentInstance = this->parentInstance())
-        m_sessionID = String::number(parentInstance->getNextSessionIdValue());
-    else
-        m_sessionID = emptyString();
+    // Unique in the browsing context, not only among the sessions of one MediaKeys object. Representable by a 32-bit integer.
+    ASSERT(isMainThread());
+    static uint32_t lastSessionID = 0;
+    m_sessionID = String::number(++lastSessionID);
 
-    if (equalLettersIgnoringASCIICase(initDataType, "cenc"_s))
-        initData = extractKeyidsFromCencInitData(initData.get());
-
-    if (equalLettersIgnoringASCIICase(initDataType, "webm"_s))
-        initData = extractKeyIdFromWebMInitData(initData.get());
-
-    callOnMainThread(
-        [sessionID = m_sessionID, callback = WTF::move(callback), initData = WTF::move(initData)]() mutable {
-            callback(WTF::move(initData), sessionID, false, Succeeded);
-        });
+    callOnMainThread([sessionID = m_sessionID, callback = WTF::move(callback), request = createLicenseRequest(extractKeyIDs(initDataType, initData))] mutable {
+        callback(WTF::move(request), sessionID, false, Succeeded);
+    });
 }
 
-void CDMInstanceSessionClearKey::updateLicense(const String& sessionId, LicenseType, Ref<SharedBuffer>&& response, LicenseUpdateCallback&& callback)
+void CDMInstanceSessionClearKey::updateLicense(const String& sessionId, LicenseType licenseType, Ref<SharedBuffer>&& response, LicenseUpdateCallback&& callback)
 {
 #if LOG_DISABLED
     // We only use the sesion ID for debug logging. The verbose preprocessor checks are because
@@ -504,7 +353,7 @@ void CDMInstanceSessionClearKey::updateLicense(const String& sessionId, LicenseT
 
     LOG_WITH_STREAM(EME, stream << "EME - ClearKey - updating license for session "_s << sessionId << " which currently contains "_s << m_keyStore.numKeys() << " keys"_s);
 
-    if (auto decodedKeys = parseLicenseFormat(*root)) {
+    if (auto decodedKeys = parseLicenseFormat(*root, licenseType)) {
         bool keysChanged = m_keyStore.addKeys(WTF::move(*decodedKeys));
 
         LOG_WITH_STREAM(EME, stream << "EME - ClearKey - session "_s << sessionId << " has "_s << m_keyStore.numKeys() << " keys after update()"_s);
@@ -520,80 +369,50 @@ void CDMInstanceSessionClearKey::updateLicense(const String& sessionId, LicenseT
         return;
     }
 
-    if (parseLicenseReleaseAcknowledgementFormat(*root)) {
-        LOG_WITH_STREAM(EME, stream << "EME - ClearKey - session "_s << sessionId << " release acknowledged, clearing all known keys"_s);
-        parentInstance->unrefAllKeysFrom(m_keyStore);
-        m_keyStore.clear();
-        dispatchCallback(true, std::nullopt, SuccessValue::Succeeded);
-        return;
-    }
-
     LOG_WITH_STREAM(EME, stream << "EME - ClearKey - session "_s << sessionId << " update payload was an unrecognized format"_s);
     dispatchCallback(false, std::nullopt, SuccessValue::Failed);
 }
 
-void CDMInstanceSessionClearKey::loadSession(LicenseType, const String& sessionId, const String&, LoadSessionCallback&& callback)
+void CDMInstanceSessionClearKey::loadSession(LicenseType, const String&, const String&, LoadSessionCallback&& callback)
 {
-    ASSERT_UNUSED(sessionId, sessionId == m_sessionID);
-    KeyStatusVector keyStatusVector = m_keyStore.convertToJSKeyStatusVector();
-    callOnMainThread([weakThis = WeakPtr { *this }, callback = WTF::move(callback), keyStatusVector = WTF::move(keyStatusVector)]() mutable {
-        if (!weakThis)
-            return;
-
-        callback(WTF::move(keyStatusVector), std::nullopt, std::nullopt, Succeeded, SessionLoadFailure::None);
+    // Only temporary sessions are supported: there is never a stored one.
+    callOnMainThread([callback = WTF::move(callback)] mutable {
+        callback(std::nullopt, std::nullopt, std::nullopt, Failed, SessionLoadFailure::NoSessionData);
     });
+}
+
+void CDMInstanceSessionClearKey::destroyKeys()
+{
+    if (RefPtr parentInstance = this->parentInstance())
+        parentInstance->unrefAllKeysFrom(m_keyStore);
+    m_keyStore.clear();
 }
 
 void CDMInstanceSessionClearKey::closeSession(const String&, CloseSessionCallback&& callback)
 {
-    callOnMainThread(
-        [weakThis = WeakPtr { *this }, callback = WTF::move(callback)] () mutable {
-            if (!weakThis)
-                return;
+    // All keys of a session that were not stored have to be destroyed when it is closed.
+    destroyKeys();
 
-            callback();
-        });
+    callOnMainThread([weakThis = WeakPtr { *this }, callback = WTF::move(callback)] mutable {
+        if (!weakThis)
+            return;
+
+        callback();
+    });
 }
 
-void CDMInstanceSessionClearKey::removeSessionData(const String& sessionId, LicenseType, RemoveSessionDataCallback&& callback)
+void CDMInstanceSessionClearKey::removeSessionData(const String&, LicenseType, RemoveSessionDataCallback&& callback)
 {
-    ASSERT_UNUSED(sessionId, sessionId == m_sessionID);
-
-    auto dispatchCallback =
-        [weakThis = WeakPtr { *this }, &callback](KeyStatusVector&& keyStatusVector, RefPtr<SharedBuffer>&& message, SuccessValue success) {
-            callOnMainThread(
-                [weakThis = WeakPtr { *weakThis }, callback = WTF::move(callback), keyStatusVector = WTF::move(keyStatusVector), message = WTF::move(message), success]() mutable {
-                    if (!weakThis)
-                        return;
-
-                    callback(WTF::move(keyStatusVector), WTF::move(message), success);
-                });
-        };
-
-    // Construct the KeyStatusVector object, representing released keys, and the message in the
-    // 'license release' format.
     KeyStatusVector keyStatusVector = m_keyStore.allKeysAs(CDMInstanceSession::KeyStatus::Released);
-    RefPtr<SharedBuffer> message;
-    {
-        // Construct JSON that represents the 'license release' format, creating a 'kids' array
-        // of base64URL-encoded key IDs for all keys that were associated with this session.
-        auto rootObject = JSON::Object::create();
-        {
-            auto array = JSON::Array::create();
-            for (const auto& key : m_keyStore.values()) {
-                ASSERT(key->id().size() <= std::numeric_limits<unsigned>::max());
-                array->pushString(base64URLEncodeToString(key->id().span()));
-            }
-            rootObject->setArray("kids"_s, WTF::move(array));
-        }
+    destroyKeys();
 
-        // Copy the JSON data into a SharedBuffer object.
-        String messageString = rootObject->toJSONString();
-        message = SharedBuffer::create(utf8Bytes(messageString));
-    }
+    // There is no message for a temporary session.
+    callOnMainThread([weakThis = WeakPtr { *this }, callback = WTF::move(callback), keyStatusVector = WTF::move(keyStatusVector)] mutable {
+        if (!weakThis)
+            return;
 
-    m_keyStore.clear();
-    dispatchCallback(WTF::move(keyStatusVector), Ref<SharedBuffer>(*message), SuccessValue::Succeeded);
+        callback(WTF::move(keyStatusVector), nullptr, Succeeded);
+    });
 }
 
 void CDMInstanceSessionClearKey::storeRecordOfKeyUsage(const String&)
