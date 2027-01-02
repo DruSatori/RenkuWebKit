@@ -16,10 +16,6 @@
 #include <utility>
 #include <wtf/StdLibExtras.h>
 
-extern "C" {
-#include <libavcodec/packet.h>
-}
-
 namespace WebCore {
 
 namespace {
@@ -126,11 +122,6 @@ bool decryptCbcs(const SampleEncryptionHaiku& encryption, std::span<const uint8_
 }
 
 } // namespace
-
-void SampleDecryptorHaiku::PacketDeleter::operator()(AVPacket* packet) const
-{
-    av_packet_free(&packet);
-}
 
 ClearKeyDecryptorHaiku::Key::~Key()
 {

@@ -9,6 +9,7 @@
 #if ENABLE(MEDIA_SOURCE)
 
 #include "AudioRingHaiku.h"
+#include "SampleEncryptionHaiku.h"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -20,6 +21,8 @@ struct AVCodecParameters;
 struct AVPacket;
 
 namespace WebCore {
+
+class SampleDecryptorHaiku;
 
 /**
  * @brief Decodes one audio track with libavcodec into an AudioRingHaiku, on a thread of its own.
@@ -42,6 +45,8 @@ namespace WebCore {
  * Limits: accepts() is false once a second or 200 coded frames are queued; decoded audio waits in the ring, which holds half
  * a second. Sample rates outside 4 to 192 kHz, more than 8 channels, frames of more than maximumFrameSamples and more than a
  * MiB of extradata are refused before anything is allocated for them.
+ *
+ * Encrypted packets are decrypted as by VideoDecoderHaiku. While the thread waits for a key, isIdle() is false.
  *
  * Bad data is counted and skipped; the rule for giving up is the video decoder's.
  *
@@ -68,10 +73,12 @@ public:
         std::shared_ptr<const AVCodecParameters> parameters; /**< Of its track; may change from packet to packet. */
         int64_t presentationTime { 0 }; /**< Microseconds. */
         int64_t duration { 0 };
+        std::shared_ptr<const SampleEncryptionHaiku> encryption { }; /**< Null for a clear one. */
     };
 
     enum class Event : uint8_t {
         NeedsInput, /**< Asked for with requestInput(). */
+        KeyWaitChanged, /**< keyWaitTime() did. */
         Failed,
     };
     /** @brief As VideoDecoderHaiku::EventHandler. */
@@ -89,6 +96,11 @@ public:
     ~AudioDecoderHaiku();
     AudioDecoderHaiku(const AudioDecoderHaiku&) = delete;
     AudioDecoderHaiku& operator=(const AudioDecoderHaiku&) = delete;
+
+    /** @brief What encrypted packets are decrypted with from now on; null if there is nothing any more. */
+    void setDecryptor(std::shared_ptr<SampleDecryptorHaiku>);
+    /** @brief The presentation time of the packet that waits for its key, if one does. */
+    std::optional<int64_t> keyWaitTime() const;
 
     bool accepts() const;
     void requestInput();

@@ -9,6 +9,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "PacketDecryptionHaiku.h"
 #include "VideoThreadHaiku.h"
 #include <algorithm>
 #include <condition_variable>
@@ -94,6 +95,7 @@ struct VideoDecoderHaiku::State {
     bool announceNextFrame { true };
     std::string error;
     Statistics statistics;
+    PacketDecryptionHaiku decryption;
 
     bool isHalfEmpty() const { return packets.size() < maximumQueuedPackets / 2 && queuedDuration < maximumQueuedDuration / 2; }
     bool isIdle() const { return packets.empty() && frames.empty() && !isDecoding; }
@@ -260,8 +262,31 @@ private:
         return true;
     }
 
+    /** @brief Waits as long as it takes. @return false if the packet is not to be decoded. */
+    bool decrypt(Packet& packet)
+    {
+        auto isCurrent = [&] {
+            return isCurrentWithLock();
+        };
+        // What is held back would only come out with the next packets. Before a sync frame nothing is needed any more.
+        auto beforeWaiting = [&] {
+            if (packet.isSync)
+                drain({ });
+        };
+        auto waitingChanged = [&] {
+            m_state->handler(Event::KeyWaitChanged);
+        };
+        if (PacketDecryptionHaiku::decrypt(m_state, packet, isCurrent, beforeWaiting, waitingChanged))
+            return true;
+        if (packet.data)
+            countError("cannot be decrypted");
+        return false;
+    }
+
     void decode(Packet&& packet)
     {
+        if (packet.encryption && !decrypt(packet))
+            return;
         if (!m_context || (packet.parameters != m_parameters && !isSameConfiguration(*packet.parameters, *m_parameters))) {
             if (m_context && !m_needsFlush)
                 drain({ });
@@ -466,10 +491,12 @@ private:
         m_state->countDropped(presentationTime);
     }
 
+    bool isCurrentWithLock() const { return !m_state->isEnding && !m_state->hasFailed && m_generation == m_state->generation; }
+
     bool isCurrent() const
     {
         std::lock_guard locker { m_state->lock };
-        return !m_state->isEnding && !m_state->hasFailed && m_generation == m_state->generation;
+        return isCurrentWithLock();
     }
 
     const std::shared_ptr<State> m_state;
@@ -520,6 +547,17 @@ void* VideoDecoderHaiku::threadMain(void* argument)
     std::unique_ptr<std::shared_ptr<State>> state(static_cast<std::shared_ptr<State>*>(argument));
     Worker(WTF::move(*state)).run();
     return nullptr;
+}
+
+void VideoDecoderHaiku::setDecryptor(std::shared_ptr<SampleDecryptorHaiku> decryptor)
+{
+    PacketDecryptionHaiku::setDecryptor(m_state, WTF::move(decryptor));
+}
+
+std::optional<int64_t> VideoDecoderHaiku::keyWaitTime() const
+{
+    std::lock_guard locker { m_state->lock };
+    return m_state->decryption.keyWaitTime();
 }
 
 bool VideoDecoderHaiku::accepts() const

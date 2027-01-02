@@ -10,6 +10,7 @@
 #if ENABLE(MEDIA_SOURCE)
 
 #include "AudioTempoHaiku.h"
+#include "PacketDecryptionHaiku.h"
 #include "VideoThreadHaiku.h"
 #include <algorithm>
 #include <chrono>
@@ -98,6 +99,7 @@ struct AudioDecoderHaiku::State {
     bool hasFailed { false };
     std::string error;
     Statistics statistics;
+    PacketDecryptionHaiku decryption;
 
     bool isHalfEmpty() const { return packets.size() < maximumQueuedPackets / 2 && queuedDuration < maximumQueuedDuration / 2; }
 };
@@ -233,8 +235,26 @@ private:
         return true;
     }
 
+    /** @brief Waits as long as it takes. @return false if the packet is not to be decoded. */
+    bool decrypt(Packet& packet)
+    {
+        auto isCurrent = [&] {
+            return isCurrentWithLock();
+        };
+        auto waitingChanged = [&] {
+            m_state->handler(Event::KeyWaitChanged);
+        };
+        if (PacketDecryptionHaiku::decrypt(m_state, packet, isCurrent, [] { }, waitingChanged))
+            return true;
+        if (packet.data)
+            countError("cannot be decrypted");
+        return false;
+    }
+
     void decode(Packet&& packet)
     {
+        if (packet.encryption && !decrypt(packet))
+            return;
         if (!m_context || (packet.parameters != m_parameters && !isSameConfiguration(*packet.parameters, *m_parameters))) {
             if (m_context && !m_needsFlush)
                 drainDecoder();
@@ -552,6 +572,17 @@ void* AudioDecoderHaiku::threadMain(void* argument)
     std::unique_ptr<std::shared_ptr<State>> state(static_cast<std::shared_ptr<State>*>(argument));
     Worker(WTF::move(*state)).run();
     return nullptr;
+}
+
+void AudioDecoderHaiku::setDecryptor(std::shared_ptr<SampleDecryptorHaiku> decryptor)
+{
+    PacketDecryptionHaiku::setDecryptor(m_state, WTF::move(decryptor));
+}
+
+std::optional<int64_t> AudioDecoderHaiku::keyWaitTime() const
+{
+    std::lock_guard locker { m_state->lock };
+    return m_state->decryption.keyWaitTime();
 }
 
 bool AudioDecoderHaiku::accepts() const

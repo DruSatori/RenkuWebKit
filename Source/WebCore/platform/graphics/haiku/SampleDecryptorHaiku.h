@@ -12,7 +12,9 @@
 #include <functional>
 #include <memory>
 
-struct AVPacket;
+extern "C" {
+#include <libavcodec/packet.h>
+}
 
 namespace WebCore {
 
@@ -33,7 +35,7 @@ public:
     };
 
     struct PacketDeleter {
-        void operator()(AVPacket*) const;
+        void operator()(AVPacket* packet) const { av_packet_free(&packet); }
     };
     using PacketPtr = std::unique_ptr<AVPacket, PacketDeleter>;
 
