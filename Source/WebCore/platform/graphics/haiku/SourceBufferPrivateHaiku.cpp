@@ -160,8 +160,11 @@ private:
     {
         assertIsCurrent(m_queue.get());
         m_append = &append;
+        m_hasEncryptedSample = false;
         if (!m_demuxer.append(data, *this))
             append.error = m_demuxer.errorMessage();
+        else if (m_hasEncryptedSample)
+            append.error = "encrypted media is not supported";
         m_append = nullptr;
     }
 
@@ -175,12 +178,16 @@ private:
     void demuxerDidParseSample(MediaSourceDemuxerHaiku::Sample&& sample) final
     {
         assertIsCurrent(m_queue.get());
-        m_append->events.append(MediaSampleHaiku::create(WTF::move(sample)));
+        // The decoders would take it for a clear one. What is clear in front of it can be played.
+        m_hasEncryptedSample = m_hasEncryptedSample || sample.encryption;
+        if (!m_hasEncryptedSample)
+            m_append->events.append(MediaSampleHaiku::create(WTF::move(sample)));
     }
 
     const Ref<WorkQueue> m_queue;
     MediaSourceDemuxerHaiku m_demuxer WTF_GUARDED_BY_CAPABILITY(m_queue.get());
     ParsedAppend* m_append WTF_GUARDED_BY_CAPABILITY(m_queue.get()) { nullptr };
+    bool m_hasEncryptedSample WTF_GUARDED_BY_CAPABILITY(m_queue.get()) { false }; // In the append being parsed.
 };
 
 Ref<SourceBufferPrivateHaiku> SourceBufferPrivateHaiku::create(MediaSourcePrivateHaiku& mediaSource, MediaSourceDemuxerHaiku::Container container)

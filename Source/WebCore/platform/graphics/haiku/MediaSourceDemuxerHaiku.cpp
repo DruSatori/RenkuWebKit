@@ -24,6 +24,8 @@ extern "C" {
 
 namespace WebCore {
 
+using namespace ContainerReaderHaiku;
+
 namespace {
 
 constexpr int avioBufferSize = 64 * 1024;
@@ -54,8 +56,9 @@ struct MemoryReader {
 /** @brief One libavformat demuxing pass over in-memory data; owns the AVIOContext and the AVFormatContext. */
 class DemuxSession {
 public:
-    DemuxSession(MediaSourceDemuxerHaiku::Container container, std::span<const uint8_t> first, std::span<const uint8_t> second)
+    DemuxSession(MediaSourceDemuxerHaiku::Container container, bool isEncrypted, std::span<const uint8_t> first, std::span<const uint8_t> second)
         : m_container(container)
+        , m_isEncrypted(isEncrypted)
     {
         m_reader.parts[0] = first;
         m_reader.parts[1] = second;
@@ -88,6 +91,9 @@ public:
         if (!m_format)
             return AVERROR(ENOMEM);
         m_format->pb = m_io;
+        // Its bitstream parsers would take encrypted bytes for headers, and sync flags from there.
+        if (m_isEncrypted)
+            m_format->flags |= AVFMT_FLAG_NOPARSE;
         const AVInputFormat* inputFormat = av_find_input_format(m_container == MediaSourceDemuxerHaiku::Container::Mp4 ? "mp4" : "webm");
         // On failure avformat_open_input() frees the context (and leaves the custom AVIOContext to us).
         return avformat_open_input(&m_format, nullptr, inputFormat, nullptr);
@@ -97,6 +103,7 @@ public:
 
 private:
     MediaSourceDemuxerHaiku::Container m_container;
+    const bool m_isEncrypted;
     MemoryReader m_reader;
     AVIOContext* m_io { nullptr };
     AVFormatContext* m_format { nullptr };
@@ -107,21 +114,6 @@ std::string errorString(int error)
     char buffer[AV_ERROR_MAX_STRING_SIZE] = { };
     av_strerror(error, buffer, sizeof(buffer));
     return buffer;
-}
-
-uint32_t readBigEndian32(const uint8_t* data)
-{
-    return (uint32_t(data[0]) << 24) | (uint32_t(data[1]) << 16) | (uint32_t(data[2]) << 8) | data[3];
-}
-
-uint64_t readBigEndian64(const uint8_t* data)
-{
-    return (uint64_t(readBigEndian32(data)) << 32) | readBigEndian32(data + 4);
-}
-
-constexpr uint32_t fourCC(const char (&code)[5])
-{
-    return (uint32_t(uint8_t(code[0])) << 24) | (uint32_t(uint8_t(code[1])) << 16) | (uint32_t(uint8_t(code[2])) << 8) | uint8_t(code[3]);
 }
 
 // WebM (Matroska) element IDs, with their length marker bits, as written in the stream.
@@ -142,91 +134,32 @@ constexpr uint32_t clusterSkippedChildIDs[] = {
     0xBF, // CRC-32
 };
 
-/** @brief Header of one EBML element. */
-struct EBMLElementHeader {
-    uint32_t id { 0 };
-    uint64_t size { 0 };
-    bool sizeIsUnknown { false };
-    size_t headerSize { 0 };
-};
-
-enum class ReadStatus : uint8_t { Ok, NeedMoreData, Invalid };
-
-/**
- * @brief Reads an EBML variable-length integer: an element ID (marker bit kept, at most 4 bytes) or an element size
- * (marker bit removed, at most 8 bytes; all value bits set means "unknown").
- */
-ReadStatus readVariableInteger(std::span<const uint8_t> data, bool isID, uint64_t& value, size_t& length, bool& allOnes)
-{
-    if (data.empty())
-        return ReadStatus::NeedMoreData;
-    uint8_t first = data[0];
-    if (!first)
-        return ReadStatus::Invalid;
-    length = 1;
-    while (!(first & (0x80 >> (length - 1))))
-        length++;
-    if (length > (isID ? 4 : 8))
-        return ReadStatus::Invalid;
-    if (data.size() < length)
-        return ReadStatus::NeedMoreData;
-
-    uint8_t firstValueBits = isID ? first : (first & (0xFF >> length));
-    value = firstValueBits;
-    allOnes = firstValueBits == (0xFF >> length);
-    for (size_t i = 1; i < length; i++) {
-        value = (value << 8) | data[i];
-        allOnes = allOnes && data[i] == 0xFF;
-    }
-    if (isID)
-        allOnes = false;
-    return ReadStatus::Ok;
-}
-
-ReadStatus readEBMLElementHeader(std::span<const uint8_t> data, EBMLElementHeader& header)
-{
-    uint64_t id;
-    size_t idLength;
-    bool unused;
-    if (auto status = readVariableInteger(data, true, id, idLength, unused); status != ReadStatus::Ok)
-        return status;
-    uint64_t size;
-    size_t sizeLength;
-    bool unknown;
-    if (auto status = readVariableInteger(data.subspan(idLength), false, size, sizeLength, unknown); status != ReadStatus::Ok)
-        return status;
-    header.id = static_cast<uint32_t>(id);
-    header.size = size;
-    header.sizeIsUnknown = unknown;
-    header.headerSize = idLength + sizeLength;
-    return ReadStatus::Ok;
-}
-
 void appendBytes(std::vector<uint8_t>& destination, std::span<const uint8_t> data)
 {
     destination.insert(destination.end(), data.begin(), data.end());
 }
 
 /**
- * @brief The TrackNumber of every TrackEntry in the body of a WebM Tracks element, in order (0 where missing).
+ * @brief The TrackNumber of every TrackEntry in the body of a WebM Tracks element, in order, and the key ID if it is encrypted.
  * libavformat creates its streams in this order but does not report the numbers.
+ * @return an error message, or "" on success.
  */
-std::optional<std::vector<uint64_t>> readWebMTrackNumbers(std::span<const uint8_t> tracks)
+std::string readWebMTracks(std::span<const uint8_t> tracks, std::vector<uint64_t>& numbers, std::vector<std::pair<uint64_t, std::vector<uint8_t>>>& keyIDs)
 {
     constexpr uint32_t trackEntryID = 0xAE;
     constexpr uint32_t trackNumberID = 0xD7;
-    std::vector<uint64_t> numbers;
+    const std::string malformed = "malformed WebM Tracks element";
     while (!tracks.empty()) {
         EBMLElementHeader entry;
         if (readEBMLElementHeader(tracks, entry) != ReadStatus::Ok || entry.sizeIsUnknown || entry.size > tracks.size() - entry.headerSize)
-            return std::nullopt;
+            return malformed;
         if (entry.id == trackEntryID) {
             uint64_t number = 0;
             auto body = tracks.subspan(entry.headerSize, entry.size);
             while (!body.empty()) {
                 EBMLElementHeader child;
                 if (readEBMLElementHeader(body, child) != ReadStatus::Ok || child.sizeIsUnknown || child.size > body.size() - child.headerSize)
-                    return std::nullopt;
+                    return malformed;
                 if (child.id == trackNumberID && child.size <= 8) {
                     for (auto byte : body.subspan(child.headerSize, child.size))
                         number = (number << 8) | byte;
@@ -234,96 +167,28 @@ std::optional<std::vector<uint64_t>> readWebMTrackNumbers(std::span<const uint8_
                 body = body.subspan(child.headerSize + child.size);
             }
             if (!number)
-                return std::nullopt; // TrackNumber is mandatory and never 0.
+                return malformed; // TrackNumber is mandatory and never 0.
             numbers.push_back(number);
+            std::vector<uint8_t> keyID;
+            if (auto error = EncryptionReaderHaiku::readWebMTrackEntry(tracks.subspan(entry.headerSize, entry.size), keyID); !error.empty())
+                return error;
+            if (!keyID.empty())
+                keyIDs.emplace_back(number, WTF::move(keyID));
         }
         tracks = tracks.subspan(entry.headerSize + entry.size);
     }
-    return numbers;
+    return { };
 }
-
-/**
- * @brief Takes the first box off @a remaining, a box sequence that is complete in memory.
- * @return false if the box does not fit in it.
- */
-bool takeBox(std::span<const uint8_t>& remaining, uint32_t& type, std::span<const uint8_t>& payload)
-{
-    if (remaining.size() < 8)
-        return false;
-    uint64_t size = readBigEndian32(remaining.data());
-    type = readBigEndian32(remaining.data() + 4);
-    size_t headerSize = 8;
-    if (size == 1) {
-        if (remaining.size() < 16)
-            return false;
-        size = readBigEndian64(remaining.data() + 8);
-        headerSize = 16;
-    }
-    if (size < headerSize || size > remaining.size())
-        return false;
-    payload = remaining.subspan(headerSize, size - headerSize);
-    remaining = remaining.subspan(size);
-    return true;
-}
-
-/** @brief Reads the big-endian 32-bit fields of a box one after the other; ok() is false once one was missing. */
-class FieldReader {
-public:
-    explicit FieldReader(std::span<const uint8_t> data)
-        : m_data(data)
-    {
-    }
-
-    uint32_t read()
-    {
-        if (m_data.size() < 4) {
-            m_ok = false;
-            return 0;
-        }
-        uint32_t value = readBigEndian32(m_data.data());
-        m_data = m_data.subspan(4);
-        return value;
-    }
-
-    bool ok() const { return m_ok; }
-    std::span<const uint8_t> rest() const { return m_data; }
-
-private:
-    std::span<const uint8_t> m_data;
-    bool m_ok { true };
-};
-
-/** @brief The samples of one "trun" box. Its entries stay in the box: nothing is allocated from sample_count. */
-struct TrackRun {
-    uint32_t trackID { 0 };
-    uint32_t count { 0 };
-    uint64_t position { 0 }; // Of the first sample's data, from the start of the "moof".
-    std::span<const uint8_t> entries; // count * entrySize bytes.
-    size_t entrySize { 0 };
-    bool hasDurations { false };
-    bool hasSizes { false };
-    uint32_t defaultDuration { 0 };
-    uint32_t defaultSize { 0 };
-
-    uint32_t duration(uint32_t index) const
-    {
-        return hasDurations ? readBigEndian32(entries.data() + index * entrySize) : defaultDuration;
-    }
-
-    uint32_t size(uint32_t index) const
-    {
-        return hasSizes ? readBigEndian32(entries.data() + index * entrySize + (hasDurations ? 4 : 0)) : defaultSize;
-    }
-};
 
 /**
  * @brief Reads the "trun" boxes of @a unit, a "moof" box and its "mdat", in box order.
  *
  * libavformat gets the unit only after this has checked it: every sample must have data, inside the "mdat", and all
  * of them together may not be larger than it, which bounds sample_count also where the box has no per-sample fields.
+ * The encryption boxes are read here too.
  * @return an error message, or "" on success.
  */
-std::string readTrackRuns(std::span<const uint8_t> unit, const std::vector<MediaSourceDemuxerHaiku::TrackDefaults>& trackDefaults, std::vector<TrackRun>& runs)
+std::string readTrackRuns(std::span<const uint8_t> unit, const std::vector<MediaSourceDemuxerHaiku::TrackDefaults>& trackDefaults, const std::vector<EncryptionReaderHaiku::MP4TrackEncryption>& encryptedTracks, std::vector<TrackRun>& runs)
 {
     auto remaining = unit;
     uint32_t type;
@@ -344,7 +209,10 @@ std::string readTrackRuns(std::span<const uint8_t> unit, const std::vector<Media
 
         std::optional<TrackRun> defaults; // From the "tfhd".
         uint64_t base = 0;
+        uint32_t sampleEntry = 0;
         bool isFirstRun = true;
+        const size_t firstRun = runs.size();
+        EncryptionReaderHaiku::MP4TrackFragment encryption;
         while (!traf.empty()) {
             std::span<const uint8_t> payload;
             if (!takeBox(traf, type, payload))
@@ -363,8 +231,7 @@ std::string readTrackRuns(std::span<const uint8_t> unit, const std::vector<Media
                 });
                 if (track == trackDefaults.end())
                     return "MP4 fragment of a track without a \"trex\" box";
-                if (flags & 0x2)
-                    fields.read(); // sample_description_index
+                sampleEntry = flags & 0x2 ? fields.read() : track->sampleEntry;
                 defaults->defaultDuration = flags & 0x8 ? fields.read() : track->duration;
                 defaults->defaultSize = flags & 0x10 ? fields.read() : track->size;
                 if (flags & 0x20)
@@ -416,7 +283,15 @@ std::string readTrackRuns(std::span<const uint8_t> unit, const std::vector<Media
                 dataLeft -= runSize;
                 dataEnd = run.position + runSize;
                 runs.push_back(run);
-            }
+            } else
+                encryption.add(type, payload);
+        }
+        auto encrypted = std::find_if(encryptedTracks.begin(), encryptedTracks.end(), [&](auto& track) {
+            return defaults && track.trackID == defaults->trackID;
+        });
+        if (encrypted != encryptedTracks.end()) {
+            if (auto error = encryption.read(*encrypted, sampleEntry, unit, base, std::span { runs }.subspan(firstRun)); !error.empty())
+                return error;
         }
     }
     return { };
@@ -437,6 +312,7 @@ public:
     uint64_t position() const { return m_runs[m_run].position + m_offset; }
     uint32_t size() const { return m_runs[m_run].size(m_index); }
     uint32_t duration() const { return m_runs[m_run].duration(m_index); }
+    std::shared_ptr<const SampleEncryptionHaiku> encryption() const { return m_runs[m_run].encryption.empty() ? nullptr : m_runs[m_run].encryption[m_index]; }
 
     void advance()
     {
@@ -818,12 +694,12 @@ bool MediaSourceDemuxerHaiku::parseWebM(Client& client)
             appendBytes(m_pendingInitializationSegment, wholeElement());
             offset += element.headerSize + element.size;
             if (element.id == tracksID) {
-                auto numbers = readWebMTrackNumbers(remaining.subspan(element.headerSize, element.size));
-                if (!numbers) {
-                    ok = fail("malformed WebM Tracks element");
+                m_webmTrackNumbers.clear();
+                m_webmKeyIDs.clear();
+                if (auto error = readWebMTracks(remaining.subspan(element.headerSize, element.size), m_webmTrackNumbers, m_webmKeyIDs); !error.empty()) {
+                    ok = fail(WTF::move(error));
                     break;
                 }
-                m_webmTrackNumbers = WTF::move(*numbers);
                 ok = demuxInitializationSegment(client);
             }
             continue;
@@ -865,7 +741,7 @@ bool MediaSourceDemuxerHaiku::readTrackDefaults(std::span<const uint8_t> initial
                 fields.read(); // version, flags
                 TrackDefaults defaults;
                 defaults.trackID = fields.read();
-                fields.read(); // default_sample_description_index
+                defaults.sampleEntry = fields.read();
                 defaults.duration = fields.read();
                 defaults.size = fields.read();
                 if (!fields.ok())
@@ -885,7 +761,15 @@ bool MediaSourceDemuxerHaiku::demuxInitializationSegment(Client& client)
     std::span<const uint8_t> after;
     if (m_container == Container::WebM)
         after = emptyCluster;
-    DemuxSession session(m_container, initializationSegment, after);
+    // Before libavformat sees it: this also hides the encryption boxes.
+    std::vector<EncryptionReaderHaiku::MP4TrackEncryption> encryptedTracks;
+    std::vector<InitData> initData;
+    if (m_container == Container::Mp4) {
+        if (auto error = EncryptionReaderHaiku::readMP4InitializationSegment(initializationSegment, encryptedTracks, initData); !error.empty())
+            return fail(WTF::move(error));
+    }
+    const bool isEncrypted = !encryptedTracks.empty() || !m_webmKeyIDs.empty();
+    DemuxSession session(m_container, isEncrypted, initializationSegment, after);
     if (int error = session.open(); error < 0)
         return fail("cannot read the initialization segment: " + errorString(error));
 
@@ -901,6 +785,13 @@ bool MediaSourceDemuxerHaiku::demuxInitializationSegment(Client& client)
     for (unsigned i = 0; i < format->nb_streams; i++) {
         const AVStream* stream = format->streams[i];
         const AVCodecParameters* parameters = stream->codecpar;
+        // Hidden where it was understood.
+        if (m_container == Container::Mp4 && (parameters->codec_tag == MKTAG('e', 'n', 'c', 'v') || parameters->codec_tag == MKTAG('e', 'n', 'c', 'a')))
+            return fail("encrypted MP4 track that cannot be read");
+        // libavformat sets this for an encrypted WebM track.
+        if (m_container == Container::WebM && av_dict_get(stream->metadata, "enc_key_id", nullptr, 0)
+            && std::none_of(m_webmKeyIDs.begin(), m_webmKeyIDs.end(), [&](auto& entry) { return entry.first == m_webmTrackNumbers[i]; }))
+            return fail("encrypted WebM track that cannot be read");
         streamTrackIDs.push_back(m_container == Container::WebM ? m_webmTrackNumbers[i] : static_cast<uint64_t>(stream->id));
         if (!streamTrackIDs.back())
             return fail("track without an ID");
@@ -931,30 +822,41 @@ bool MediaSourceDemuxerHaiku::demuxInitializationSegment(Client& client)
             track.language = language->value;
         segment.tracks.push_back(WTF::move(track));
     }
+    for (auto& [number, keyID] : m_webmKeyIDs) {
+        if (std::none_of(initData.begin(), initData.end(), [&](auto& other) { return other.data == keyID; }))
+            initData.push_back({ "webm", keyID }); // At most one for each of libavformat's streams.
+    }
     if (segment.tracks.empty())
         return fail("initialization segment without audio or video tracks");
     if (format->duration != AV_NOPTS_VALUE && format->duration > 0)
         segment.durationMicroseconds = format->duration;
 
     m_initialization = std::make_shared<const InitializationState>(InitializationState {
-        WTF::move(initializationSegment), segment.tracks, WTF::move(streamTrackIDs), WTF::move(trackDefaults) });
+        WTF::move(initializationSegment), segment.tracks, WTF::move(streamTrackIDs), WTF::move(trackDefaults), WTF::move(encryptedTracks), std::exchange(m_webmKeyIDs, { }) });
     m_maximumDurations.clear();
     client.demuxerDidParseInitializationSegment(WTF::move(segment));
+    for (auto& data : initData)
+        client.demuxerDidParseInitData(WTF::move(data));
     return true;
 }
 
-bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool endsCluster, Client& client)
+bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<uint8_t> unit, bool endsCluster, Client& client)
 {
     std::vector<TrackRun> runs;
     std::vector<TrackRunCursor> cursors;
     if (m_container == Container::Mp4) {
-        if (auto message = readTrackRuns(unit, m_initialization->trackDefaults, runs); !message.empty())
+        if (auto message = readTrackRuns(unit, m_initialization->trackDefaults, m_initialization->encryptedTracks, runs); !message.empty())
             return fail(WTF::move(message));
+        std::vector<InitData> initData;
+        EncryptionReaderHaiku::hideMP4FragmentEncryption(unit, initData);
+        for (auto& data : initData)
+            client.demuxerDidParseInitData(WTF::move(data));
         for (auto& track : m_initialization->tracks)
             cursors.emplace_back(track.id, runs);
     }
 
-    DemuxSession session(m_container, m_initialization->data, unit);
+    const bool isEncrypted = !m_initialization->encryptedTracks.empty() || !m_initialization->webmKeyIDs.empty();
+    DemuxSession session(m_container, isEncrypted, m_initialization->data, unit);
     if (int error = session.open(); error < 0)
         return fail("cannot read the initialization segment for a media segment: " + errorString(error));
     AVFormatContext* format = session.format();
@@ -1000,6 +902,7 @@ bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool
                 return fail("MP4 coded frame that does not match the fragment's sample table");
             held.sample.duration = cursor->duration();
             packet->duration = held.sample.duration;
+            held.sample.encryption = cursor->encryption();
             cursor->advance();
         }
         // libavformat has the encoder delay cut off the first frames it reads. As it begins anew with each unit, that would take a
@@ -1008,6 +911,21 @@ bool MediaSourceDemuxerHaiku::demuxMediaUnit(std::span<const uint8_t> unit, bool
         auto* skippedSamples = av_packet_get_side_data(packet.get(), AV_PKT_DATA_SKIP_SAMPLES, &sideDataSize);
         if (skippedSamples && sideDataSize >= 4 && held.sample.presentationTime > 0)
             std::fill_n(skippedSamples, 4, 0); // How many at the start; what follows is about the end.
+        auto keyID = std::find_if(m_initialization->webmKeyIDs.begin(), m_initialization->webmKeyIDs.end(), [&](auto& entry) {
+            return entry.first == trackID;
+        });
+        if (keyID != m_initialization->webmKeyIDs.end()) {
+            size_t headerSize;
+            if (packet->size <= 0)
+                return fail("WebM block without a frame");
+            if (auto error = EncryptionReaderHaiku::readWebMFrameHeader({ packet->data, static_cast<size_t>(packet->size) }, keyID->second, headerSize, held.sample.encryption); !error.empty())
+                return fail(WTF::move(error));
+            packet->data += headerSize;
+            packet->size -= headerSize;
+        }
+        // libavformat sees no encryption, unless a file has its boxes where they do not belong.
+        if (held.sample.encryption && av_packet_get_side_data(packet.get(), AV_PKT_DATA_ENCRYPTION_INFO, nullptr))
+            return fail("MP4 encryption boxes in an unknown place");
         // Fallback for the last frame of a track in a Cluster when no duration was seen yet: the frame rate
         // (from the WebM DefaultDuration) or the codec's frame size.
         if (stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0)
