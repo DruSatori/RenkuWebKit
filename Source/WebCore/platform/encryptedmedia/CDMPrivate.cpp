@@ -362,6 +362,17 @@ std::optional<CDMKeySystemConfiguration> CDMPrivate::getSupportedConfiguration(c
     // NOTE: Continued in getConsentStatus().
 }
 
+// Unlike MIMEType::codecs() this keeps empty ones, which are not valid.
+static Vector<String> splitCodecs(const String& codecs)
+{
+    Vector<String> result;
+    if (codecs.isEmpty())
+        return result;
+    for (auto codec : StringView { codecs }.splitAllowingEmptyEntries(','))
+        result.append(codec.trim(isASCIIWhitespace<char16_t>).toString());
+    return result;
+}
+
 std::optional<Vector<CDMMediaCapability>> CDMPrivate::getSupportedCapabilitiesForAudioVideoType(CDMPrivate::AudioVideoType type, const Vector<CDMMediaCapability>& requestedCapabilities, const CDMKeySystemConfiguration& partialConfiguration, CDMRestrictions& restrictions)
 {
     // https://w3c.github.io/encrypted-media/#get-supported-capabilities-for-audio-video-type
@@ -405,6 +416,10 @@ std::optional<Vector<CDMMediaCapability>> CDMPrivate::getSupportedCapabilitiesFo
         //      of string comparisons is determined by the appropriate RFC or other specification.
         auto codecs = mimeType->parameter("codecs"_s);
         if (mimeType->parameterCount() > (codecs.isEmpty() ? 0 : 1))
+            continue;
+
+        auto mediaTypes = splitCodecs(codecs);
+        if (mediaTypes.contains(emptyString()))
             continue;
 
         // 3.10. If media types is empty:

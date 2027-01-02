@@ -138,6 +138,11 @@ std::optional<Vector<std::unique_ptr<ISOProtectionSystemSpecificHeaderBox>>> Ini
         if (boxTypeName != ISOProtectionSystemSpecificHeaderBox::boxTypeName() || boxSize > buffer.size())
             return std::nullopt;
 
+        // peekBox() shortens a box that is longer than the data, as for a file that is still loading. Here nothing will follow.
+        auto header = view.subspan(offset);
+        if ((static_cast<uint32_t>(header[0]) << 24 | header[1] << 16 | header[2] << 8 | header[3]) > header.size())
+            return std::nullopt;
+
         auto systemID = ISOProtectionSystemSpecificHeaderBox::peekSystemID(view, offset);
 #if HAVE(FAIRPLAYSTREAMING_CENC_INITDATA)
         if (systemID == ISOFairPlayStreamingPsshBox::fairPlaySystemID()) {
