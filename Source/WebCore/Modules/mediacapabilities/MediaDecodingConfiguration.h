@@ -33,19 +33,15 @@
 namespace WebCore {
 
 struct MediaDecodingConfiguration : MediaConfiguration {
-#if !ENABLE(ENCRYPTED_MEDIA)
     /** MediaCapabilitiesKeySystemConfiguration in the IDL. */
     struct CapabilitiesKeySystemConfiguration {
         String keySystem;
 
         CapabilitiesKeySystemConfiguration isolatedCopy() const { return { keySystem.isolatedCopy() }; }
     };
-#endif
 
     MediaDecodingType type;
-#if !ENABLE(ENCRYPTED_MEDIA)
     std::optional<CapabilitiesKeySystemConfiguration> keySystemConfiguration { };
-#endif
 
     MediaDecodingConfiguration isolatedCopy() const;
 };
@@ -55,9 +51,7 @@ inline MediaDecodingConfiguration MediaDecodingConfiguration::isolatedCopy() con
     return {
         MediaConfiguration::isolatedCopy(),
         type,
-#if !ENABLE(ENCRYPTED_MEDIA)
         crossThreadCopy(keySystemConfiguration),
-#endif
     };
 }
 

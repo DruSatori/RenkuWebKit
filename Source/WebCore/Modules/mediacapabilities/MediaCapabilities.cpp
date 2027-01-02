@@ -254,8 +254,8 @@ void MediaCapabilities::decodingInfo(ScriptExecutionContext& context, MediaDecod
         return;
     }
 
-#if !ENABLE(ENCRYPTED_MEDIA)
-    // Without EME no key system is supported.
+#if !ENABLE(ENCRYPTED_MEDIA) || PLATFORM(HAIKU)
+    // Without EME, or as long as the media engine refuses encrypted data, no key system is supported.
     if (configuration.keySystemConfiguration) {
         if (configuration.type != MediaDecodingType::File && configuration.type != MediaDecodingType::MediaSource)
             promise->reject(ExceptionCode::TypeError);

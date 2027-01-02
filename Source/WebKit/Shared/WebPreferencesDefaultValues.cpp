@@ -50,6 +50,7 @@
 #endif
 
 #if PLATFORM(HAIKU)
+#include <WebCore/EncryptedMediaSwitchHaiku.h>
 #include <WebCore/MediaSourceSwitchHaiku.h>
 #endif
 
@@ -157,6 +158,13 @@ SUPPRESS_NODELETE double defaultInactiveMediaCaptureStreamRepromptWithoutUserGes
 }
 
 #endif // ENABLE(MEDIA_STREAM)
+
+#if ENABLE(ENCRYPTED_MEDIA) && PLATFORM(HAIKU)
+bool defaultEncryptedMediaEnabled()
+{
+    return WebCore::isEncryptedMediaEnabledByDefault();
+}
+#endif
 
 #if ENABLE(MEDIA_SOURCE)
 #if PLATFORM(HAIKU)

@@ -125,6 +125,10 @@ NODELETE bool defaultManageCaptureStatusBarInGPUProcessEnabled();
 NODELETE double defaultInactiveMediaCaptureStreamRepromptWithoutUserGestureIntervalInMinutes();
 #endif
 
+#if ENABLE(ENCRYPTED_MEDIA) && PLATFORM(HAIKU)
+bool defaultEncryptedMediaEnabled();
+#endif
+
 #if ENABLE(MEDIA_SOURCE) && (PLATFORM(IOS_FAMILY) || PLATFORM(HAIKU))
 bool defaultMediaSourceEnabled();
 #endif

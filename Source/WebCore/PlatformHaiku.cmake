@@ -291,6 +291,12 @@ if (ENABLE_MEDIA_SOURCE)
     )
 endif ()
 
+if (ENABLE_ENCRYPTED_MEDIA)
+    list(APPEND WebCore_SOURCES
+        platform/graphics/haiku/CDMFactoryHaiku.cpp
+    )
+endif ()
+
 if (ENABLE_WEB_AUDIO)
     #list(APPEND WebCore_INCLUDE_DIRECTORIES
     #    "${WEBCORE_DIR}/platform/audio/gstreamer"
@@ -338,6 +344,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/DateTimeChooserClient.h
     platform/DateTimeChooserParameters.h
 
+    platform/graphics/haiku/EncryptedMediaSwitchHaiku.h
     platform/graphics/haiku/GraphicsContextHaiku.h
     platform/graphics/haiku/ImageBufferDataHaiku.h
     platform/graphics/haiku/MediaSourceSwitchHaiku.h
