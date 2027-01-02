@@ -37,6 +37,7 @@
 #include "EventTargetInterfaces.h"
 #include "IDLTypes.h"
 #include "MediaKeyMessageType.h"
+#include "MediaKeySessionClosedReason.h"
 #include "MediaKeySessionType.h"
 #include "MediaKeyStatus.h"
 #include <wtf/Observer.h>
@@ -87,7 +88,7 @@ public:
     void close(Ref<DeferredPromise>&&);
     void remove(Ref<DeferredPromise>&&);
 
-    using ClosedPromise = DOMPromiseProxy<IDLUndefined>;
+    using ClosedPromise = DOMPromiseProxy<IDLEnumeration<MediaKeySessionClosedReason>>;
     ClosedPromise& closed() LIFETIME_BOUND { return m_closedPromise.get(); }
 
     const Vector<std::pair<CDMKeyID, MediaKeyStatus>>& statuses() const LIFETIME_BOUND { return m_statuses; }
@@ -100,7 +101,7 @@ private:
     MediaKeySession(Document&, WeakPtr<MediaKeys>&&, MediaKeySessionType, bool useDistinctiveIdentifier, Ref<CDM>&&, Ref<CDMInstanceSession>&&);
     void enqueueMessage(MediaKeyMessageType, const SharedBuffer&);
     NODELETE void updateExpiration(double);
-    void sessionClosed();
+    void sessionClosed(MediaKeySessionClosedReason);
     String mediaKeysStorageDirectory() const;
     NODELETE CDMKeyGroupingStrategy keyGroupingStrategy() const;
 

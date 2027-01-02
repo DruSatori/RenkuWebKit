@@ -328,6 +328,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/encryptedmedia/MediaKeyMessageEvent.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeyMessageType.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeySession.idl \
+    $(WebCore)/Modules/encryptedmedia/MediaKeySessionClosedReason.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeySessionType.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeyStatus.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeyStatusMap.idl \

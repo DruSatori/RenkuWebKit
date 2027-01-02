@@ -41,6 +41,7 @@
 #include "EventLoop.h"
 #include "EventNames.h"
 #include "JSDOMConvertBoolean.h"
+#include "JSMediaKeySessionClosedReason.h"
 #include "JSMediaKeyStatus.h"
 #include "Logging.h"
 #include "MediaKeyMessageEvent.h"
@@ -520,8 +521,8 @@ void MediaKeySession::update(const BufferSource& response, Ref<DeferredPromise>&
                 // 6.8.1.
                 if (sessionWasClosed) {
                     // ↳ If session closed is true:
-                    //   Run the Session Closed algorithm on this object.
-                    session.sessionClosed();
+                    //   Run the Session Closed algorithm on this object. NOTE: a CDM does that when the license server acknowledged the release.
+                    session.sessionClosed(MediaKeySessionClosedReason::ReleaseAcknowledged);
                 } else {
                     // ↳ Otherwise:
                     //   Run the following steps:
@@ -608,7 +609,7 @@ void MediaKeySession::close(Ref<DeferredPromise>&& promise)
             // 5.3. Queue a task to run the following steps:
             queueTaskKeepingObjectAlive(*protectedThis, TaskSource::Networking, [promise = WTF::move(promise), identifier = WTF::move(identifier)](auto& session) mutable {
                 // 5.3.1. Run the Session Closed algorithm on the session.
-                session.sessionClosed();
+                session.sessionClosed(MediaKeySessionClosedReason::ClosedByApplication);
 
                 // 5.3.2. Resolve promise.
                 ALWAYS_LOG_WITH_THIS(&session, identifier, "::task() Resolved");
@@ -815,7 +816,7 @@ void MediaKeySession::updateExpiration(double newExpiration)
     m_expiration = newExpiration;
 }
 
-void MediaKeySession::sessionClosed()
+void MediaKeySession::sessionClosed(MediaKeySessionClosedReason reason)
 {
     // https://w3c.github.io/encrypted-media/#session-closed
     // W3C Editor's Draft 09 November 2016
@@ -842,7 +843,7 @@ void MediaKeySession::sessionClosed()
     updateExpiration(std::numeric_limits<double>::quiet_NaN());
 
     // 5. Let promise be the closed attribute of the session.
-    // 6. Resolve promise.
+    // 6. Resolve promise with the provided reason.
     // Skip if the context is stopping (e.g. a back/forward-cached page being pruned, or a removed iframe). When the CDM closes
     // the session of a destroyed document, the spec runs Session Closed from a queued task, and destroying a document removes its tasks.
     RefPtr context = scriptExecutionContext();
@@ -851,7 +852,7 @@ void MediaKeySession::sessionClosed()
         return;
     }
 
-    m_closedPromise->resolve();
+    m_closedPromise->resolve(reason);
 }
 
 String MediaKeySession::mediaKeysStorageDirectory() const
@@ -897,7 +898,7 @@ void MediaKeySession::stop()
         // Run Session Closed synchronously to avoid the CDM session outliving the page and leaking into the next
         // navigation.
         ALWAYS_LOG_WITH_THIS(protectedThis, logIdentifier, "::lambda, closed");
-        protectedThis->sessionClosed();
+        protectedThis->sessionClosed(MediaKeySessionClosedReason::InternalError); // Nobody hears of it: the context is stopping.
     });
 }
 

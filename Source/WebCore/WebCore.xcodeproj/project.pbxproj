@@ -5581,6 +5581,7 @@
 		BCB02AE22E9089A6008A0B68 /* StyleFontVariantNumeric.h in Headers */ = {isa = PBXBuildFile; fileRef = BCB02ADE2E908363008A0B68 /* StyleFontVariantNumeric.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		BCB02B3F2E93FCF1008A0B68 /* MediaKeySessionType.h in Headers */ = {isa = PBXBuildFile; fileRef = 2D9BF7371DBFDC0F007A7D99 /* MediaKeySessionType.h */; };
 		F18F9BA07CDCD690708B9797 /* MediaKeysPolicy.h in Headers */ = {isa = PBXBuildFile; fileRef = 22BE96F60700387A94CE36A6 /* MediaKeysPolicy.h */; };
+		698EEBCACD3F582DBF4D440C /* MediaKeySessionClosedReason.h in Headers */ = {isa = PBXBuildFile; fileRef = 20D21237D288C20DB1AA4D4E /* MediaKeySessionClosedReason.h */; };
 		BCB02B472E93FD9D008A0B68 /* StyleSVGPaint.h in Headers */ = {isa = PBXBuildFile; fileRef = BC2A0CDF2E0314ED003CBA0E /* StyleSVGPaint.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		BCB02B4B2E93FDFC008A0B68 /* TreeResolutionState.h in Headers */ = {isa = PBXBuildFile; fileRef = E4E8CBB52D7AF11600721796 /* TreeResolutionState.h */; };
 		BCB16C180979C3BD00467741 /* MemoryCache.h in Headers */ = {isa = PBXBuildFile; fileRef = BCB16BFF0979C3BD00467741 /* MemoryCache.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -6183,9 +6184,11 @@
 		CDF4B71A1E01D3D000E235A2 /* MediaKeySessionType.idl in Headers */ = {isa = PBXBuildFile; fileRef = CDF4B7191E01D3D000E235A2 /* MediaKeySessionType.idl */; };
 		163624DF64EF36558FBE8D3E /* MediaKeyStatus.idl in Headers */ = {isa = PBXBuildFile; fileRef = CA5A1DEBDFD346F650429CBF /* MediaKeyStatus.idl */; };
 		09DBE68BA7ED25B63063AC3F /* MediaKeysPolicy.idl in Headers */ = {isa = PBXBuildFile; fileRef = 80EF16BBB72175F1188394B1 /* MediaKeysPolicy.idl */; };
+		BA3E1F6A69A8F2A3F1D2AC86 /* MediaKeySessionClosedReason.idl in Headers */ = {isa = PBXBuildFile; fileRef = 8BC1AC8187DC5B03DA965324 /* MediaKeySessionClosedReason.idl */; };
 		CDF4B71E1E01E11A00E235A2 /* JSMediaKeySessionType.h in Headers */ = {isa = PBXBuildFile; fileRef = CDF4B71C1E01E11A00E235A2 /* JSMediaKeySessionType.h */; };
 		A9AD930ED6E64D43343A4E89 /* JSMediaKeyStatus.h in Headers */ = {isa = PBXBuildFile; fileRef = 27361737562415A9C5B0ECF4 /* JSMediaKeyStatus.h */; };
 		61456DED6CC5FE896BF420E7 /* JSMediaKeysPolicy.h in Headers */ = {isa = PBXBuildFile; fileRef = EA0E257635061E21462DDFCD /* JSMediaKeysPolicy.h */; };
+		A18C1664220F4BEEEC6C565D /* JSMediaKeySessionClosedReason.h in Headers */ = {isa = PBXBuildFile; fileRef = 7E0BF8280B64DD6BBC6A79B8 /* JSMediaKeySessionClosedReason.h */; };
 		CDF4B7201E03BF6F00E235A2 /* MockCDMFactory.idl in Headers */ = {isa = PBXBuildFile; fileRef = CDF4B71F1E03BF6F00E235A2 /* MockCDMFactory.idl */; };
 		CDF4B7241E03BF8100E235A2 /* MockCDMFactory.h in Headers */ = {isa = PBXBuildFile; fileRef = CDF4B7221E03BF8100E235A2 /* MockCDMFactory.h */; };
 		CDF4B7281E03C57300E235A2 /* MediaKeysRequirement.idl in Headers */ = {isa = PBXBuildFile; fileRef = CDF4B7271E03C57300E235A2 /* MediaKeysRequirement.idl */; };
@@ -10516,6 +10519,7 @@
 		2D9BF7361DBFDC0F007A7D99 /* MediaKeySession.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MediaKeySession.h; sourceTree = "<group>"; };
 		2D9BF7371DBFDC0F007A7D99 /* MediaKeySessionType.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MediaKeySessionType.h; sourceTree = "<group>"; };
 		22BE96F60700387A94CE36A6 /* MediaKeysPolicy.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MediaKeysPolicy.h; sourceTree = "<group>"; };
+		20D21237D288C20DB1AA4D4E /* MediaKeySessionClosedReason.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MediaKeySessionClosedReason.h; sourceTree = "<group>"; };
 		2D9BF7381DBFDC0F007A7D99 /* MediaKeysRequirement.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MediaKeysRequirement.h; sourceTree = "<group>"; };
 		2D9BF7391DBFDC0F007A7D99 /* MediaKeyStatus.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MediaKeyStatus.h; sourceTree = "<group>"; };
 		2D9BF73A1DBFDC0F007A7D99 /* MediaKeyStatusMap.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = MediaKeyStatusMap.cpp; sourceTree = "<group>"; };
@@ -21826,12 +21830,15 @@
 		CDF4B7191E01D3D000E235A2 /* MediaKeySessionType.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = MediaKeySessionType.idl; sourceTree = "<group>"; };
 		CA5A1DEBDFD346F650429CBF /* MediaKeyStatus.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = MediaKeyStatus.idl; sourceTree = "<group>"; };
 		80EF16BBB72175F1188394B1 /* MediaKeysPolicy.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = MediaKeysPolicy.idl; sourceTree = "<group>"; };
+		8BC1AC8187DC5B03DA965324 /* MediaKeySessionClosedReason.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = MediaKeySessionClosedReason.idl; sourceTree = "<group>"; };
 		CDF4B71B1E01E11A00E235A2 /* JSMediaKeySessionType.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JSMediaKeySessionType.cpp; sourceTree = "<group>"; };
 		7BA4D0E6F1E85FD624D66F3F /* JSMediaKeyStatus.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JSMediaKeyStatus.cpp; sourceTree = "<group>"; };
 		C52A0B1C913B6A6C712E3D79 /* JSMediaKeysPolicy.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JSMediaKeysPolicy.cpp; sourceTree = "<group>"; };
+		022070503B819937FD4507A2 /* JSMediaKeySessionClosedReason.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JSMediaKeySessionClosedReason.cpp; sourceTree = "<group>"; };
 		CDF4B71C1E01E11A00E235A2 /* JSMediaKeySessionType.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = JSMediaKeySessionType.h; sourceTree = "<group>"; };
 		27361737562415A9C5B0ECF4 /* JSMediaKeyStatus.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = JSMediaKeyStatus.h; sourceTree = "<group>"; };
 		EA0E257635061E21462DDFCD /* JSMediaKeysPolicy.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = JSMediaKeysPolicy.h; sourceTree = "<group>"; };
+		7E0BF8280B64DD6BBC6A79B8 /* JSMediaKeySessionClosedReason.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = JSMediaKeySessionClosedReason.h; sourceTree = "<group>"; };
 		CDF4B71F1E03BF6F00E235A2 /* MockCDMFactory.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = MockCDMFactory.idl; sourceTree = "<group>"; };
 		CDF4B7211E03BF8100E235A2 /* MockCDMFactory.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = MockCDMFactory.cpp; sourceTree = "<group>"; };
 		CDF4B7221E03BF8100E235A2 /* MockCDMFactory.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MockCDMFactory.h; sourceTree = "<group>"; };
@@ -40848,9 +40855,11 @@
 				2D9BF6F71DBFB71F007A7D99 /* MediaKeySession.idl */,
 				2D9BF7371DBFDC0F007A7D99 /* MediaKeySessionType.h */,
 				22BE96F60700387A94CE36A6 /* MediaKeysPolicy.h */,
+				20D21237D288C20DB1AA4D4E /* MediaKeySessionClosedReason.h */,
 				CDF4B7191E01D3D000E235A2 /* MediaKeySessionType.idl */,
 				CA5A1DEBDFD346F650429CBF /* MediaKeyStatus.idl */,
 				80EF16BBB72175F1188394B1 /* MediaKeysPolicy.idl */,
+				8BC1AC8187DC5B03DA965324 /* MediaKeySessionClosedReason.idl */,
 				2D9BF7381DBFDC0F007A7D99 /* MediaKeysRequirement.h */,
 				CDF4B7271E03C57300E235A2 /* MediaKeysRequirement.idl */,
 				CDF4B7171E01CB9100E235A2 /* MediaKeysRestrictions.h */,
@@ -40896,9 +40905,11 @@
 				CDF4B71B1E01E11A00E235A2 /* JSMediaKeySessionType.cpp */,
 				7BA4D0E6F1E85FD624D66F3F /* JSMediaKeyStatus.cpp */,
 				C52A0B1C913B6A6C712E3D79 /* JSMediaKeysPolicy.cpp */,
+				022070503B819937FD4507A2 /* JSMediaKeySessionClosedReason.cpp */,
 				CDF4B71C1E01E11A00E235A2 /* JSMediaKeySessionType.h */,
 				27361737562415A9C5B0ECF4 /* JSMediaKeyStatus.h */,
 				EA0E257635061E21462DDFCD /* JSMediaKeysPolicy.h */,
+				7E0BF8280B64DD6BBC6A79B8 /* JSMediaKeySessionClosedReason.h */,
 				CDF4B7291E03C63E00E235A2 /* JSMediaKeysRequirement.cpp */,
 				CDF4B72A1E03C63E00E235A2 /* JSMediaKeysRequirement.h */,
 				2D9BF7191DBFDAB1007A7D99 /* JSMediaKeyStatusMap.cpp */,
@@ -47534,6 +47545,7 @@
 				CDF4B71E1E01E11A00E235A2 /* JSMediaKeySessionType.h in Headers */,
 				A9AD930ED6E64D43343A4E89 /* JSMediaKeyStatus.h in Headers */,
 				61456DED6CC5FE896BF420E7 /* JSMediaKeysPolicy.h in Headers */,
+				A18C1664220F4BEEEC6C565D /* JSMediaKeySessionClosedReason.h in Headers */,
 				CDF4B72C1E03C63E00E235A2 /* JSMediaKeysRequirement.h in Headers */,
 				2D9BF72B1DBFDB15007A7D99 /* JSMediaKeyStatusMap.h in Headers */,
 				2D9BF72C1DBFDB17007A7D99 /* JSMediaKeySystemAccess.h in Headers */,
@@ -48186,9 +48198,11 @@
 				0753E0972E595B9B00A52914 /* MediaKeySession.h in Headers */,
 				BCB02B3F2E93FCF1008A0B68 /* MediaKeySessionType.h in Headers */,
 				F18F9BA07CDCD690708B9797 /* MediaKeysPolicy.h in Headers */,
+				698EEBCACD3F582DBF4D440C /* MediaKeySessionClosedReason.h in Headers */,
 				CDF4B71A1E01D3D000E235A2 /* MediaKeySessionType.idl in Headers */,
 				163624DF64EF36558FBE8D3E /* MediaKeyStatus.idl in Headers */,
 				09DBE68BA7ED25B63063AC3F /* MediaKeysPolicy.idl in Headers */,
+				BA3E1F6A69A8F2A3F1D2AC86 /* MediaKeySessionClosedReason.idl in Headers */,
 				CDF4B7281E03C57300E235A2 /* MediaKeysRequirement.idl in Headers */,
 				CDF4B7181E01CB9100E235A2 /* MediaKeysRestrictions.h in Headers */,
 				0753E0992E595C9A00A52914 /* MediaKeySystemAccess.h in Headers */,

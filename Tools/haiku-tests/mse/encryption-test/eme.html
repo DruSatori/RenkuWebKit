@@ -117,7 +117,7 @@ async function testSessions() {
     let hasMessage = false;
     session.onmessage = () => { hasMessage = true; };
     check(await outcome(session.remove()) === "done" && await released === "keystatuseschange" && statuses() === "16 released" && !hasMessage, `after remove(): ${statuses()}, no message`);
-    check(await outcome(session.close()) === "done" && await outcome(session.closed) !== "nothing" && !session.keyStatuses.size, "after close(): no keys");
+    check(await outcome(session.close()) === "done" && await session.closed === "closed-by-application" && !session.keyStatuses.size, `after close(): ${await session.closed}, no keys`);
     check(await outcome(session.update(license())) === "InvalidStateError", "update() after close()");
 }
 

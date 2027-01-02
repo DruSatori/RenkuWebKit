@@ -464,6 +464,7 @@ $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeyMessageEvent.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeyMessageEventInit.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeyMessageType.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeySession.idl
+$(PROJECT_DIR)/Modules/encryptedmedia/MediaKeySessionClosedReason.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeySessionType.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeyStatus.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeyStatusMap.idl
