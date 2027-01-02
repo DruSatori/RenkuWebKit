@@ -60,7 +60,7 @@ async function testConfigurations() {
     log("=== Clear Key configurations");
     for (const type of Object.values(types))
         check((await supported(type)).persistentState === "not-allowed", `${type} is supported`);
-    for (const type of ["video/mp4; codecs=\"hvc1.1.6.L93.B0\"", "audio/mpeg", "video/mp4; codecs=\"nonsense\"", "video/mp4; codecs=\"avc1.64000d,\"", ""])
+    for (const type of ["video/mp4; codecs=\"hvc1.1.6.L93.B0\"", "audio/mpeg", "video/mp4; codecs=\"nonsense\"", "video/mp4; codecs=\"avc1.64000d, mp4a.40.2\"", "video/mp4; codecs=\"avc1.64000d,\"", ""])
         check(await supported(type || "video/mp4; foo=bar") === "NotSupportedError", `"${type}", which is not video or audio that Media Source plays: ${await supported(type || "video/mp4; foo=bar")}`);
     for (const [scheme, type, expected] of [["cenc", types.avc, true], ["cbcs", types.avc, true], ["cbcs", types.aac, true], ["cenc", types.vp9, true], ["cbcs", types.vp9, false], [null, types.vp9, true]]) {
         const result = await supported(type, {}, { encryptionScheme: scheme });

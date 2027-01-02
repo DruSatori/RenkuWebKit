@@ -37,6 +37,7 @@
 #include "NotImplemented.h"
 #include "PlatformStrategies.h"
 #include "SharedBuffer.h"
+#include <algorithm>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WeakPtr.h>
 
@@ -373,6 +374,16 @@ static Vector<String> splitCodecs(const String& codecs)
     return result;
 }
 
+static bool isAudioCodec(const String& codec)
+{
+    static constexpr std::array names { "mp4a"_s, "opus"_s, "vorbis"_s, "flac"_s, "alac"_s, "mp3"_s, "ac-3"_s, "ec-3"_s, "ac-4"_s };
+    auto end = codec.find('.');
+    auto name = StringView { codec }.left(end == notFound ? codec.length() : end);
+    return std::ranges::any_of(names, [name](auto audioCodec) {
+        return equalIgnoringASCIICase(name, audioCodec);
+    });
+}
+
 std::optional<Vector<CDMMediaCapability>> CDMPrivate::getSupportedCapabilitiesForAudioVideoType(CDMPrivate::AudioVideoType type, const Vector<CDMMediaCapability>& requestedCapabilities, const CDMKeySystemConfiguration& partialConfiguration, CDMRestrictions& restrictions)
 {
     // https://w3c.github.io/encrypted-media/#get-supported-capabilities-for-audio-video-type
@@ -436,6 +447,9 @@ std::optional<Vector<CDMMediaCapability>> CDMPrivate::getSupportedCapabilitiesFo
         if (!container.startsWith(expectedTopLevel)
             && container != "application/vnd.apple.mpegurl"_s
             && container != "application/x-mpegurl"_s)
+            continue;
+        // "For example, if audio/video type is Video and [...] media types contains non-video codecs."
+        if (type == AudioVideoType::Video && container.startsWith("video/"_s) && std::ranges::any_of(mediaTypes, isAudioCodec))
             continue;
 
         // 3.12. If robustness is not the empty string and contains an unrecognized value or a value not supported by
