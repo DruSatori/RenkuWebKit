@@ -195,7 +195,13 @@ void Thread::signalHandlerSuspendResume(int, siginfo_t*, void* ucontext)
 void Thread::initializePlatformThreading()
 {
     if (!g_wtfConfig.isUserSpecifiedThreadSuspendResumeSignalConfigured) {
+#if OS(HAIKU)
+        // Not SIGUSR1: libnetservices replaces its handler in the whole process with an empty one
+        // for each request, and a <video> with a web address makes one. suspend() then waits forever.
+        g_wtfConfig.sigThreadSuspendResume = SIGRTMIN + 4;
+#else
         g_wtfConfig.sigThreadSuspendResume = SIGUSR1;
+#endif
         if (const char* string = getenv("JSC_SIGNAL_FOR_GC")) {
             int32_t value = 0;
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN

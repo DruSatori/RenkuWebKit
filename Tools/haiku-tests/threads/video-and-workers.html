@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2027 Dru Satori @ Druware Software Designs
+  SPDX-License-Identifier: MIT
+  Can threads still be stopped after a video was loaded from a web address? Haiku's libnetservices replaces the handler of SIGUSR1 in the
+  whole process for each request of the media kit. When WTF stopped threads with that signal, this page froze within seconds.
+  Serve it by HTTP and give it a video from a web address: ?video=clip.mp4 (not file:, not MSE). Four times a second a frame with a busy
+  worker goes and a new one comes, while the page allocates arrays. After 80 frames, 20 seconds, the title is PASS.
+  If the title stays "running" for a minute, the page is frozen: that is the failure, as a frozen page can't say so itself.
+-->
+<title>running</title><video id="video" muted loop autoplay width="300"></video><div id="frame"></div><pre id="out"></pre>
+<script>
+const source = new URLSearchParams(location.search).get("video"), video = document.getElementById("video"), frames = 80;
+const end = text => { document.title = text; document.getElementById("out").textContent = text; clearInterval(change); clearInterval(allocate); };
+const busy = `let x = 0; function sum(n) { let s = 0; for (let i = 0; i < n; i++) s += i % 7; return s; } setInterval(() => { x += sum(200000); }, 1);`;
+const inner = `<script>new Worker(URL.createObjectURL(new Blob([${JSON.stringify(busy)}])));<\/script>`;
+let count = 0, change, allocate;
+function start() {
+    change = setInterval(() => {
+        if (count++ == frames)
+            return end(video.currentTime ? "PASS" : "FAIL: the video does not play");
+        const frame = document.createElement("iframe");
+        frame.srcdoc = inner;
+        document.getElementById("frame").replaceChildren(frame);
+    }, 250);
+    allocate = setInterval(() => { for (let i = 0; i < 40; i++) new Float64Array(5000 + i); }, 10);
+}
+if (!source || !location.protocol.startsWith("http"))
+    end("FAIL: needs ?video=... and HTTP");
+else {
+    video.onerror = () => end("FAIL: the video does not load");
+    video.onloadeddata = () => { video.onloadeddata = null; start(); };
+    video.src = source;
+}
+</script>
