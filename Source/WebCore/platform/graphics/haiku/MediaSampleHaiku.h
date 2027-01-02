@@ -30,7 +30,7 @@ public:
         };
         // Only video samples have a size: the generic code uses a non-empty one to recognize video frames.
         return adoptRef(*new MediaSampleHaiku(sample.trackID, toMediaTime(sample.presentationTime), toMediaTime(sample.decodeTime), toMediaTime(sample.duration),
-            sample.isSync ? IsSync : None, FloatSize(sample.width, sample.height), WTF::move(sample.parameters), WTF::move(sample.packet)));
+            sample.isSync ? IsSync : None, FloatSize(sample.width, sample.height), WTF::move(sample.parameters), WTF::move(sample.encryption), WTF::move(sample.packet)));
     }
 
     /** @brief The coded frame. Its own timestamps are the container's: use the sample's, which have the
@@ -40,8 +40,11 @@ public:
     /** @brief The decoder configuration of its track in the initialization segment it came with. */
     const std::shared_ptr<const AVCodecParameters>& parameters() const { return m_parameters; }
 
+    /** @brief How the frame is encrypted; null for a clear one. */
+    const std::shared_ptr<const SampleEncryptionHaiku>& encryption() const { return m_encryption; }
+
 private:
-    MediaSampleHaiku(TrackID trackID, const MediaTime& presentationTime, const MediaTime& decodeTime, const MediaTime& duration, SampleFlags flags, const FloatSize& presentationSize, std::shared_ptr<const AVCodecParameters>&& parameters, MediaSourceDemuxerHaiku::PacketPtr&& packet)
+    MediaSampleHaiku(TrackID trackID, const MediaTime& presentationTime, const MediaTime& decodeTime, const MediaTime& duration, SampleFlags flags, const FloatSize& presentationSize, std::shared_ptr<const AVCodecParameters>&& parameters, std::shared_ptr<const SampleEncryptionHaiku>&& encryption, MediaSourceDemuxerHaiku::PacketPtr&& packet)
         : m_trackID(trackID)
         , m_presentationTime(presentationTime)
         , m_decodeTime(decodeTime)
@@ -49,6 +52,7 @@ private:
         , m_flags(flags)
         , m_presentationSize(presentationSize)
         , m_parameters(WTF::move(parameters))
+        , m_encryption(WTF::move(encryption))
         , m_packet(WTF::move(packet))
     {
     }
@@ -57,7 +61,7 @@ private:
     MediaTime decodeTime() const final { return m_decodeTime; }
     MediaTime duration() const final { return m_duration; }
     TrackID trackID() const final { return m_trackID; }
-    size_t sizeInBytes() const final { return sizeof(*this) + m_packet->size; }
+    size_t sizeInBytes() const final { return sizeof(*this) + m_packet->size + (m_encryption ? m_encryption->sizeInBytes() : 0); }
     FloatSize presentationSize() const final { return m_presentationSize; }
     SampleFlags flags() const final { return m_flags; }
     Type type() const final { return Type::AVPacket; }
@@ -77,16 +81,17 @@ private:
 
     Ref<MediaSample> createNonDisplayingCopy() const final
     {
-        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime, m_decodeTime, m_duration, static_cast<SampleFlags>(m_flags | IsNonDisplaying), m_presentationSize, copyParameters(), clonePacket()));
+        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime, m_decodeTime, m_duration, static_cast<SampleFlags>(m_flags | IsNonDisplaying), m_presentationSize, copyParameters(), copyEncryption(), clonePacket()));
     }
 
     Ref<MediaSample> createCopyWithAdjustedStartTime(const MediaTime& offset) const final
     {
         MediaTime clampedOffset = std::max(MediaTime::zeroTime(), std::min(offset, m_duration));
-        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime + clampedOffset, m_decodeTime + clampedOffset, m_duration - clampedOffset, m_flags, m_presentationSize, copyParameters(), clonePacket()));
+        return adoptRef(*new MediaSampleHaiku(m_trackID, m_presentationTime + clampedOffset, m_decodeTime + clampedOffset, m_duration - clampedOffset, m_flags, m_presentationSize, copyParameters(), copyEncryption(), clonePacket()));
     }
 
     std::shared_ptr<const AVCodecParameters> copyParameters() const { return m_parameters; }
+    std::shared_ptr<const SampleEncryptionHaiku> copyEncryption() const { return m_encryption; }
 
     MediaSourceDemuxerHaiku::PacketPtr clonePacket() const
     {
@@ -102,6 +107,7 @@ private:
     const SampleFlags m_flags;
     const FloatSize m_presentationSize;
     const std::shared_ptr<const AVCodecParameters> m_parameters;
+    const std::shared_ptr<const SampleEncryptionHaiku> m_encryption;
     const MediaSourceDemuxerHaiku::PacketPtr m_packet;
 };
 

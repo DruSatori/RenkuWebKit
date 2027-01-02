@@ -253,6 +253,10 @@ public:
     void abortWaitingForKey() const;
 
 protected:
+    // For decryptors that do not wait in here for a key: the keys of all sessions, after each change of them. On the main thread,
+    // with the lock for the keys.
+    virtual void keysChanged(const ReferenceAwareKeyStore&) { }
+
     RefPtr<KeyHandle> keyHandle(const KeyIDType&) const;
     bool isKeyAvailable(const KeyIDType&) const;
     bool isKeyAvailableUnlocked(const KeyIDType&) const WTF_REQUIRES_LOCK(m_keysLock);

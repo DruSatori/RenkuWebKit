@@ -705,6 +705,12 @@ bool AudioRendererHaiku::hasRunDry() const
     return m_state->isRefilling;
 }
 
+bool AudioRendererHaiku::isWaitingForAudio() const
+{
+    std::lock_guard locker { m_state->lock };
+    return m_state->phase == State::Phase::Waiting;
+}
+
 int64_t AudioRendererHaiku::handedOverUntil() const
 {
     std::lock_guard locker { m_state->lock };

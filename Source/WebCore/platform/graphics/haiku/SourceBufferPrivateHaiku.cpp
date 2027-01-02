@@ -11,6 +11,7 @@
 
 #include "AudioOutputSoundPlayerHaiku.h"
 #include "AudioTrackPrivate.h"
+#include "EncryptedMediaSwitchHaiku.h"
 #include "Logging.h"
 #include "MIMEType.h"
 #include "MediaDescription.h"
@@ -106,7 +107,7 @@ class SourceBufferPrivateHaiku::ParsedAppend final : public ThreadSafeRefCounted
 public:
     static Ref<ParsedAppend> create() { return adoptRef(*new ParsedAppend); }
 
-    Vector<Variant<MediaSourceDemuxerHaiku::InitializationSegment, Ref<MediaSampleHaiku>>> events;
+    Vector<Variant<MediaSourceDemuxerHaiku::InitializationSegment, MediaSourceDemuxerHaiku::InitData, Ref<MediaSampleHaiku>>> events;
     std::string error; // Empty if the append was parsed.
     bool isAborted { false };
 
@@ -160,10 +161,10 @@ private:
     {
         assertIsCurrent(m_queue.get());
         m_append = &append;
-        m_hasEncryptedSample = false;
+        m_hasRefusedSample = false;
         if (!m_demuxer.append(data, *this))
             append.error = m_demuxer.errorMessage();
-        else if (m_hasEncryptedSample)
+        else if (m_hasRefusedSample)
             append.error = "encrypted media is not supported";
         m_append = nullptr;
     }
@@ -178,16 +179,32 @@ private:
     void demuxerDidParseSample(MediaSourceDemuxerHaiku::Sample&& sample) final
     {
         assertIsCurrent(m_queue.get());
-        // The decoders would take it for a clear one. What is clear in front of it can be played.
-        m_hasEncryptedSample = m_hasEncryptedSample || sample.encryption;
-        if (!m_hasEncryptedSample)
+        // Without EME nobody could give a key. What is clear in front of it can be played.
+        m_hasRefusedSample = m_hasRefusedSample || (sample.encryption && !acceptsEncryptedMedia());
+        if (!m_hasRefusedSample)
             m_append->events.append(MediaSampleHaiku::create(WTF::move(sample)));
+    }
+
+    void demuxerDidParseInitData(MediaSourceDemuxerHaiku::InitData&& initData) final
+    {
+        assertIsCurrent(m_queue.get());
+        if (acceptsEncryptedMedia())
+            m_append->events.append(WTF::move(initData));
+    }
+
+    static bool acceptsEncryptedMedia()
+    {
+#if ENABLE(ENCRYPTED_MEDIA)
+        return isEncryptedMediaEnabledByDefault();
+#else
+        return false;
+#endif
     }
 
     const Ref<WorkQueue> m_queue;
     MediaSourceDemuxerHaiku m_demuxer WTF_GUARDED_BY_CAPABILITY(m_queue.get());
     ParsedAppend* m_append WTF_GUARDED_BY_CAPABILITY(m_queue.get()) { nullptr };
-    bool m_hasEncryptedSample WTF_GUARDED_BY_CAPABILITY(m_queue.get()) { false }; // In the append being parsed.
+    bool m_hasRefusedSample WTF_GUARDED_BY_CAPABILITY(m_queue.get()) { false }; // In the append being parsed.
 };
 
 Ref<SourceBufferPrivateHaiku> SourceBufferPrivateHaiku::create(MediaSourcePrivateHaiku& mediaSource, MediaSourceDemuxerHaiku::Container container)
@@ -242,6 +259,10 @@ Ref<MediaPromise> SourceBufferPrivateHaiku::didParse(ParsedAppend& append)
         WTF::switchOn(event,
             [&](MediaSourceDemuxerHaiku::InitializationSegment& segment) {
                 didParseInitializationSegment(WTF::move(segment));
+            },
+            [&](MediaSourceDemuxerHaiku::InitData& initData) {
+                if (RefPtr mediaSource = this->mediaSource())
+                    mediaSource->initializationDataEncountered(initData);
             },
             [&](Ref<MediaSampleHaiku>& sample) {
                 didReceiveSample(WTF::move(sample));
@@ -377,6 +398,7 @@ void SourceBufferPrivateHaiku::videoTrackSelectedChanged(TrackID trackID, bool i
                     protectedThis->videoDecoderDidSendEvent(event);
             });
         });
+        m_videoDecoder->setDecryptor(mediaSource->decryptor());
     }
     if (mediaSource->videoDecoder() != m_videoDecoder)
         mediaSource->setVideoDecoder(m_videoDecoder);
@@ -443,6 +465,7 @@ void SourceBufferPrivateHaiku::audioTrackEnabledChanged(TrackID trackID, bool is
                     protectedThis->audioRendererDidSendEvent(event);
             });
         });
+        m_audioRenderer->decoder().setDecryptor(mediaSource->decryptor());
         flushAudio(); // To begin at the current time, also if there is no data yet.
         mediaSource->setAudioRenderer(m_audioRenderer);
     }
@@ -489,6 +512,17 @@ void SourceBufferPrivateHaiku::playbackRateChanged(double rate, bool preservesPi
         provideMediaData(*m_audioTrackID); // Drops them.
         break;
     }
+}
+
+void SourceBufferPrivateHaiku::decryptorChanged()
+{
+    assertIsCurrent(m_dispatcher.get());
+    RefPtr mediaSource = this->mediaSource();
+    auto decryptor = mediaSource ? mediaSource->decryptor() : nullptr;
+    if (m_videoDecoder)
+        m_videoDecoder->setDecryptor(decryptor);
+    if (m_audioRenderer)
+        m_audioRenderer->decoder().setDecryptor(decryptor);
 }
 
 void SourceBufferPrivateHaiku::retryAudioOutput()
@@ -577,11 +611,11 @@ void SourceBufferPrivateHaiku::enqueueSample(Ref<MediaSample>&& sample, TrackID 
         return time.toTimeScale(1000000).timeValue();
     };
     if (isAudio) {
-        m_audioRenderer->decoder().enqueue({ std::unique_ptr<AVPacket, AudioDecoderHaiku::PacketDeleter>(packet), haikuSample->parameters(), microseconds(sample->presentationTime()), microseconds(sample->duration()) });
+        m_audioRenderer->decoder().enqueue({ std::unique_ptr<AVPacket, AudioDecoderHaiku::PacketDeleter>(packet), haikuSample->parameters(), microseconds(sample->presentationTime()), microseconds(sample->duration()), haikuSample->encryption() });
         return;
     }
     m_videoDecoder->enqueue({ std::unique_ptr<AVPacket, VideoDecoderHaiku::PacketDeleter>(packet), haikuSample->parameters(), microseconds(sample->presentationTime()), microseconds(sample->duration()),
-        sample->isSync(), !sample->isNonDisplaying() });
+        sample->isSync(), !sample->isNonDisplaying(), haikuSample->encryption() });
 }
 
 void SourceBufferPrivateHaiku::allSamplesInTrackEnqueued(TrackID trackID)

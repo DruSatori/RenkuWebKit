@@ -115,6 +115,8 @@ public:
     void flush(int64_t startTime);
     /** @brief While running: the clock is held because playback has used up all decoded audio, not because it only starts. */
     bool hasRunDry() const;
+    /** @brief While running: the clock is held because there is no decoded audio, for whatever reason. */
+    bool isWaitingForAudio() const;
 
     /** @brief The media time after the last frame handed over since the last flush(); its start time if there was none. */
     int64_t handedOverUntil() const;

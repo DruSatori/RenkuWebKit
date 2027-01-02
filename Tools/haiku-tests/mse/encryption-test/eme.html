@@ -136,7 +136,7 @@ async function testCapabilities() {
     }
 }
 
-/** As long as nothing can decrypt it, encrypted data is refused. */
+/** Without EME encrypted data is refused. How it plays with it: eme-playback.html. */
 async function testRefused() {
     log("=== encrypted data is refused");
     for (const file of ["avc-clear.mp4", "avc-cenc.mp4", "avc-cbcs.mp4", "avc-lead.mp4", "aac-cenc.mp4", "vp9-cenc.webm", "vp9-lead.webm"]) {
@@ -182,7 +182,8 @@ async function testRefused() {
             for (const test of [testKeySystems, testConfigurations, testSessions, testCapabilities])
                 await test();
         }
-        await testRefused();
+        else
+            await testRefused();
     } catch (error) {
         check(false, `exception: ${error}`);
     }
