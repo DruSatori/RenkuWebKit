@@ -89,6 +89,8 @@ public:
     virtual void loadAndInitialize() = 0;
     virtual bool supportsServerCertificates() const = 0;
     virtual bool supportsSessions() const = 0;
+    // CDMKeyStatus::Usable or OutputRestricted for content that requires this version of HDCP; std::nullopt if that cannot be determined.
+    virtual std::optional<CDMKeyStatus> statusForHDCPVersion(const String&) const { return std::nullopt; }
     virtual bool supportsInitData(const String&, const SharedBuffer&) const = 0;
     virtual RefPtr<SharedBuffer> sanitizeResponse(const SharedBuffer&) const = 0;
     virtual std::optional<String> sanitizeSessionId(const String&) const = 0;

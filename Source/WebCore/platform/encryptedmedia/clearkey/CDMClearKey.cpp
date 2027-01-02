@@ -250,6 +250,13 @@ bool CDMPrivateClearKey::supportsSessions() const
     return true;
 }
 
+std::optional<CDMKeyStatus> CDMPrivateClearKey::statusForHDCPVersion(const String&) const
+{
+    // https://w3c.github.io/encrypted-media/#clear-key-capabilities
+    // "Implementations should always resolve promise with 'usable'."
+    return CDMKeyStatus::Usable;
+}
+
 bool CDMPrivateClearKey::supportsInitData(const String& initDataType, const SharedBuffer& initData) const
 {
     return !extractKeyIDs(initDataType, initData).isEmpty();

@@ -4771,11 +4771,13 @@ JSMediaKeyMessageEventInit.cpp
 JSMediaKeyMessageType.cpp
 JSMediaKeySession.cpp
 JSMediaKeySessionType.cpp
+JSMediaKeyStatus.cpp
 JSMediaKeyStatusMap.cpp
 JSMediaKeySystemAccess.cpp
 JSMediaKeySystemConfiguration.cpp
 JSMediaKeySystemMediaCapability.cpp
 JSMediaKeys.cpp
+JSMediaKeysPolicy.cpp
 JSMediaKeysRequirement.cpp
 JSMediaList.cpp
 JSMediaMetadata.cpp

@@ -1996,6 +1996,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeySession.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeySession.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeySessionType.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeySessionType.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeyStatus.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeyStatus.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeyStatusMap.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeyStatusMap.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeySystemAccess.cpp
@@ -2006,6 +2008,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeySystemMediaCapability.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeySystemMediaCapability.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeys.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeys.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeysPolicy.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeysPolicy.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeysRequirement.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaKeysRequirement.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSMediaList.cpp

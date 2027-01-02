@@ -31,6 +31,7 @@
 
 #if ENABLE(ENCRYPTED_MEDIA)
 
+#include "JSMediaKeyStatus.h"
 #include "JSMediaKeyStatusMap.h"
 #include "MediaKeySession.h"
 #include "SharedBuffer.h"

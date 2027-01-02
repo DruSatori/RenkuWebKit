@@ -28,6 +28,7 @@
 #if ENABLE(ENCRYPTED_MEDIA)
 
 #include "MediaKeySessionType.h"
+#include "MediaKeyStatus.h"
 #include "MediaKeySystemConfiguration.h"
 #include "MediaKeySystemMediaCapability.h"
 #include "MediaKeysRestrictions.h"
@@ -75,6 +76,7 @@ public:
     RefPtr<CDMInstance> createInstance();
     bool supportsServerCertificates() const;
     bool supportsSessions() const;
+    std::optional<MediaKeyStatus> statusForHDCPVersion(const String&) const;
     bool supportsInitDataType(const AtomString&) const;
 
     RefPtr<SharedBuffer> sanitizeInitData(const AtomString& initDataType, const SharedBuffer&);

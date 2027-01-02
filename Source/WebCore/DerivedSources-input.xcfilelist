@@ -465,11 +465,13 @@ $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeyMessageEventInit.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeyMessageType.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeySession.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeySessionType.idl
+$(PROJECT_DIR)/Modules/encryptedmedia/MediaKeyStatus.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeyStatusMap.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeySystemAccess.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeySystemConfiguration.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeySystemMediaCapability.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeys.idl
+$(PROJECT_DIR)/Modules/encryptedmedia/MediaKeysPolicy.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/MediaKeysRequirement.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/Navigator+EME.idl
 $(PROJECT_DIR)/Modules/encryptedmedia/legacy/WebKitMediaKeyMessageEvent.idl

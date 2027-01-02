@@ -103,6 +103,8 @@ async function testSessions() {
         check(error.name === "NotSupportedError", `persistent-license: ${error.name}`);
     }
 
+    check(await a.getStatusForPolicy({ minHdcpVersion: "2.3" }) === "usable" && await outcome(a.getStatusForPolicy({ })) === "TypeError" && await outcome(a.getStatusForPolicy()) === "TypeError", "getStatusForPolicy()");
+
     const session = sessions[0], statuses = () => [...session.keyStatuses].map(([id, status]) => `${id.byteLength} ${status}`).join();
     for (const [data, what] of [[toBytes("nonsense"), "no JSON"], [license({ keys: [] }), "no keys"], [license({}, { k: key.slice(2) }), "a key that is too short"], [license({}, { k: key + key }), "a key that is too long"], [license({}, { kty: "RSA" }), "no symmetric key"],
         [license({}, { kid: "" }), "no key ID"], [license({ type: "persistent-license" }), "another session type"], [keyids, "a release acknowledgement"], [license({ filler: "x".repeat(70000) }), "more than 64 KB"]])

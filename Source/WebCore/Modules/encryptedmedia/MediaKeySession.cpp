@@ -41,7 +41,7 @@
 #include "EventLoop.h"
 #include "EventNames.h"
 #include "JSDOMConvertBoolean.h"
-#include "JSMediaKeyStatusMap.h"
+#include "JSMediaKeyStatus.h"
 #include "Logging.h"
 #include "MediaKeyMessageEvent.h"
 #include "MediaKeyMessageEventInit.h"

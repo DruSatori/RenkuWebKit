@@ -129,6 +129,11 @@ bool CDM::supportsServerCertificates() const
     return m_private && m_private->supportsServerCertificates();
 }
 
+std::optional<MediaKeyStatus> CDM::statusForHDCPVersion(const String& version) const
+{
+    return m_private ? m_private->statusForHDCPVersion(version) : std::nullopt;
+}
+
 bool CDM::supportsSessions() const
 {
     return m_private && m_private->supportsSessions();
