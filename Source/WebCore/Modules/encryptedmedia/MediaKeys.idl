@@ -34,5 +34,6 @@
     Exposed=Window
 ] interface MediaKeys {
     [CallWith=CurrentDocument] MediaKeySession createSession(optional MediaKeySessionType sessionType = "temporary");
+    [CallWith=CurrentDocument] Promise<MediaKeyStatus> getStatusForPolicy(optional MediaKeysPolicy policy = {});
     Promise<boolean> setServerCertificate(BufferSource serverCertificate);
 };

@@ -50,6 +50,7 @@ class BufferSource;
 class DeferredPromise;
 class Document;
 class MediaKeySession;
+struct MediaKeysPolicy;
 template<typename> class ExceptionOr;
 
 class MediaKeys final
@@ -69,6 +70,7 @@ public:
     void deref() const final { RefCounted::deref(); }
 
     ExceptionOr<Ref<MediaKeySession>> createSession(Document&, MediaKeySessionType);
+    void getStatusForPolicy(Document&, MediaKeysPolicy&&, Ref<DeferredPromise>&&);
     void setServerCertificate(const BufferSource&, Ref<DeferredPromise>&&);
 
     void attachCDMClient(CDMClient&);

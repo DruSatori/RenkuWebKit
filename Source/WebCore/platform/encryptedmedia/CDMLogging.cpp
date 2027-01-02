@@ -37,7 +37,7 @@
 #include "JSMediaKeyMessageEvent.h"
 #include "JSMediaKeyMessageType.h"
 #include "JSMediaKeySessionType.h"
-#include "JSMediaKeyStatusMap.h"
+#include "JSMediaKeyStatus.h"
 #include "JSMediaKeysRequirement.h"
 #include <wtf/Borrow.h>
 #include <wtf/JSONValues.h>

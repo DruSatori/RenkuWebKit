@@ -422,12 +422,15 @@ set(WebCore_NON_SVG_IDL_FILES
     Modules/encryptedmedia/MediaKeyMessageEventInit.idl
     Modules/encryptedmedia/MediaKeyMessageType.idl
     Modules/encryptedmedia/MediaKeySession.idl
+    Modules/encryptedmedia/MediaKeySessionClosedReason.idl
     Modules/encryptedmedia/MediaKeySessionType.idl
+    Modules/encryptedmedia/MediaKeyStatus.idl
     Modules/encryptedmedia/MediaKeyStatusMap.idl
     Modules/encryptedmedia/MediaKeySystemAccess.idl
     Modules/encryptedmedia/MediaKeySystemConfiguration.idl
     Modules/encryptedmedia/MediaKeySystemMediaCapability.idl
     Modules/encryptedmedia/MediaKeys.idl
+    Modules/encryptedmedia/MediaKeysPolicy.idl
     Modules/encryptedmedia/MediaKeysRequirement.idl
 
     Modules/entriesapi/DOMFileSystem.idl

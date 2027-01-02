@@ -38,8 +38,10 @@
 #include "EventLoop.h"
 #include "JSDOMConvertBoolean.h"
 #include "JSDOMPromiseDeferred.h"
+#include "JSMediaKeyStatus.h"
 #include "Logging.h"
 #include "MediaKeySession.h"
+#include "MediaKeysPolicy.h"
 #include "SharedBuffer.h"
 #include <ranges>
 #include <wtf/Borrow.h>
@@ -106,6 +108,35 @@ ExceptionOr<Ref<MediaKeySession>> MediaKeys::createSession(Document& document, M
     auto session = MediaKeySession::create(document, *this, sessionType, m_useDistinctiveIdentifier, m_implementation.copyRef(), instanceSession.releaseNonNull());
     m_sessions.append(session.copyRef());
     return session;
+}
+
+void MediaKeys::getStatusForPolicy(Document& document, MediaKeysPolicy&& policy, Ref<DeferredPromise>&& promise)
+{
+    // https://w3c.github.io/encrypted-media/#dom-mediakeys-getstatusforpolicy
+    // 1. If policy has no present dictionary members, return a promise rejected with a newly created TypeError.
+    if (policy.minHdcpVersion.isNull()) {
+        ERROR_LOG(LOGIDENTIFIER, "Rejected: empty policy");
+        promise->reject(ExceptionCode::TypeError);
+        return;
+    }
+
+    // 2. Let promise be a new promise.
+    // 3. Queue a task to run the following steps:
+    document.eventLoop().queueTask(TaskSource::Networking, [implementation = m_implementation, minHdcpVersion = WTF::move(policy.minHdcpVersion), promise = WTF::move(promise)] {
+        // 3.1. If the value of a member is not valid, reject promise with TypeError. NOTE: the bindings checked the type.
+        // 3.2. If the CDM cannot determine the MediaKeyStatus for the dictionary member, then reject promise with NotSupportedError.
+        auto status = implementation->statusForHDCPVersion(minHdcpVersion);
+        if (!status) {
+            promise->reject(ExceptionCode::NotSupportedError);
+            return;
+        }
+
+        // 3.3. If the CDM would block presentation of decrypted media data for the dictionary member, then resolve promise with "output-restricted".
+        // 3.4. Resolve promise with "usable".
+        promise->resolve<IDLEnumeration<MediaKeyStatus>>(*status);
+    });
+
+    // 4. Return promise.
 }
 
 void MediaKeys::setServerCertificate(const BufferSource& serverCertificate, Ref<DeferredPromise>&& promise)

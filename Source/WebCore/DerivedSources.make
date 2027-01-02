@@ -328,12 +328,15 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/encryptedmedia/MediaKeyMessageEvent.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeyMessageType.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeySession.idl \
+    $(WebCore)/Modules/encryptedmedia/MediaKeySessionClosedReason.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeySessionType.idl \
+    $(WebCore)/Modules/encryptedmedia/MediaKeyStatus.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeyStatusMap.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeySystemAccess.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeySystemConfiguration.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeySystemMediaCapability.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeys.idl \
+    $(WebCore)/Modules/encryptedmedia/MediaKeysPolicy.idl \
     $(WebCore)/Modules/encryptedmedia/MediaKeysRequirement.idl \
     $(WebCore)/Modules/encryptedmedia/Navigator+EME.idl \
     $(WebCore)/Modules/encryptedmedia/legacy/WebKitMediaKeyMessageEvent.idl \

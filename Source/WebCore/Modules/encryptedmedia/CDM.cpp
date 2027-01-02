@@ -100,6 +100,12 @@ void CDM::getSupportedConfiguration(MediaKeySystemConfiguration&& candidateConfi
         return;
     }
 
+    // "If implementation [...] is not supported or not allowed in the origin, return NotSupported." Nothing can be tied to an opaque origin.
+    if (protect(document->securityOrigin())->isOpaque()) {
+        callback(std::nullopt);
+        return;
+    }
+
     RefPtr page = document->page();
     auto access = CDMPrivate::LocalStorageAccess::Allowed;
     bool isEphemeral = !page || page->sessionID().isEphemeral();
@@ -127,6 +133,11 @@ RefPtr<CDMInstance> CDM::createInstance()
 bool CDM::supportsServerCertificates() const
 {
     return m_private && m_private->supportsServerCertificates();
+}
+
+std::optional<MediaKeyStatus> CDM::statusForHDCPVersion(const String& version) const
+{
+    return m_private ? m_private->statusForHDCPVersion(version) : std::nullopt;
 }
 
 bool CDM::supportsSessions() const
