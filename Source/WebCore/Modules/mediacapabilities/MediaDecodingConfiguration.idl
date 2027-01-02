@@ -30,7 +30,6 @@
     JSGenerateToNativeObject,
 ] dictionary MediaDecodingConfiguration : MediaConfiguration {
   required MediaDecodingType type;
-  // FIXME: Add support for `keySystemConfiguration`. So far it is only known that it is there.
   MediaCapabilitiesKeySystemConfiguration keySystemConfiguration;
 };
 
@@ -40,4 +39,20 @@
     JSGenerateToNativeObject,
 ] dictionary MediaCapabilitiesKeySystemConfiguration {
   required DOMString keySystem;
+  [Conditional=ENCRYPTED_MEDIA] DOMString initDataType = "";
+  [Conditional=ENCRYPTED_MEDIA] MediaKeysRequirement distinctiveIdentifier = "optional";
+  [Conditional=ENCRYPTED_MEDIA] MediaKeysRequirement persistentState = "optional";
+  [Conditional=ENCRYPTED_MEDIA, ImplementationDefaultValue=[]] sequence<MediaKeySessionType> sessionTypes;
+  [Conditional=ENCRYPTED_MEDIA] KeySystemTrackConfiguration audio;
+  [Conditional=ENCRYPTED_MEDIA] KeySystemTrackConfiguration video;
+};
+
+// https://w3c.github.io/media-capabilities/#dictdef-keysystemtrackconfiguration
+[
+    Conditional=ENCRYPTED_MEDIA,
+    JSGenerateToJSObject,
+    JSGenerateToNativeObject,
+] dictionary KeySystemTrackConfiguration {
+  DOMString robustness = "";
+  MediaKeyEncryptionScheme? encryptionScheme = null;
 };

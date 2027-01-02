@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2027 Dru Satori @ Druware Software Designs
+SPDX-License-Identifier: MIT
+
+Runs the W3C's Clear Key tests (fetch-w3c.sh), one after the other in a frame, and posts each result to "log". Serve it from
+127.0.0.1 with the tests at the root of the server. ?only=TEXT: those whose name has it; ?skip=TEXT: not those. The results are to be compared with
+those of a former run: some tests are for things this port does not have. -->
+<html><head><meta charset="utf-8"><title>EME W3C</title></head><body><pre id="log"></pre>
+<script>
+let posted = Promise.resolve();
+function log(message) {
+    document.getElementById("log").textContent += message + "\n";
+    posted = posted.then(() => fetch("log", { method: "POST", body: message })).catch(() => { });
+}
+(async () => {
+    const query = new URLSearchParams(location.search), only = query.get("only") || "", skip = query.get("skip"), files = (await (await fetch("encrypted-media/list.txt")).text()).trim().split("\n").filter(file => file.includes(only) && !(skip && file.includes(skip)));
+    const counts = {};
+    for (const file of files) {
+        const frame = document.createElement("iframe");
+        frame.width = 400;
+        frame.height = 300;
+        frame.allow = "encrypted-media; autoplay";
+        const result = await new Promise(resolve => {
+            const listener = event => {
+                if (event.source === frame.contentWindow && event.data.type === "complete")
+                    resolve(event.data);
+            };
+            addEventListener("message", listener);
+            setTimeout(() => resolve(null), 75000);
+            frame.src = `encrypted-media/${file}`;
+            document.body.prepend(frame);
+        });
+        frame.remove();
+        for (const test of result ? result.tests : [{ name: "(no answer)", status: 2, message: "" }]) {
+            const status = ["PASS", "FAIL", "TIMEOUT", "NOTRUN", "PRECONDITION_FAILED"][test.status];
+            counts[status] = (counts[status] || 0) + 1;
+            log(`${status}: ${file}: ${test.name}${test.message ? `: ${test.message}` : ""}`);
+        }
+    }
+    log(`SUMMARY w3c files=${files.length} ${JSON.stringify(counts)}`);
+    await posted;
+    document.title = "EME W3C done";
+})();
+</script></body></html>

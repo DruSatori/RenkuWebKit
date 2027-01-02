@@ -45,11 +45,8 @@ namespace ClearKey {
 // ClearKey CENC SystemID.
 // https://www.w3.org/TR/eme-initdata-cenc/#common-system
 constexpr std::array<uint8_t, 16> cencSystemId { 0x10, 0x77, 0xef, 0xec, 0xc0, 0xb2, 0x4d, 0x02, 0xac, 0xe3, 0x3c, 0x1e, 0x52, 0xe2, 0xfb, 0x4b };
-enum {
-    AES128CTRBlockSizeInBytes = 16,
-    KeyIDSizeInBytes = 16,
-    IVSizeInBytes = 16,
-};
+constexpr size_t KeySizeInBytes = 16;
+constexpr size_t MaximumLicenseSizeInBytes = 64 * KB;
 
 } // namespace ClearKey
 
@@ -103,8 +100,6 @@ public:
     CDMInstanceClearKey();
     virtual ~CDMInstanceClearKey();
 
-    uint32_t getNextSessionIdValue() { return m_nextSessionIdValue++; }
-
     // CDMInstance
     ImplementationType implementationType() const final { return ImplementationType::ClearKey; }
     void initializeWithConfiguration(const CDMKeySystemConfiguration&, AllowDistinctiveIdentifiers, AllowPersistentState, SuccessCallback&&) final;
@@ -113,8 +108,6 @@ public:
     const String& keySystem() const final;
     RefPtr<CDMInstanceSession> createSession() final;
 
-private:
-    uint32_t m_nextSessionIdValue { 0 };
 };
 
 class CDMInstanceSessionClearKey final : public CDMInstanceSessionProxy {
@@ -129,6 +122,7 @@ public:
     void storeRecordOfKeyUsage(const String&) final;
 private:
     NODELETE CDMInstanceClearKey* parentInstance() const;
+    void destroyKeys();
 
     String m_sessionID;
     KeyStore m_keyStore;

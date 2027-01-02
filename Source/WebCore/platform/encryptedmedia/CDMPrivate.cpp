@@ -432,6 +432,10 @@ std::optional<Vector<CDMMediaCapability>> CDMPrivate::getSupportedCapabilitiesFo
         //       combination of container, media types, robustness and local accumulated configuration in combination
         //       with restrictions:
         MediaEngineSupportParameters parameters { .type = mimeType };
+#if PLATFORM(HAIKU)
+        // Encrypted media is played with Media Source only, and the engine for files knows other types.
+        parameters.platformType = PlatformMediaDecodingType::MediaSource;
+#endif
         if (MediaPlayer::supportsType(parameters) == MediaPlayer::SupportsType::IsNotSupported) {
             // Try with Media Source:
             parameters.platformType = PlatformMediaDecodingType::MediaSource;

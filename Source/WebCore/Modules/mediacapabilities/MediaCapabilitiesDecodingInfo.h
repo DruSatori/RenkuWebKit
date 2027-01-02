@@ -27,12 +27,16 @@
 
 #include "MediaCapabilitiesInfo.h"
 #include "MediaDecodingConfiguration.h"
+#include "MediaKeySystemAccess.h"
 #include "PlatformMediaCapabilitiesDecodingInfo.h"
 
 namespace WebCore {
 
 struct MediaCapabilitiesDecodingInfo : MediaCapabilitiesInfo {
     MediaDecodingConfiguration configuration;
+#if ENABLE(ENCRYPTED_MEDIA)
+    RefPtr<MediaKeySystemAccess> keySystemAccess { };
+#endif
 
     MediaCapabilitiesDecodingInfo isolatedCopy() const;
 };
