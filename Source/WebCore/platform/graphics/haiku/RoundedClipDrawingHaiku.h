@@ -13,6 +13,7 @@
 #include <Region.h>
 #include <Shape.h>
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -44,8 +45,9 @@ public:
      * @param masked the view with the clips, in the state to draw in. Its bitmap and the calling thread's lock on it stay.
      * @param plain a view of the same size on the same target, without transform, clips or anything else set.
      * @param clips all that made the mask of @a masked; none if it has no mask. The rest of its clipping is a region, and app_server knows that.
+     * @param willCover called before the first pixel is drawn, when nothing can fail any more, with those that will be covered fully.
      */
-    bool draw(BView& masked, BView& plain, const BBitmap& bitmap, BRect rect, std::span<const RoundedClipHaiku> clips)
+    bool draw(BView& masked, BView& plain, const BBitmap& bitmap, BRect rect, std::span<const RoundedClipHaiku> clips, const std::function<void(const BRegion&)>& willCover = { })
     {
         auto place = wholePixelsForBitmap(masked.TransformTo(B_VIEW_COORDINATES), rect);
         if (!place)
@@ -82,6 +84,9 @@ public:
             masked.PopState();
             return false;
         }
+
+        if (willCover)
+            willCover(inside);
 
         const bool isScaled = place->Size() != bitmap.Bounds().Size();
         if (inside.CountRects()) {

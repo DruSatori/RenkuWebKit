@@ -37,6 +37,7 @@
 #include "RoundedClipHaiku.h"
 
 #include <Bitmap.h>
+#include <Region.h>
 #include <View.h>
 
 #include <memory>
@@ -44,6 +45,7 @@
 
 #include <span>
 #include <stack>
+#include <vector>
 #include <wtf/Function.h>
 
 namespace WebCore {
@@ -170,6 +172,7 @@ public:
 #if ENABLE(MEDIA_SOURCE)
         // The clips that app_server has as an alpha mask, in view pixels, if all of them are rounded rectangles.
         std::optional<Vector<RoundedClipHaiku, 1>> roundedClips { Vector<RoundedClipHaiku, 1> { } };
+        bool clipIsBox { true }; // the clipping region is the rectangle that clip has, if that is known
 #endif
     };
     AffineTransform viewTransform() const { return m_cached.base * m_cached.local; }
@@ -273,7 +276,21 @@ public:
     Vector<Layer> m_layers;
 
 #if ENABLE(MEDIA_SOURCE)
-    BView* m_unclippedView { nullptr }; // on m_bitmap, without any state: for drawOpaqueBitmapInRoundedClips
+    mutable BView* m_unclippedView { nullptr }; // on m_bitmap, without any state: for drawOpaqueBitmapInRoundedClips and held fills
+    BView& unclippedView() const;
+
+    // A video is painted again for each of its pictures, and with it all that is below: the ground of the page, that of the player. So
+    // large opaque fills wait until something else is drawn, and what an opaque video covers of them is left out. By geometry alone:
+    // these are pixels that are filled for sure, and no pixel is in two of them, so that their order does not matter.
+    struct HeldFill {
+        BRegion pixels;
+        rgb_color color;
+    };
+    std::optional<BRect> pixelsToHold(const FloatRect&, const Color&, float edge = 0) const;
+    void holdFill(const BRegion&, const Color&);
+    void sendHeldFills(const BRegion* only = nullptr) const;
+    mutable std::vector<HeldFill> m_heldFills;
+    bool m_keepsHeldFills { false }; // while something is drawn that sees to them itself
     std::unique_ptr<RoundedClipPainterHaiku> m_roundedClipPainter;
 #endif
 
