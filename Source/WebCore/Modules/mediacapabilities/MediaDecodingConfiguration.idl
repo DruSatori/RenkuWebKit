@@ -30,13 +30,12 @@
     JSGenerateToNativeObject,
 ] dictionary MediaDecodingConfiguration : MediaConfiguration {
   required MediaDecodingType type;
-  // FIXME: Add support for `keySystemConfiguration`. Without EME it is enough to know that it is there.
-  [Conditional="!ENCRYPTED_MEDIA"] MediaCapabilitiesKeySystemConfiguration keySystemConfiguration;
+  // FIXME: Add support for `keySystemConfiguration`. So far it is only known that it is there.
+  MediaCapabilitiesKeySystemConfiguration keySystemConfiguration;
 };
 
 // https://w3c.github.io/media-capabilities/#dictdef-mediacapabilitieskeysystemconfiguration
 [
-    Conditional="!ENCRYPTED_MEDIA",
     JSGenerateToJSObject,
     JSGenerateToNativeObject,
 ] dictionary MediaCapabilitiesKeySystemConfiguration {

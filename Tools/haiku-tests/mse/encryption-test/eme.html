@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2027 Dru Satori @ Druware Software Designs
+SPDX-License-Identifier: MIT
+
+Encrypted Media Extensions in the Haiku port. Serve it from 127.0.0.1 (a secure context) with the files of make-fixtures.sh in
+"encrypted/". ?auto=off for a browser without WEBKIT_EME (pages see no EME), ?auto=on with WEBKIT_EME=1. Every line is also posted to
+"log"; the last one begins with SUMMARY. -->
+<html><head><meta charset="utf-8"><title>EME</title></head>
+<body><video id="video" width="320" height="240" muted></video><pre id="log"></pre>
+<script>
+const video = document.getElementById("video"), logElement = document.getElementById("log"), isOn = new URLSearchParams(location.search).get("auto") === "on";
+let checks = 0, failures = 0, posted = Promise.resolve();
+function log(message) {
+    logElement.textContent += message + "\n";
+    posted = posted.then(() => fetch("log", { method: "POST", body: message })).catch(() => { });
+}
+function check(condition, message) {
+    checks++;
+    failures += !condition;
+    log(`${condition ? "PASS" : "FAIL"}: ${message}`);
+}
+const event = (target, ...names) => new Promise(resolve => {
+    for (const name of names)
+        target.addEventListener(name, () => resolve(name), { once: true });
+    setTimeout(() => resolve("nothing"), 10000);
+});
+const types = { avc: "video/mp4; codecs=\"avc1.64000d\"", aac: "audio/mp4; codecs=\"mp4a.40.2\"", vp9: "video/webm; codecs=\"vp9\"" };
+
+function testInterfaces() {
+    log("=== interfaces");
+    check(isSecureContext, "secure context");
+    for (const name of ["MediaKeys", "MediaKeySession", "MediaKeySystemAccess", "MediaKeyStatusMap", "MediaKeyMessageEvent", "MediaEncryptedEvent"])
+        check((name in window) === isOn, `${name} in window: ${name in window}`);
+    check(("requestMediaKeySystemAccess" in navigator) === isOn, `navigator.requestMediaKeySystemAccess: ${"requestMediaKeySystemAccess" in navigator}`);
+    for (const name of ["setMediaKeys", "mediaKeys", "onencrypted", "onwaitingforkey"])
+        check((name in video) === isOn, `video.${name}: ${name in video}`);
+}
+
+async function testKeySystems() {
+    log("=== key systems");
+    const configuration = [{ initDataTypes: ["cenc"], videoCapabilities: [{ contentType: types.avc }] }];
+    const ask = keySystem => navigator.requestMediaKeySystemAccess(keySystem, configuration).then(access => access.keySystem, error => error.name);
+    check(await ask("org.w3.clearkey") === "org.w3.clearkey", `Clear Key: ${await ask("org.w3.clearkey")}`);
+    for (const keySystem of ["com.widevine.alpha", "com.microsoft.playready", "com.apple.fps", "nonsense"])
+        check(await ask(keySystem) === "NotSupportedError", `${keySystem}: ${await ask(keySystem)}`);
+}
+
+/** As long as nothing can decrypt it, encrypted data is refused. */
+async function testRefused() {
+    log("=== encrypted data is refused");
+    for (const file of ["avc-clear.mp4", "avc-cenc.mp4", "avc-cbcs.mp4", "avc-lead.mp4", "aac-cenc.mp4", "vp9-cenc.webm", "vp9-lead.webm"]) {
+        const data = await (await fetch(`encrypted/${file}`)).arrayBuffer(), isClear = file.includes("clear");
+        const source = new MediaSource();
+        video.src = URL.createObjectURL(source);
+        await event(source, "sourceopen");
+        const buffer = source.addSourceBuffer(types[file.split("-")[0]]);
+        buffer.appendBuffer(data);
+        const result = await event(buffer, "update", "error");
+        check(result === (isClear ? "update" : "error"), `${file}: ${result}`);
+        if (isClear)
+            check(buffer.buffered.length === 1 && buffer.buffered.end(0) > 3.9, `${file}: all of it is buffered`);
+        else
+            check(source.readyState !== "open", `${file}: the MediaSource is ${source.readyState}`);
+        video.removeAttribute("src");
+        video.load();
+    }
+    // In pieces, as players append: the clear half plays until the encrypted one comes.
+    const data = new Uint8Array(await (await fetch("encrypted/avc-lead.mp4")).arrayBuffer()), fragments = [];
+    for (let i = 0; i < data.length - 4; i++) {
+        if (data[i] === 0x6d && data[i + 1] === 0x6f && data[i + 2] === 0x6f && data[i + 3] === 0x66) // "moof"
+            fragments.push(i - 4);
+    }
+    const source = new MediaSource();
+    video.src = URL.createObjectURL(source);
+    await event(source, "sourceopen");
+    const buffer = source.addSourceBuffer(types.avc);
+    buffer.appendBuffer(data.subarray(0, fragments[2]));
+    check(await event(buffer, "update", "error") === "update" && Math.abs(buffer.buffered.end(0) - 2) < 0.1, `the clear half: buffered to ${buffer.buffered.length && buffer.buffered.end(0)}`);
+    await video.play();
+    await event(video, "waiting");
+    check(video.currentTime > 1.9 && !video.error, `it plays to ${video.currentTime}`);
+    buffer.appendBuffer(data.subarray(fragments[2]));
+    check(await event(buffer, "update", "error") === "error" && source.readyState !== "open", "the encrypted half is refused");
+}
+
+(async () => {
+    log(`auto=${isOn ? "on" : "off"} ${navigator.userAgent}`);
+    try {
+        testInterfaces();
+        if (isOn)
+            await testKeySystems();
+        await testRefused();
+    } catch (error) {
+        check(false, `exception: ${error}`);
+    }
+    log(`SUMMARY ${failures ? "FAIL" : "PASS"} auto=${isOn ? "on" : "off"} checks=${checks} failures=${failures}`);
+    await posted;
+    document.title = failures ? "EME FAIL" : "EME PASS";
+})();
+</script></body></html>
