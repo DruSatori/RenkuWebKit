@@ -9,6 +9,7 @@
 #if ENABLE(MEDIA_SOURCE)
 
 #include "MediaClockHaiku.h"
+#include "SampleEncryptionHaiku.h"
 #include "VideoFrameHaiku.h"
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +22,8 @@ struct AVCodecParameters;
 struct AVPacket;
 
 namespace WebCore {
+
+class SampleDecryptorHaiku;
 
 /**
  * @brief Decodes one video track with libavcodec, on a thread of its own.
@@ -52,6 +55,10 @@ namespace WebCore {
  * ones from its time on. So the time and the size of what is shown never go back and forth. New frames for times that were
  * shown already are dropped without counting: nobody missed them. Kept frames count for the limits like all others.
  *
+ * Encrypted packets: the thread has each decrypted right before it is decoded (PacketDecryptionHaiku), and waits there as long as
+ * its key is missing. What was decoded before can be taken meanwhile, and if the missing one is a sync frame, also what the
+ * decoder had held back. isIdle() is false all the time.
+ *
  * Bad data: a packet the decoder rejects or a frame of an impossible size is skipped and counted. After
  * maximumConsecutiveErrors of them without a good frame in between, if the decoder takes maximumPacketsWithoutFrame packets
  * without giving a frame, or if it cannot be opened, it fails: it reports Event::Failed once and does nothing any more.
@@ -81,6 +88,7 @@ public:
         int64_t duration { 0 };
         bool isSync { false };
         bool isDisplayable { true }; /**< False: only decoded because later frames depend on it. */
+        std::shared_ptr<const SampleEncryptionHaiku> encryption { }; /**< Null for a clear one. */
     };
 
     enum class Event : uint8_t {
@@ -88,6 +96,7 @@ public:
         NeedsInput, /**< Asked for with requestInput(). */
         Drained, /**< Every frame before the end of the stream has come out. */
         Idle, /**< isIdle() became true. */
+        KeyWaitChanged, /**< keyWaitTime() did. */
         Failed,
     };
     /** @brief Called without a lock, on the decoder thread or in the constructor or requestInput(). It may be called once
@@ -110,6 +119,11 @@ public:
     ~VideoDecoderHaiku();
     VideoDecoderHaiku(const VideoDecoderHaiku&) = delete;
     VideoDecoderHaiku& operator=(const VideoDecoderHaiku&) = delete;
+
+    /** @brief What encrypted packets are decrypted with from now on; null if there is nothing any more. */
+    void setDecryptor(std::shared_ptr<SampleDecryptorHaiku>);
+    /** @brief The presentation time of the packet that waits for its key, if one does. Nothing after it in decoding order is decoded before. */
+    std::optional<int64_t> keyWaitTime() const;
 
     bool accepts() const;
     /** @brief Asks for Event::NeedsInput once the packet queue is half empty, which may be at once. */

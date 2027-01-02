@@ -34,7 +34,8 @@ namespace WebCore {
  * be; it goes on after that.
  *
  * Running out of decoded audio holds the clock once everything handed over has been heard, like at the start, unless the
- * decoder has nothing to do for startLimit: then the track has a hole, and the clock goes on without it.
+ * decoder has nothing to do for startLimit: then the track has a hole, and the clock goes on without it. A decoder that waits for
+ * a key has something to do: the clock is held until the key comes.
  *
  * Breaks: where the sound stops short (a flush, a hole, frames that are skipped), the last sample fades away in 10 ms while
  * what follows fades in, so that nothing clicks.
@@ -67,6 +68,7 @@ public:
         Failed, /**< The decoder's: the media is bad. */
         OutputFailed,
         ClockChanged, /**< The clock was started or held by the renderer. */
+        KeyWaitChanged, /**< The decoder's. */
     };
     /** @brief Called without a lock, on the renderer's or the decoder's thread. It may be called once more after the renderer is gone. */
     using EventHandler = std::function<void(Event)>;
@@ -113,6 +115,8 @@ public:
     void flush(int64_t startTime);
     /** @brief While running: the clock is held because playback has used up all decoded audio, not because it only starts. */
     bool hasRunDry() const;
+    /** @brief While running: the clock is held because there is no decoded audio, for whatever reason. */
+    bool isWaitingForAudio() const;
 
     /** @brief The media time after the last frame handed over since the last flush(); its start time if there was none. */
     int64_t handedOverUntil() const;

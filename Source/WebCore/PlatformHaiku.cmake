@@ -294,6 +294,7 @@ endif ()
 if (ENABLE_ENCRYPTED_MEDIA)
     list(APPEND WebCore_SOURCES
         platform/graphics/haiku/CDMFactoryHaiku.cpp
+        platform/graphics/haiku/CDMProxyHaiku.cpp
     )
 endif ()
 

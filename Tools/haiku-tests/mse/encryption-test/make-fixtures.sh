@@ -4,7 +4,7 @@
 #
 # make-fixtures.sh PACKAGER OUTDIR: clear files and the same ones encrypted, for EncryptionTest and the EME test page. 4 s of
 # ffmpeg's test pattern and a sine tone each. PACKAGER is Shaka Packager (github.com/shaka-project/shaka-packager, BSD licence),
-# used as a tool only; made with v3.9.3. Needs ffmpeg with libx264, libvpx, libopus and libsvtav1.
+# used as a tool only; made with v3.9.3. Needs ffmpeg with libx264, libvpx, libopus and libsvtav1. LONG=1: also a film of 4 minutes.
 #
 # NAME-clear and NAME-KIND have the same frames. All use the first key below, except: "rotation" (a new key every second, which
 # the packager derives by rotating key ID and key by a byte each) and "lead" (the first 2 s are clear).
@@ -47,4 +47,14 @@ pack avc.mp4 avc-cbcs-10-0.mp4 $key --protection_scheme cbcs --clear_lead 0 --cr
 # Schemes that EME does not have.
 pack avc.mp4 avc-cens.mp4 $key --protection_scheme cens --clear_lead 0
 pack avc.mp4 avc-cbc1.mp4 $key --protection_scheme cbc1 --clear_lead 0
+# A long film, 720p, 4 minutes: with a new key in the middle, and clear. Only if it is asked for.
+if [ -n "${LONG:-}" ]; then
+	$ff -f lavfi -i testsrc2=size=1280x720:rate=30 -t 240 -c:v libx264 -preset fast -b:v 1500k -g 60 -keyint_min 60 -sc_threshold 0 -bf 2 -pix_fmt yuv420p $frag source/long.mp4
+	$ff -f lavfi -i sine=frequency=440:sample_rate=48000 -t 240 -c:a aac $frag source/aac-long.mp4
+	for kind in clear cenc; do
+		options=
+		[ $kind = clear ] || options="$key --protection_scheme cenc --clear_lead 0 --crypto_period_duration 120"
+		"$packager" in=source/long.mp4,stream=video,output=long-$kind.mp4 in=source/aac-long.mp4,stream=audio,output=long-sound-$kind.mp4 --segment_duration 2 --fragment_duration 2 --quiet $options
+	done
+fi
 ls -l

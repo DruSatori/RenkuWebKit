@@ -306,6 +306,12 @@ RefPtr<CDMInstanceSession> CDMInstanceClearKey::createSession()
     return adoptRef(new CDMInstanceSessionClearKey(*this));
 }
 
+CDMInstanceSessionClearKey::~CDMInstanceSessionClearKey()
+{
+    // It may not have been closed: a page can just drop its MediaKeys.
+    destroyKeys();
+}
+
 void CDMInstanceSessionClearKey::requestLicense(LicenseType, KeyGroupingStrategy, const String& initDataType, Ref<SharedBuffer>&& initData, LicenseCallback&& callback)
 {
     // Unique in the browsing context, not only among the sessions of one MediaKeys object. Representable by a 32-bit integer.

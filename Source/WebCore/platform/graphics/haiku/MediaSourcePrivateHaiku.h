@@ -10,6 +10,7 @@
 
 #include "AudioRendererHaiku.h"
 #include "MediaClockHaiku.h"
+#include "MediaSourceDemuxerHaiku.h"
 #include "MediaSourcePrivate.h"
 #include "VideoDecoderHaiku.h"
 #include <wtf/LoggerHelper.h>
@@ -48,7 +49,12 @@ public:
     /** @brief The renderer of the enabled audio track, if there is one. */
     std::shared_ptr<AudioRendererHaiku> audioRenderer() const { return m_audioRenderer.lock(); }
 
+    /** @brief What decrypts for the decoders of all SourceBuffers; null while the element has no MediaKeys. */
+    const std::shared_ptr<SampleDecryptorHaiku>& decryptor() const LIFETIME_BOUND { return m_decryptor; }
+    void setDecryptor(std::shared_ptr<SampleDecryptorHaiku>);
+
     // Called by SourceBufferPrivateHaiku.
+    void initializationDataEncountered(const MediaSourceDemuxerHaiku::InitData&);
     /** @brief An initialization segment has a video track. */
     void videoTrackSizeChanged(const FloatSize&);
     /** @brief A video track was selected, or none is any more. The SourceBuffer owns the decoder. */
@@ -82,6 +88,7 @@ private:
 
     WeakPtr<MediaPlayerPrivateHaikuMSE> m_player;
     const std::shared_ptr<MediaClockHaiku> m_clock { std::make_shared<MediaClockHaiku>() };
+    std::shared_ptr<SampleDecryptorHaiku> m_decryptor;
     std::weak_ptr<VideoDecoderHaiku> m_videoDecoder;
     std::weak_ptr<AudioRendererHaiku> m_audioRenderer;
 #if !RELEASE_LOG_DISABLED

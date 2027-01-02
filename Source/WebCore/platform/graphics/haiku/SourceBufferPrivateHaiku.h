@@ -44,6 +44,9 @@ class MediaSourcePrivateHaiku;
  * played, and when there is some again it starts at the current time. One audio track plays at a time in the whole
  * MediaSource: the one that was enabled last. Frames of all other tracks are dropped.
  *
+ * Encrypted frames are kept as they are and decrypted by the decoders, with the MediaSource's decryptor. Without Encrypted Media
+ * Extensions (EncryptedMediaSwitchHaiku.h) appending one is an error.
+ *
  * changeType() is supported within the same container only.
  */
 class SourceBufferPrivateHaiku final
@@ -58,6 +61,8 @@ public:
     void shouldDecodeVideoChanged();
     /** @brief The playback rate changed, or whether the pitch is to stay. */
     void playbackRateChanged(double rate, bool preservesPitch);
+    /** @brief MediaSourcePrivateHaiku::decryptor() changed. */
+    void decryptorChanged();
     /** @brief Tries again to get an audio output, if that failed. */
     void retryAudioOutput();
 

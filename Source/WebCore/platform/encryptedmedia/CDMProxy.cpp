@@ -80,7 +80,7 @@ RefPtr<CDMProxy> CDMProxyFactory::createCDMProxyForKeySystem(const String& keySy
     return cdmProxy;
 }
 
-#if !USE(GSTREAMER)
+#if !USE(GSTREAMER) && !PLATFORM(HAIKU)
 Vector<CDMProxyFactory*> CDMProxyFactory::platformRegisterFactories()
 {
     Vector<CDMProxyFactory*> factories;
@@ -152,6 +152,7 @@ void CDMProxy::updateKeyStore(const KeyStore& newKeyStore)
     Locker locker { m_keysLock };
     m_keyStore.merge(newKeyStore);
     LOG(EME, "EME - CDMProxy - updating key store from a session update");
+    keysChanged(m_keyStore);
     m_keysCondition.notifyAll();
 }
 
@@ -166,6 +167,7 @@ void CDMProxy::unrefAllKeysFrom(const KeyStore& keyStore)
     Locker locker { m_keysLock };
     m_keyStore.unrefAllKeysFrom(keyStore);
     LOG(EME, "EME - CDMProxy - removing from key store from a session closure");
+    keysChanged(m_keyStore);
     m_keysCondition.notifyAll();
 }
 

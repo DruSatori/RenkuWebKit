@@ -90,6 +90,19 @@ void MediaSourcePrivateHaiku::notifyActiveSourceBuffersChanged()
         player->notifyActiveSourceBuffersChanged();
 }
 
+void MediaSourcePrivateHaiku::setDecryptor(std::shared_ptr<SampleDecryptorHaiku> decryptor)
+{
+    m_decryptor = WTF::move(decryptor);
+    for (Ref sourceBuffer : sourceBuffers())
+        downcast<SourceBufferPrivateHaiku>(sourceBuffer).decryptorChanged();
+}
+
+void MediaSourcePrivateHaiku::initializationDataEncountered(const MediaSourceDemuxerHaiku::InitData& initData)
+{
+    if (RefPtr player = m_player)
+        player->initializationDataEncountered(initData);
+}
+
 void MediaSourcePrivateHaiku::videoTrackSizeChanged(const FloatSize& size)
 {
     if (RefPtr player = m_player)

@@ -558,7 +558,14 @@ AudioRendererHaiku::AudioRendererHaiku(std::shared_ptr<MediaClockHaiku> clock, A
 {
     // Not with m_state in it: the state has no reference to itself, and the decoder's thread may call for a moment longer.
     m_decoder.reset(new AudioDecoderHaiku(m_state->ring, [handler = m_state->handler](auto event) {
-        handler(event == AudioDecoderHaiku::Event::NeedsInput ? Event::NeedsInput : Event::Failed);
+        switch (event) {
+        case AudioDecoderHaiku::Event::NeedsInput:
+            return handler(Event::NeedsInput);
+        case AudioDecoderHaiku::Event::KeyWaitChanged:
+            return handler(Event::KeyWaitChanged);
+        case AudioDecoderHaiku::Event::Failed:
+            return handler(Event::Failed);
+        }
     }));
     m_state->decoder = m_decoder.get();
     auto* argument = new std::shared_ptr<State>(m_state);
@@ -696,6 +703,12 @@ bool AudioRendererHaiku::hasRunDry() const
 {
     std::lock_guard locker { m_state->lock };
     return m_state->isRefilling;
+}
+
+bool AudioRendererHaiku::isWaitingForAudio() const
+{
+    std::lock_guard locker { m_state->lock };
+    return m_state->phase == State::Phase::Waiting;
 }
 
 int64_t AudioRendererHaiku::handedOverUntil() const

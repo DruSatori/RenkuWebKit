@@ -10,6 +10,7 @@
 #if ENABLE(MEDIA_SOURCE)
 
 #include "AV1Utilities.h"
+#include "CDMProxyHaiku.h"
 #include "ColorSpace.h"
 #include "GraphicsContext.h"
 #include "HEVCUtilities.h"
@@ -24,6 +25,7 @@
 #include "VP9Utilities.h"
 #include "VideoPlaybackQualityMetrics.h"
 #include "VideoPresenterBitmapHaiku.h"
+#include <JavaScriptCore/ArrayBuffer.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -204,6 +206,9 @@ void MediaPlayerPrivateHaikuMSE::load(const URL&, const LoadOptions&, MediaSourc
         m_mediaSourcePrivate = MediaSourcePrivateHaiku::create(*this, client);
     m_mediaSourcePrivate->clock()->setTime(0);
     m_mediaSourcePrivate->clock()->setRate(m_rate);
+#if ENABLE(ENCRYPTED_MEDIA)
+    m_mediaSourcePrivate->setDecryptor(m_decryptor);
+#endif
 }
 
 #if ENABLE(MEDIA_STREAM)
@@ -317,6 +322,78 @@ bool MediaPlayerPrivateHaikuMSE::isWaitingForInput() const
     return decoder && !decoder->hasInput();
 }
 
+/**
+ * @brief Where playback has to stop because a key is missing: the time of the frame that waits for it, infinite if none does.
+ *
+ * @a time itself if it is there already. That is so if what is missing is the first picture, or a seek's. And if the audio
+ * renderer holds the clock: it does that as soon as it has nothing to play, which can be a little before the frame that waits.
+ */
+MediaTime MediaPlayerPrivateHaikuMSE::keyWaitTime(const MediaTime& time)
+{
+    std::optional<int64_t> waitTime;
+    bool isReached = false;
+    if (auto decoder = m_isVisible ? m_mediaSourcePrivate->videoDecoder() : nullptr; decoder && !decoder->nextFrame() && !m_isShowingFrame) {
+        waitTime = decoder->keyWaitTime();
+        isReached = waitTime && m_needsFrame;
+    }
+    if (auto renderer = m_mediaSourcePrivate->audioRenderer(); renderer && renderer->isUsable()) {
+        if (auto audioTime = renderer->decoder().keyWaitTime()) {
+            isReached = isReached || renderer->isWaitingForAudio();
+            waitTime = std::min(waitTime.value_or(*audioTime), *audioTime);
+        }
+    }
+    if (!waitTime || m_hasFailed || (m_lastSeekTarget && !m_isSeekEnqueued)) {
+        m_reachedKeyWaitTime.reset();
+        return MediaTime::positiveInfiniteTime();
+    }
+    // Once reached, until that key comes or a seek: this holds the clock, and then the renderer does not any more.
+    if (isReached || waitTime == m_reachedKeyWaitTime) {
+        m_reachedKeyWaitTime = waitTime;
+        return time;
+    }
+    return MediaTime(*waitTime, 1000000);
+}
+
+/** @brief Has WebCore fire "waitingforkey", or go on. */
+void MediaPlayerPrivateHaikuMSE::setWaitingForKey(bool isWaiting)
+{
+#if ENABLE(ENCRYPTED_MEDIA)
+    if (std::exchange(m_isWaitingForKey, isWaiting) == isWaiting)
+        return;
+    notifyPlayerSoon([](auto& player) {
+        player.waitingForKeyChanged();
+    });
+#else
+    UNUSED_PARAM(isWaiting);
+#endif
+}
+
+#if ENABLE(ENCRYPTED_MEDIA)
+void MediaPlayerPrivateHaikuMSE::cdmInstanceAttached(CDMInstance& instance)
+{
+    m_decryptor = sampleDecryptorFor(instance);
+    if (RefPtr mediaSourcePrivate = m_mediaSourcePrivate)
+        mediaSourcePrivate->setDecryptor(m_decryptor);
+}
+
+void MediaPlayerPrivateHaikuMSE::cdmInstanceDetached(CDMInstance&)
+{
+    m_decryptor = nullptr;
+    if (RefPtr mediaSourcePrivate = m_mediaSourcePrivate)
+        mediaSourcePrivate->setDecryptor(nullptr);
+}
+#endif
+
+void MediaPlayerPrivateHaikuMSE::initializationDataEncountered(const MediaSourceDemuxerHaiku::InitData& initData)
+{
+#if ENABLE(ENCRYPTED_MEDIA)
+    if (RefPtr player = m_player)
+        player->initializationDataEncountered(String::fromLatin1(initData.type), ArrayBuffer::tryCreate(initData.data));
+#else
+    UNUSED_PARAM(initData);
+#endif
+}
+
 /** @brief Calls @a function later: WebCore reacts by calling this object, also while it is in a call to it. */
 void MediaPlayerPrivateHaikuMSE::notifyPlayerSoon(Function<void(MediaPlayer&)>&& function)
 {
@@ -349,8 +426,10 @@ void MediaPlayerPrivateHaikuMSE::update()
     }
 
     MediaTime time = currentTime();
+    const MediaTime keyTime = keyWaitTime(time);
+    const bool isWaitingForKey = keyTime <= time;
     bool wasRunning = m_isRunning;
-    bool canRun = m_isPlaying && !m_hasFailed && m_rate > 0 && !m_lastSeekTarget && !isWaitingForFrame() && !isWaitingForInput();
+    bool canRun = m_isPlaying && !m_hasFailed && m_rate > 0 && !m_lastSeekTarget && !isWaitingForFrame() && !isWaitingForInput() && !isWaitingForKey;
     const bool hasFutureTime = canRun && mediaSourcePrivate->hasFutureTime();
     bool shouldRun = false;
     if (canRun) {
@@ -370,7 +449,7 @@ void MediaPlayerPrivateHaikuMSE::update()
         m_stall.clear();
     setClockRunning(shouldRun);
     if (shouldRun) {
-        m_holdTime = mediaSourcePrivate->nextStallTime(time);
+        m_holdTime = std::min(mediaSourcePrivate->nextStallTime(time), keyTime);
         MediaTime next = m_holdTime;
         if (auto decoder = mediaSourcePrivate->videoDecoder(); decoder && m_isVisible && !m_isShowingFrame) {
             if (auto frame = decoder->nextFrame())
@@ -406,6 +485,7 @@ void MediaPlayerPrivateHaikuMSE::update()
             player.timeChanged();
         });
     }
+    setWaitingForKey(isWaitingForKey);
     if (wasRunning && canRun && !shouldRun && !m_hasReportedEnd) {
         // Out of data: have readyState lowered.
         callOnMainThread([mediaSourcePrivate] {
@@ -675,6 +755,7 @@ Ref<MediaTimePromise> MediaPlayerPrivateHaikuMSE::seekToTarget(const SeekTarget&
     m_lastSeekTarget = target;
     m_isSeekEnqueued = false;
     m_hasReportedEnd = false;
+    m_reachedKeyWaitTime.reset();
     m_seekPromise.emplace(PlatformMediaError::Cancelled); // Rejects that of a seek still going on.
     Ref<MediaTimePromise> promise = *m_seekPromise;
     update(); // Holds the clock.
@@ -737,6 +818,9 @@ MediaPlayer::ReadyState MediaPlayerPrivateHaikuMSE::readyState() const
         return std::min(readyState, m_reportedReadyState);
     // The MediaSource has "future data" with the first piece that comes, but playback does not go on with that yet.
     if (m_stall.isStalled())
+        readyState = std::min(readyState, MediaPlayer::ReadyState::HaveCurrentData);
+    // As "wait for key" in the specification has it.
+    if (m_isWaitingForKey)
         readyState = std::min(readyState, MediaPlayer::ReadyState::HaveCurrentData);
     // "loadeddata" says that there is a picture. This only delays it, and never takes back what was reported.
     if (!m_hasPicture && m_reportedReadyState < MediaPlayer::ReadyState::HaveCurrentData && (isWaitingForFrame() || isWaitingForInput()))

@@ -10,6 +10,7 @@
 
 #include "AudioRendererHaiku.h"
 #include "MediaPlayerPrivate.h"
+#include "MediaSourceDemuxerHaiku.h"
 #include "PlaybackStallHaiku.h"
 #include "VideoDecoderHaiku.h"
 #include "VideoPresenterHaiku.h"
@@ -21,6 +22,7 @@
 namespace WebCore {
 
 class MediaSourcePrivateHaiku;
+class SampleDecryptorHaiku;
 
 /**
  * @brief Media engine for Media Source Extensions on Haiku (MediaPlayerEnums::MediaEngineIdentifier::HaikuMSE).
@@ -53,6 +55,11 @@ class MediaSourcePrivateHaiku;
  * system's clock, and play() tries again to get one. Rates below 0.5 or above 4 are silent; a negative one holds the clock.
  * Volume and mute are applied to the samples.
  *
+ * Encrypted media: the CDM instance that the element attaches gives the decoders their decryptor. They decode ahead, so one that
+ * misses a key is not yet a reason to stop. Only when the current time reaches the frame that waits (keyWaitTime()) is the clock
+ * held, and the page hears "waitingforkey". It goes on by itself when the key is there. A seek's target, or the first picture,
+ * that waits for its key counts as reached too.
+ *
  * With WEBKIT_MSE=0 in the environment, isMediaSourceEnabledByDefault() turns MSE off: window.MediaSource does not exist and
  * supportsType() answers IsNotSupported for everything, so that sites use their progressive fallback.
  */
@@ -76,6 +83,7 @@ public:
     void updateDuration(const MediaTime&);
     void bufferedChanged();
     void videoTrackSizeChanged(const FloatSize&);
+    void initializationDataEncountered(const MediaSourceDemuxerHaiku::InitData&);
     void videoDecoderChanged();
     void videoDecoderDidFlush();
     void videoDecoderDidSendEvent(VideoDecoderHaiku::Event);
@@ -128,6 +136,11 @@ private:
     bool hasAvailableVideoFrame() const final { return m_hasPicture; }
     std::optional<bool> isCrossOrigin(const SecurityOrigin&) const final { return false; } // Scripts supplied all the data.
     std::optional<VideoPlaybackQualityMetrics> videoPlaybackQualityMetrics() final;
+#if ENABLE(ENCRYPTED_MEDIA)
+    void cdmInstanceAttached(CDMInstance&) final;
+    void cdmInstanceDetached(CDMInstance&) final;
+    bool waitingForKey() const final { return m_isWaitingForKey; }
+#endif
 
     void setNetworkState(MediaPlayer::NetworkState);
     void setNaturalSize(const FloatSize&);
@@ -136,6 +149,8 @@ private:
     void didShowFrame(const VideoFrameHaiku*);
     bool isWaitingForFrame() const;
     bool isWaitingForInput() const;
+    MediaTime keyWaitTime(const MediaTime&);
+    void setWaitingForKey(bool);
     void logStatistics() const;
     /** @brief What the counters were when logInterval() logged them last. */
     struct Logged {
@@ -162,6 +177,11 @@ private:
     bool m_hasFailed { false };
     MediaTime m_holdTime { MediaTime::positiveInfiniteTime() }; /**< The current time does not go past it: the end of the data. */
     bool m_hasReportedEnd { false };
+    std::optional<int64_t> m_reachedKeyWaitTime; /**< See keyWaitTime(). */
+    bool m_isWaitingForKey { false }; /**< The current time has reached a frame whose key is missing. */
+#if ENABLE(ENCRYPTED_MEDIA)
+    std::shared_ptr<SampleDecryptorHaiku> m_decryptor;
+#endif
     PlaybackStallHaiku m_stall;
 
     const Ref<VideoPresenterHaiku> m_presenter;

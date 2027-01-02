@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2027 Dru Satori @ Druware Software Designs
+SPDX-License-Identifier: MIT
+
+Plays the encrypted files of make-fixtures.sh with Clear Key, in a browser with WEBKIT_EME=1. Serve it from 127.0.0.1 with the files in
+"encrypted/". Pictures are compared with those of the clear files, pixel by pixel. Every line is also posted to "log"; the last one
+begins with SUMMARY. ?only=TEXT: the tests whose name has it.
+
+Other things it does, with ?mode=
+lifetime    MediaKeys and sessions that are dropped, in a page or with it. What is to be seen is in the browser's output, with
+            WEBKIT_MEDIA_DEBUG=1: each "[eme] MediaKeys" has to end with 0 keys. JSC_useDollarVM=1 lets it collect garbage.
+long        &file=NAME: plays the long film of make-fixtures.sh (long-NAME.mp4 with long-sound-NAME.mp4), with two seeks. Data
+            comes as it is needed.
+play, seek, wait    &n=NUMBER: gets there, says "READY NUMBER" and stays, for closing the tab or quitting. -->
+<html><head><meta charset="utf-8"><title>EME playback</title></head>
+<body><div id="stage"></div><pre id="log"></pre>
+<script>
+const stage = document.getElementById("stage"), logElement = document.getElementById("log");
+let checks = 0, failures = 0, posted = Promise.resolve(), video;
+function log(message) {
+    logElement.textContent += message + "\n";
+    posted = posted.then(() => fetch("log", { method: "POST", body: message })).catch(() => { });
+}
+function check(condition, message) {
+    checks++;
+    failures += !condition;
+    log(`${condition ? "PASS" : "FAIL"}: ${message}`);
+}
+const sleep = seconds => new Promise(resolve => setTimeout(resolve, seconds * 1000));
+async function until(condition, seconds = 12) {
+    for (const end = performance.now() + seconds * 1000; performance.now() < end; await sleep(0.02)) {
+        if (condition())
+            return true;
+    }
+    return !!condition();
+}
+const types = { avc: "video/mp4; codecs=\"avc1.64000d\"", av1: "video/mp4; codecs=\"av01.0.00M.08\"", aac: "audio/mp4; codecs=\"mp4a.40.2\"", vp9: "video/webm; codecs=\"vp9\"", vp8: "video/webm; codecs=\"vp8\"", opus: "audio/webm; codecs=\"opus\"" };
+const typeOf = file => types[file.split("-")[0]];
+const hex = buffer => [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+const base64 = text => btoa(String.fromCharCode(...text.match(/../g).map(byte => parseInt(byte, 16)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+/** The fixtures' key, turned by a byte for each period of those with a rotation. */
+const turned = (text, count) => text.slice(2 * count) + text.slice(0, 2 * count);
+const keyID = (period = 0) => turned("00112233445566778899aabbccddeeff", period), key = (period = 0) => turned("0123456789abcdeffedcba9876543210", period);
+
+/** A new video element with its MediaSource, and what happened to it. With no files it stays open. */
+async function setUp(...files) {
+    stage.textContent = "";
+    video = document.createElement("video");
+    video.width = 320;
+    video.height = 240;
+    stage.append(video);
+    video.counts = { };
+    video.initData = [];
+    for (const name of ["encrypted", "waitingforkey", "waiting", "playing", "ended", "error", "seeked"])
+        video.addEventListener(name, () => { video.counts[name] = (video.counts[name] || 0) + 1; });
+    video.addEventListener("encrypted", event => video.initData.push([event.initDataType, hex(event.initData)]));
+    const source = new MediaSource();
+    video.src = URL.createObjectURL(source);
+    await new Promise(resolve => source.addEventListener("sourceopen", resolve, { once: true }));
+    const buffers = files.map(file => source.addSourceBuffer(typeOf(file))); // All of them first: others allow no more after data came.
+    for (const [i, file] of files.entries()) {
+        const buffer = buffers[i];
+        buffer.appendBuffer(await (await fetch(`encrypted/${file}`)).arrayBuffer());
+        const result = await new Promise(resolve => ["update", "error"].forEach(name => buffer.addEventListener(name, () => resolve(name), { once: true })));
+        if (result !== "update")
+            check(false, `${file}: append ${result}`);
+    }
+    if (files.length && source.readyState === "open")
+        source.endOfStream();
+    return source;
+}
+
+/** MediaKeys with a session that has the keys of these periods. */
+async function makeKeys(...periods) {
+    const access = await navigator.requestMediaKeySystemAccess("org.w3.clearkey", [{ initDataTypes: ["keyids"], videoCapabilities: [{ contentType: types.avc }] }]);
+    const mediaKeys = await access.createMediaKeys();
+    mediaKeys.add = async (...periods) => {
+        const session = mediaKeys.createSession();
+        await session.generateRequest("keyids", new TextEncoder().encode(JSON.stringify({ kids: periods.map(period => base64(keyID(period))) })));
+        await session.update(new TextEncoder().encode(JSON.stringify({ keys: periods.map(period => ({ kty: "oct", kid: base64(keyID(period)), k: base64(key(period)) })) })));
+        return session;
+    };
+    if (periods.length)
+        mediaKeys.session = await mediaKeys.add(...periods);
+    return mediaKeys;
+}
+
+function picture() {
+    const canvas = document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 240;
+    const context = canvas.getContext("2d");
+    context.drawImage(video, 0, 0);
+    return context.getImageData(0, 0, 320, 240).data;
+}
+async function seekTo(time) {
+    const before = video.counts.seeked || 0;
+    video.currentTime = time;
+    return until(() => (video.counts.seeked || 0) > before && !video.seeking);
+}
+const times = [0.1, 1.5, 1.98, 2.02, 3.3, 3.9], clearPictures = { };
+async function picturesAt(times) {
+    const pictures = [];
+    for (const time of times) {
+        if (!await seekTo(time))
+            return pictures;
+        pictures.push(picture());
+    }
+    return pictures;
+}
+async function comparePictures(file) {
+    const clear = clearPictures[file.split("-")[0]], pictures = await picturesAt(times);
+    const same = pictures.filter((data, i) => data.every((value, j) => value === clear[i][j])).length;
+    check(same === times.length, `${file}: ${same} of ${times.length} pictures are those of the clear file, pixel by pixel`);
+}
+async function playToEnd() {
+    await seekTo(0);
+    video.muted = false; // The browser is silenced from outside.
+    await video.play();
+    const start = performance.now();
+    await until(() => video.ended || video.error, 15);
+    return (performance.now() - start) / 1000;
+}
+const state = () => `at ${video.currentTime.toFixed(2)}, readyState ${video.readyState}, ${JSON.stringify(video.counts)}${video.error ? `, error ${video.error.code} ${video.error.message}` : ""}`;
+
+const tests = {
+    async clear() {
+        for (const name of ["avc", "av1", "vp9", "vp8"]) {
+            await setUp(`${name}-clear.${name[1] === "p" ? "webm" : "mp4"}`);
+            clearPictures[name] = await picturesAt(times);
+            const all = clearPictures[name];
+            check(all.length === times.length && all.every((data, i) => !i || data.some((value, j) => value !== all[i - 1][j])) && !video.initData.length, `${name}: the clear file's pictures, each another one; no "encrypted" event`);
+        }
+    },
+    async films() {
+        for (const file of ["avc-cenc.mp4", "avc-cbcs.mp4", "avc-cbcs-5-5.mp4", "avc-lead.mp4", "av1-cenc.mp4", "av1-cbcs.mp4", "vp9-cenc.webm", "vp9-lead.webm", "vp8-cenc.webm"]) {
+            await setUp(file);
+            await video.setMediaKeys(await makeKeys(0));
+            await comparePictures(file);
+            const seconds = await playToEnd();
+            check(video.ended && seconds > 3.5 && seconds < 5.5, `${file}: 4 s of film play in ${seconds.toFixed(1)} s; ${state()}`);
+        }
+    },
+    async "picture and sound"() {
+        for (const files of [["avc-cenc.mp4", "aac-cenc.mp4"], ["avc-cbcs.mp4", "aac-cbcs.mp4"], ["avc-clear.mp4", "aac-cenc.mp4"], ["vp9-cenc.webm", "opus-cenc.webm"], ["aac-cbcs.mp4"], ["opus-cenc.webm"]]) {
+            await setUp(...files);
+            await video.setMediaKeys(await makeKeys(0));
+            const seconds = await playToEnd();
+            check(video.ended && !video.error && seconds > 3.5 && seconds < 5.5, `${files.join(" with ")}: ${seconds.toFixed(1)} s; ${state()}`);
+        }
+    },
+    async "the usual way"() {
+        // Everything in answer to the event, as pages do.
+        for (const [file, type] of [["avc-cenc.mp4", "cenc"], ["vp9-cenc.webm", "webm"]]) {
+            const source = setUp(file); // Its event comes before this is done.
+            await until(() => video.onencrypted === null);
+            let messages = 0;
+            video.onencrypted = async event => {
+                const access = await navigator.requestMediaKeySystemAccess("org.w3.clearkey", [{ initDataTypes: [event.initDataType], videoCapabilities: [{ contentType: typeOf(file) }] }]);
+                const mediaKeys = await access.createMediaKeys(), session = mediaKeys.createSession();
+                session.onmessage = async ({ message }) => {
+                    messages++;
+                    const { kids } = JSON.parse(new TextDecoder().decode(message));
+                    await session.update(new TextEncoder().encode(JSON.stringify({ keys: kids.map(kid => ({ kty: "oct", kid, k: kid === base64(keyID()) ? base64(key()) : "" })) })));
+                };
+                await video.setMediaKeys(mediaKeys);
+                await session.generateRequest(event.initDataType, event.initData);
+            };
+            await source;
+            await video.play();
+            await until(() => video.ended || video.error, 15);
+            check(video.ended && messages === 1 && video.initData.length === 1 && video.initData[0][0] === type && video.initData[0][1].includes(keyID()), `${file}: init data ${video.initData}; ${state()}`);
+        }
+    },
+    async "late key"() {
+        await setUp("avc-lead.mp4");
+        const mediaKeys = await makeKeys();
+        await video.setMediaKeys(mediaKeys);
+        await video.play();
+        check(await until(() => video.counts.waitingforkey), `"waitingforkey": ${state()}`);
+        await sleep(1.5);
+        check(Math.abs(video.currentTime - 2) < 0.06 && video.readyState === HTMLMediaElement.HAVE_CURRENT_DATA && video.counts.waitingforkey === 1 && !video.paused && !video.error, `it waits where the key is needed: ${state()}`);
+        await mediaKeys.add(3);
+        await sleep(0.5);
+        check(Math.abs(video.currentTime - 2) < 0.06, `another key does not help: ${state()}`);
+        await mediaKeys.add(0);
+        check(await until(() => video.ended) && video.counts.waitingforkey === 1, `the key comes, it goes on to the end: ${state()}`);
+        check(video.getVideoPlaybackQuality().droppedVideoFrames < 10, `${video.getVideoPlaybackQuality().droppedVideoFrames} of ${video.getVideoPlaybackQuality().totalVideoFrames} pictures dropped`);
+    },
+    async "late key for the sound"() {
+        await setUp("avc-clear.mp4", "aac-lead.mp4");
+        const mediaKeys = await makeKeys();
+        await video.setMediaKeys(mediaKeys);
+        await video.play();
+        check(await until(() => video.counts.waitingforkey), `"waitingforkey": ${state()}`);
+        await sleep(1.5);
+        check(Math.abs(video.currentTime - 2) < 0.1 && video.counts.waitingforkey === 1, `picture and sound wait together: ${state()}`);
+        await mediaKeys.add(0);
+        check(await until(() => video.ended) && video.counts.waitingforkey === 1, `both go on: ${state()}`);
+    },
+    async "no key at the beginning"() {
+        for (const files of [["avc-cenc.mp4"], ["avc-clear.mp4", "aac-cenc.mp4"]]) {
+            await setUp(...files);
+            video.play().catch(() => { });
+            check(await until(() => video.counts.waitingforkey) && video.currentTime < 0.1, `${files}: ${state()}`);
+            await video.setMediaKeys(await makeKeys(0));
+            check(await until(() => video.ended) && video.counts.waitingforkey === 1, `${files}, with MediaKeys: ${state()}`);
+        }
+    },
+    async "new keys on the way"() {
+        for (const file of ["avc-rotation.mp4", "av1-rotation.mp4"]) {
+            await setUp(file);
+            const mediaKeys = await makeKeys();
+            await video.setMediaKeys(mediaKeys);
+            let period = 0;
+            video.addEventListener("waitingforkey", () => mediaKeys.add(period++));
+            if (video.counts.waitingforkey) // Already, for the first picture.
+                mediaKeys.add(period++);
+            await video.play();
+            check(await until(() => video.ended, 20) && period >= 3 && video.initData.length === 4, `${file}: ${period} keys, each when it was missed, ${video.initData.length} "encrypted" events; ${state()}`);
+            await comparePictures(file);
+        }
+    },
+    async seeking() {
+        await setUp("avc-lead.mp4");
+        const mediaKeys = await makeKeys();
+        await video.setMediaKeys(mediaKeys);
+        await video.play();
+        await until(() => video.counts.waitingforkey);
+        check(await seekTo(0.5) && await until(() => video.currentTime > 0.7), `from the wait back to the clear part: it plays; ${state()}`);
+        check(await until(() => video.counts.waitingforkey === 2), `and waits again: ${state()}`);
+        video.currentTime = 3;
+        await sleep(1);
+        check(video.seeking && video.readyState <= HTMLMediaElement.HAVE_CURRENT_DATA && !video.error, `into the encrypted part: ${state()}`);
+        await mediaKeys.add(0);
+        check(await until(() => video.ended), `with the key it arrives and plays: ${state()}`);
+        await comparePictures("avc-lead.mp4");
+    },
+    async "keys taken away"() {
+        await setUp("avc-cenc.mp4");
+        const mediaKeys = await makeKeys(0);
+        await video.setMediaKeys(mediaKeys);
+        await video.play();
+        await until(() => video.currentTime > 0.5);
+        video.counts = { };
+        await video.setMediaKeys(null);
+        check(await until(() => video.counts.waitingforkey) && !video.ended && video.currentTime < 2.5 && video.readyState === HTMLMediaElement.HAVE_CURRENT_DATA, `without MediaKeys it stops: ${state()}`);
+        await video.setMediaKeys(mediaKeys);
+        check(await until(() => video.ended), `with them again it goes on: ${state()}`);
+        await seekTo(0);
+        video.counts = { };
+        await video.play();
+        await until(() => video.currentTime > 0.5);
+        await mediaKeys.session.close();
+        check(await until(() => video.counts.waitingforkey) && !video.ended, `the session is closed, its keys are gone: ${state()}`);
+        const session = await mediaKeys.add(0);
+        check(await until(() => video.ended), `a new session: ${state()}`);
+        await session.remove();
+        video.currentTime = 1;
+        await sleep(1);
+        check(video.seeking, `after remove() there is no picture: ${state()}`);
+    },
+    async "two films with one MediaKeys"() {
+        const mediaKeys = await makeKeys(0);
+        await setUp("avc-cenc.mp4");
+        const first = video;
+        await first.setMediaKeys(mediaKeys);
+        const keep = document.createElement("div");
+        document.body.append(keep);
+        keep.append(first);
+        await setUp("vp9-cenc.webm");
+        await video.setMediaKeys(mediaKeys);
+        await Promise.all([first.play(), video.play()]);
+        check(await until(() => first.ended && video.ended, 15), `both play: ${state()}, ${first.currentTime}`);
+        keep.remove();
+    },
+    async "wrong key"() {
+        for (const [file, fails] of [["aac-cenc.mp4", true], ["vp9-cenc.webm", null], ["avc-cenc.mp4", null]]) {
+            await setUp(file);
+            const mediaKeys = await makeKeys();
+            const session = mediaKeys.createSession();
+            await session.generateRequest("keyids", new TextEncoder().encode(JSON.stringify({ kids: [base64(keyID())] })));
+            await session.update(new TextEncoder().encode(JSON.stringify({ keys: [{ kty: "oct", kid: base64(keyID()), k: base64(key(5)) }] })));
+            await video.setMediaKeys(mediaKeys);
+            video.play().catch(() => { });
+            await until(() => video.ended || video.error, 8);
+            if (fails === null)
+                log(`${file}: ${state()}`);
+            else
+                check(!!video.error === fails, `${file}: ${state()}`);
+        }
+    },
+};
+
+/** Collects garbage, if the browser can be told to. */
+async function collect() {
+    for (let i = 0; i < 3; i++) {
+        if (window.$vm)
+            $vm.gc();
+        else
+            new Array(50).fill().map(() => new Uint8Array(4e6).fill(1));
+        await sleep(0.3);
+    }
+}
+
+const query = new URLSearchParams(location.search);
+const modes = {
+    async lifetime() {
+        log(`garbage collection: ${window.$vm ? "told to" : "only by using memory"}`);
+        // 1: the session is dropped, its MediaKeys stays. Its keys have to stay, too.
+        await setUp("avc-cenc.mp4");
+        let mediaKeys = await makeKeys(0);
+        await video.setMediaKeys(mediaKeys);
+        delete mediaKeys.session;
+        mediaKeys = null;
+        await collect();
+        await playToEnd();
+        check(video.ended, `1: a dropped session still has its keys: ${state()}`);
+        // Now all of it.
+        await video.setMediaKeys(null);
+        await collect();
+        log("1 is to be gone");
+        // 2: never given to an element.
+        await makeKeys(0, 1);
+        await collect();
+        log("2 is to be gone");
+        // 3: with a playing element that is dropped.
+        await setUp("avc-cenc.mp4");
+        await video.setMediaKeys(await makeKeys(0, 1, 2));
+        await video.play();
+        video.pause();
+        stage.textContent = "";
+        video = null;
+        await collect();
+        log("3 is to be gone");
+        // 4 and 5: in a frame that is removed, or goes elsewhere, while it plays.
+        for (const number of [4, 5]) {
+            const frame = document.createElement("iframe");
+            stage.append(frame);
+            frame.src = `?mode=play&n=${number}`;
+            check(await until(() => frame.contentWindow.isReady), `${number}: plays in a frame`);
+            if (number === 4)
+                frame.remove();
+            else
+                frame.src = "about:blank";
+            await sleep(0.5);
+            log(`${number} is to have no keys`);
+        }
+        // 6: with the page itself. It may be kept for going back to it, with its keys; with enough other pages after it, it is gone.
+        await setUp("avc-cenc.mp4");
+        await video.setMediaKeys(await makeKeys(0));
+        await video.play();
+        const leave = step => location.href = `?mode=away&step=${step}&checks=${checks}&failures=${failures}`;
+        const isBack = new Promise(resolve => window.addEventListener("pageshow", ({ persisted }) => resolve(persisted)));
+        await posted;
+        leave(1);
+        log(`6: back, from the cache: ${await isBack}`);
+        await playToEnd();
+        check(video.ended, `6: it still plays: ${state()}`);
+        await posted;
+        leave(2);
+        await sleep(60);
+    },
+    async away() {
+        const step = Number(query.get("step"));
+        checks = Number(query.get("checks"));
+        failures = Number(query.get("failures"));
+        await sleep(1);
+        if (step === 1)
+            history.back();
+        else if (step < 6)
+            location.href = `?mode=away&step=${step + 1}&checks=${checks}&failures=${failures}`;
+        else {
+            log("6 is to have no keys");
+            return;
+        }
+        await sleep(60);
+    },
+    async long() {
+        const source = await setUp(), name = query.get("file");
+        const mediaKeys = await makeKeys(0);
+        if (name !== "clear")
+            await video.setMediaKeys(mediaKeys);
+        let periods = 1;
+        video.addEventListener("encrypted", event => {
+            // One in the middle, and one more for what the sound is longer than 240 s.
+            while (hex(event.initData).includes(keyID(periods))) {
+                log(`key ${periods} is announced at ${video.currentTime.toFixed(1)}`);
+                mediaKeys.add(periods++);
+            }
+        });
+        const range = async (file, from, to) => (await fetch(`encrypted/${file}`, { headers: { Range: `bytes=${from}-${to - 1}` } })).arrayBuffer();
+        const updated = buffer => new Promise((resolve, reject) => { buffer.onupdateend = resolve; buffer.onerror = reject; });
+        const tracks = [];
+        const buffers = ["video/mp4; codecs=\"avc1.64001f\"", types.aac].map(type => source.addSourceBuffer(type));
+        for (const file of [`long-${name}.mp4`, `long-sound-${name}.mp4`]) {
+            const head = await range(file, 0, 20000), view = new DataView(head);
+            let sidx = 0;
+            while (view.getUint32(sidx + 4) !== 0x73696478)
+                sidx += view.getUint32(sidx);
+            const isLong = view.getUint8(sidx + 8), timescale = view.getUint32(sidx + 16), segments = [];
+            let at = sidx + view.getUint32(sidx), time = 0, entry = sidx + (isLong ? 40 : 32);
+            for (let count = view.getUint16(entry - 2); count--; entry += 12) {
+                const size = view.getUint32(entry) & 0x7fffffff, duration = view.getUint32(entry + 4) / timescale;
+                segments.push({ from: at, to: at += size, time, end: time += duration });
+            }
+            const buffer = buffers[tracks.length];
+            buffer.appendBuffer(head.slice(0, sidx));
+            await updated(buffer);
+            tracks.push({ file, buffer, segments, next: 0 });
+        }
+        source.duration = Math.min(...tracks.map(({ segments }) => segments.at(-1).end));
+        let isOver = false, generation = 0;
+        const feed = async track => {
+            while (!isOver) {
+                const { file, buffer, segments } = track, segment = segments[track.next];
+                if (!segment || segment.time > video.currentTime + 20) {
+                    if (!segment && tracks.every(({ buffer, segments, next }) => !segments[next] && !buffer.updating) && source.readyState === "open")
+                        source.endOfStream();
+                    await sleep(0.2);
+                    continue;
+                }
+                const now = generation, data = await range(file, segment.from, segment.to);
+                if (now !== generation)
+                    continue;
+                track.next++;
+                buffer.appendBuffer(data);
+                await updated(buffer);
+                if (buffer.buffered.length && buffer.buffered.start(0) < video.currentTime - 15) {
+                    buffer.remove(0, video.currentTime - 10);
+                    await updated(buffer);
+                }
+            }
+        };
+        const jump = async time => {
+            const start = performance.now();
+            generation++;
+            for (const track of tracks)
+                track.next = track.segments.findIndex(({ end }) => end > time);
+            video.currentTime = time;
+            await until(() => !video.seeking);
+            log(`seek to ${time}: ${((performance.now() - start) / 1000).toFixed(2)} s; ${state()}`);
+        };
+        const fed = Promise.all(tracks.map(feed));
+        const minutes = setInterval(() => log(`${state()}, dropped ${video.getVideoPlaybackQuality().droppedVideoFrames} of ${video.getVideoPlaybackQuality().totalVideoFrames}`), 10000);
+        const start = performance.now();
+        await video.play();
+        await until(() => video.currentTime >= 60 || video.error, 90);
+        await jump(180);
+        await until(() => video.currentTime >= 190 || video.error, 30);
+        await jump(90);
+        await until(() => video.ended || video.error, 200);
+        clearInterval(minutes);
+        isOver = true;
+        await fed;
+        const quality = video.getVideoPlaybackQuality();
+        check(video.ended && !video.counts.waitingforkey && (periods > 1) === (name !== "clear"), `long-${name}: 220 s of film in ${((performance.now() - start) / 1000).toFixed(1)} s; ${state()}`);
+        check(quality.droppedVideoFrames < 0.01 * quality.totalVideoFrames, `long-${name}: dropped ${quality.droppedVideoFrames} of ${quality.totalVideoFrames}`);
+    },
+    async tab(mode, number) {
+        await setUp(...(mode === "wait" ? ["avc-lead.mp4", "aac-lead.mp4"] : ["avc-cenc.mp4", "aac-cenc.mp4"]));
+        const mediaKeys = await makeKeys(...(mode === "wait" ? [] : Array(Number(number) || 1).fill().map((_, i) => i).slice(0, 16)));
+        await video.setMediaKeys(mediaKeys);
+        video.loop = true;
+        if (mode === "wait")
+            await seekTo(1.7);
+        const from = video.currentTime;
+        video.play().catch(() => { });
+        const ready = await until(() => mode === "wait" ? video.counts.waitingforkey : video.currentTime > from);
+        if (mode === "seek")
+            (async () => { for (let i = 0; ; i++, await sleep(0.015)) video.currentTime = 0.1 + i * 0.37 % 3.5; })();
+        await sleep(mode === "seek" ? 0.1 : 0);
+        log(`${ready ? "READY" : "STUCK"} ${number} ${mode}: ${state()}`);
+        window.isReady = true;
+    },
+};
+
+(async () => {
+    const mode = query.get("mode");
+    if (["play", "seek", "wait"].includes(mode))
+        return modes.tab(mode, query.get("n"));
+    if (mode) {
+        log(`=== ${mode}`);
+        try {
+            await modes[mode]();
+        } catch (error) {
+            check(false, `exception: ${error} ${error.stack || ""}`.replace(/\n/g, " "));
+        }
+    }
+    const only = query.get("only") || "";
+    if (!mode)
+        log(navigator.userAgent);
+    for (const [name, test] of Object.entries(mode ? { } : tests)) {
+        if (name !== "clear" && !name.includes(only))
+            continue;
+        log(`=== ${name}`);
+        try {
+            await Promise.race([test(), sleep(120).then(() => { throw new Error("takes too long"); })]);
+        } catch (error) {
+            check(false, `exception: ${error} ${error.stack || ""}`.replace(/\n/g, " "));
+        }
+    }
+    log(`SUMMARY ${failures ? "FAIL" : "PASS"} playback checks=${checks} failures=${failures}`);
+    await posted;
+    document.title = failures ? "EME FAIL" : "EME PASS";
+})();
+</script></body></html>
