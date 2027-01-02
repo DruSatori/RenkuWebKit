@@ -77,6 +77,10 @@ public:
 	/*!
 	 * \brief Starts the engine. Call once from BApplication::ReadyToRun(),
 	 *        on the BApplication thread, which becomes WebKit's main thread.
+	 *
+	 * Has to come before every other function of BWebPage, the static ones
+	 * and Apply() of BWebSettings, and the first BWebView. Without it there is
+	 * no main thread to hand their work to, and they crash.
 	 */
 	static	void				InitializeOnce();
 	/*!
