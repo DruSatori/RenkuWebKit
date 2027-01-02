@@ -66,6 +66,8 @@ private:
             keys.emplace_back(std::vector<uint8_t>(id.begin(), id.end()), std::vector<uint8_t>(value.begin(), value.end()));
         }
         m_decryptor->setKeys(keys);
+        for (auto& key : keys)
+            secureZeroSpan(std::span { key.second }); // As the decryptor does with its own. The page and the sessions keep theirs.
         log("changed"_s, keys.size());
     }
 
