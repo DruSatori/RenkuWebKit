@@ -45,6 +45,7 @@
 
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/SetForScope.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/TextStream.h>
 #include <Bitmap.h>
@@ -377,6 +378,9 @@ GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap
 GraphicsContextHaiku::~GraphicsContextHaiku()
 {
     HGTRACE(("============= GraphicsContextHaiku destroy %p =============\n", m_view));
+#if ENABLE(MEDIA_SOURCE)
+    sendHeldFills();
+#endif
     syncAsyncReads(); // the bitmaps read may change or go away once nothing tracks them
     if (m_asyncReader)
         m_asyncReader->context = nullptr;
@@ -442,6 +446,9 @@ void GraphicsContextHaiku::syncAsyncReads()
 
 void GraphicsContextHaiku::syncDrawing()
 {
+#if ENABLE(MEDIA_SOURCE)
+    sendHeldFills();
+#endif
     if (!m_asyncReader) {
         m_view->Sync();
         return;
@@ -708,6 +715,10 @@ void GraphicsContextHaiku::willDraw() const
     m_hasPendingDrawing = true;
     if (m_bitmap)
         syncAsyncReader(*m_bitmap); // another context may still have to read the old pixels
+#if ENABLE(MEDIA_SOURCE)
+    if (!m_keepsHeldFills)
+        sendHeldFills();
+#endif
 }
 
 // Whether the mask is full in every pixel that touches the rectangle. By geometry alone: a corner of the
@@ -1024,10 +1035,97 @@ void GraphicsContextHaiku::strokePath(const Path& path)
     }
 }
 
+#if ENABLE(MEDIA_SOURCE)
+BView& GraphicsContextHaiku::unclippedView() const
+{
+    if (!m_unclippedView) {
+        m_unclippedView = new BView(m_bitmap->Bounds(), "unclipped", 0, 0);
+        m_bitmap->AddChild(m_unclippedView);
+    }
+    return *m_unclippedView;
+}
+
+// The visible pixels of a fill that can be held, if it is certain which these are and that each of them just gets the color. They may be
+// none. edge: how far around it the fill is taken to reach when the masks are left out for it.
+std::optional<BRect> GraphicsContextHaiku::pixelsToHold(const FloatRect& rect, const Color& color, float edge) const
+{
+    static constexpr float leastArea = 256 * 256; // as holding has its price, too
+    const AffineTransform transform = viewTransform();
+    const FloatRect pixels = transform.mapRect(rect);
+    // For an opaque color copy is the same as source-over. The grounds of pages are painted so.
+    const bool copies = compositeMode() == CompositeMode { CompositeOperator::Copy, BlendMode::Normal };
+    if (pixels.area() < leastArea || !m_bitmap || !drawsOnPage() || !color.isOpaque() || alpha() != 1 || hasDropShadow()
+        || (!copies && compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal })
+        || m_keptCalls || !m_cached.clip || !m_cached.clipIsBox || !m_cached.roundedClips)
+        return std::nullopt;
+    // app_server rounds a rectangle before it scales it.
+    auto isWhole = [](const FloatRect& rect) { return rect == FloatRect(roundedIntRect(rect)); };
+    if (transform.b() || transform.c() || transform.a() <= 0 || transform.d() <= 0 || !isWhole(rect) || !isWhole(pixels))
+        return std::nullopt;
+
+    // Today's drawing would have the masks made, unless they cover all of it, seen or not. What comes after it must not find it otherwise,
+    // for shapes have other edges under a mask. Nor does it hold under masks that app_server has already.
+    const unsigned waitingMasks = std::count_if(m_waitingCalls.begin(), m_waitingCalls.end(), [](auto& call) { return call.isMask; });
+    if (m_cached.maskClips != waitingMasks || (copies && waitingMasks))
+        return std::nullopt;
+    FloatRect reach = rect;
+    reach.inflate(edge);
+    const BRect all(enclosingIntRect(transform.mapRect(reach)));
+    BRegion inside, rim;
+    RoundedClipPainterHaiku::split(all, m_cached.roundedClips->span(), inside, rim);
+    if (inside.CountRects() != 1 || inside.Frame() != all)
+        return std::nullopt;
+    return BRect(pixels) & *m_cached.clip & m_bitmap->Bounds();
+}
+
+void GraphicsContextHaiku::holdFill(const BRegion& pixels, const Color& color)
+{
+    static constexpr size_t mostHeldFills = 4;
+    static constexpr int32 mostRects = 16; // of each: a drawing call for each of them
+    for (auto& held : m_heldFills)
+        held.pixels.Exclude(&pixels);
+    std::erase_if(m_heldFills, [](auto& held) { return !held.pixels.CountRects(); });
+    if (m_heldFills.size() >= mostHeldFills || std::any_of(m_heldFills.begin(), m_heldFills.end(), [](auto& held) { return held.pixels.CountRects() > mostRects; }))
+        sendHeldFills();
+    m_heldFills.push_back({ pixels, color });
+    m_hasPendingDrawing = true;
+}
+
+// All of them, or only these pixels of them.
+void GraphicsContextHaiku::sendHeldFills(const BRegion* only) const
+{
+    if (m_heldFills.empty())
+        return;
+    syncAsyncReader(*m_bitmap); // as willDraw() does
+    BView& view = unclippedView();
+    view.PushState();
+    view.SetDrawingMode(B_OP_ALPHA);
+    view.SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
+    for (auto& held : m_heldFills) {
+        BRegion pixels(held.pixels);
+        if (only)
+            pixels.IntersectWith(only);
+        held.pixels.Exclude(&pixels);
+        view.SetHighColor(held.color);
+        for (int32 i = 0; i < pixels.CountRects(); i++)
+            view.FillRect(pixels.RectAt(i), B_SOLID_HIGH);
+    }
+    view.PopState();
+    std::erase_if(m_heldFills, [](auto& held) { return !held.pixels.CountRects(); });
+}
+#endif
+
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 {
     if (isNothingVisible())
         return;
+#if ENABLE(MEDIA_SOURCE)
+    if (auto pixels = pixelsToHold(rect, color)) {
+        if (pixels->IsValid())
+            holdFill(BRegion(*pixels), color);
+        return;
+    }
+#endif
     DrawingScope drawing(*this, rect);
     HGTRACE(("fillRect(color): [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
@@ -1235,6 +1333,30 @@ void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect
         return;
     FloatRect bounds = roundRect.rect();
     bounds.inflate(1); // its soft edge
+#if ENABLE(MEDIA_SOURCE)
+    // Its inside can be held, but not the corners, which are drawn as always, each in a box of whole pixels. All boxes have the same size:
+    // the clipping region is cut into bands otherwise, and a curve that is drawn in two parts can come out one level different.
+    BRegion inside, corners;
+    if (auto pixels = pixelsToHold(roundRect.rect(), color, 1); pixels && pixels->IsValid()) {
+        const AffineTransform transform = viewTransform();
+        const auto& radii = roundRect.radii();
+        const float width = std::ceil(std::max({ radii.topLeft().width(), radii.topRight().width(), radii.bottomLeft().width(), radii.bottomRight().width() }) * transform.a()) + 1;
+        const float height = std::ceil(std::max({ radii.topLeft().height(), radii.topRight().height(), radii.bottomLeft().height(), radii.bottomRight().height() }) * transform.d()) + 1;
+        FloatRect upright = transform.mapRect(roundRect.rect()), across = upright;
+        corners.Set(BRect(upright));
+        upright.inflateX(-width);
+        across.inflateY(-height);
+        if (!upright.isEmpty() && !across.isEmpty()) {
+            corners.Exclude(BRect(upright));
+            corners.Exclude(BRect(across));
+            const BRegion visible(*pixels);
+            corners.IntersectWith(&visible);
+            inside = visible;
+            inside.Exclude(&corners);
+        }
+    }
+    SetForScope keepsHeldFills(m_keepsHeldFills, inside.CountRects());
+#endif
     std::optional<DrawingScope> drawing;
     if (drawsOnPage())
         drawing.emplace(*this, bounds, DrawingScope::Kind::Path);
@@ -1299,6 +1421,22 @@ void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect
 
     m_view->MovePenTo(B_ORIGIN);
     setHighColor(viewColor(color));
+#if ENABLE(MEDIA_SOURCE)
+    if (inside.CountRects()) {
+        sendHeldFills(&corners);
+        const BAffineTransform undo(viewTransform().inverse().value_or(AffineTransform())); // as a clip has to be in view pixels
+        for (int32 i = 0; i < corners.CountRects(); i++) {
+            m_view->PushState();
+            m_view->SetTransform(undo);
+            m_view->ClipToRect(corners.RectAt(i));
+            m_view->SetTransform(BAffineTransform());
+            m_view->FillShape(&shape);
+            m_view->PopState();
+        }
+        holdFill(inside, color);
+        return;
+    }
+#endif
     m_view->FillShape(&shape);
 }
 
@@ -1519,6 +1657,7 @@ bool GraphicsContextHaiku::drawOpaqueBitmapInRoundedClips(const BBitmap& bitmap,
     if (!m_bitmap || !m_layers.isEmpty() || !m_cached.roundedClips
         || alpha() != 1 || compositeMode() != CompositeMode { CompositeOperator::SourceOver, BlendMode::Normal } || hasDropShadow())
         return false;
+    SetForScope keepsHeldFills(m_keepsHeldFills, true); // If it is not drawn after all, they stay for what is drawn instead.
     // The painter makes small masks for the corners. Only if it cannot, the view has to have the ones that wait.
     const auto place = wholePixelsForBitmap(BAffineTransform(viewTransform()), rect);
     std::optional<DrawingScope> drawing;
@@ -1526,12 +1665,13 @@ bool GraphicsContextHaiku::drawOpaqueBitmapInRoundedClips(const BBitmap& bitmap,
         drawing.emplace(*this, rect, DrawingScope::Kind::Video);
     else
         willDraw();
-    if (!m_unclippedView) {
-        m_unclippedView = new BView(m_bitmap->Bounds(), "unclipped", 0, 0);
-        m_bitmap->AddChild(m_unclippedView);
+    if (!m_roundedClipPainter)
         m_roundedClipPainter = makeUniqueWithoutFastMallocCheck<RoundedClipPainterHaiku>();
-    }
-    return m_roundedClipPainter->draw(*m_view, *m_unclippedView, bitmap, rect, m_cached.roundedClips->span());
+    return m_roundedClipPainter->draw(*m_view, unclippedView(), bitmap, rect, m_cached.roundedClips->span(), [&](const BRegion& covered) {
+        for (auto& held : m_heldFills)
+            held.pixels.Exclude(&covered);
+        sendHeldFills();
+    });
 }
 #endif
 
@@ -1626,6 +1766,9 @@ void GraphicsContextHaiku::clipOut(const FloatRect& rect)
 {
     HGTRACE(("clipOut: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     changeClip([r = BRect(rect)](BView& view) { view.ClipToInverseRect(r); }, rect, Keeps::Outside);
+#if ENABLE(MEDIA_SOURCE)
+    m_cached.clipIsBox = false;
+#endif
 }
 
 void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float)
